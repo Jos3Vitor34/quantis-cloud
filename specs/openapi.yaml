@@ -1,0 +1,421 @@
+openapi: 3.1.0
+info:
+  title: Quantis Cloud API
+  version: 0.1.0
+  description: >-
+    Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing
+    and AI financial reports. Feature 001 defines Authentication, Users & 1-Click
+    Recruiter Demo Sessions.
+  contact:
+    name: José Vitor Ferreira (Jos3Vitor34)
+servers:
+  - url: http://localhost:8000
+    description: Local development server (Docker Compose / Uvicorn)
+  - url: https://quantis-api-uc.a.run.app
+    description: Production GCP Cloud Run (us-central1)
+
+tags:
+  - name: auth
+    description: User registration, JWT authentication, refresh rotation, logout, and 1-Click Recruiter Demo sessions.
+
+paths:
+  /api/v1/auth/register:
+    post:
+      tags:
+        - auth
+      summary: Register a new persistent user account
+      description: >-
+        Registers a new non-demo user (`is_demo = false`) after normalizing email
+        (trimmed and lowercased), checking email uniqueness, validating password
+        complexity (8–128 characters), and hashing the password with Argon2id.
+        Does not issue session tokens; client must subsequently call `/api/v1/auth/login`.
+      operationId: registerUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserRegisterRequest"
+      responses:
+        "201":
+          description: User account created successfully.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+        "409":
+          description: Email address is already registered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Request validation error (malformed email or password outside 8–128 characters).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationErrorResponse"
+
+  /api/v1/auth/login:
+    post:
+      tags:
+        - auth
+      summary: Authenticate a standard user with email and password
+      description: >-
+        Verifies normalized email and password against stored Argon2id hash for
+        non-demo accounts (`is_demo = false`). Issues a short-lived JWT `access_token`
+        (15–30 minutes, default 15m) and a single-use revocable `refresh_token`
+        (7 days validity) in the JSON response payload.
+      operationId: loginUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserLoginRequest"
+      responses:
+        "200":
+          description: Authenticated successfully; access and refresh tokens issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "401":
+          description: Invalid credentials (unrecognized email, wrong password, or demo account).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Request validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationErrorResponse"
+
+  /api/v1/auth/demo:
+    post:
+      tags:
+        - auth
+      summary: Provision a 1-Click Recruiter Demo session
+      description: >-
+        Creates an isolated temporary demo user (`is_demo = true`) with a hard 1-hour
+        session TTL and returns a standard `TokenResponse` (`access_token` and
+        `refresh_token` capped at 1 hour from demo user creation). Unlocks preloaded
+        audit samples via `is_demo = true`. Rate-limited to 10 requests per hour per client IP.
+      operationId: createDemoSession
+      responses:
+        "200":
+          description: Temporary recruiter demo session provisioned and tokens issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "429":
+          description: Rate limit exceeded (maximum 10 demo sessions per hour per client IP).
+          headers:
+            Retry-After:
+              description: Seconds remaining until the rate-limit window resets.
+              schema:
+                type: integer
+                example: 3600
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/auth/refresh:
+    post:
+      tags:
+        - auth
+      summary: Rotate session credentials using a valid refresh token
+      description: >-
+        Accepts a `refresh_token` in the JSON request body, verifies its SHA-256 hash
+        against active unrevoked tokens in PostgreSQL, enforces the hard 1-hour TTL
+        for demo users (`is_demo = true`), immediately revokes the used refresh token,
+        and issues a new `access_token` and rotated `refresh_token`.
+      operationId: refreshSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RefreshRequest"
+      responses:
+        "200":
+          description: Session renewed; prior refresh token revoked and new token pair issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "401":
+          description: Refresh token is invalid, expired, already rotated/revoked, or demo 1-hour TTL has elapsed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Request validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationErrorResponse"
+
+  /api/v1/auth/logout:
+    post:
+      tags:
+        - auth
+      summary: Revoke an active refresh token to terminate the session
+      description: >-
+        Accepts the active `refresh_token` in the JSON request body and marks its
+        database record as revoked (`revoked_at = now()`), preventing any future
+        session renewals with that token.
+      operationId: logoutSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogoutRequest"
+      responses:
+        "200":
+          description: Refresh token revoked and session logged out.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          description: Refresh token is invalid or unrecognized.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Request validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationErrorResponse"
+
+  /api/v1/auth/me:
+    get:
+      tags:
+        - auth
+      summary: Retrieve the current authenticated user's profile
+      description: >-
+        Validates the Bearer JWT `access_token` (including checking the hard 1-hour
+        TTL for `is_demo = true` users) and returns the current user's profile.
+      operationId: getCurrentUserProfile
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Current authenticated user profile.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserResponse"
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short-lived JWT access token (15–30 minutes validity) passed in `Authorization: Bearer <token>`.
+
+  schemas:
+    UserRegisterRequest:
+      type: object
+      required:
+        - email
+        - password
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: User email address (automatically trimmed and lowercased).
+          example: analyst@quantis.io
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          description: Strong plaintext password (8 to 128 characters, containing at least one letter and one digit); hashed with Argon2id before storage.
+          example: StrongAuditPass2026!
+
+    UserLoginRequest:
+      type: object
+      required:
+        - email
+        - password
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: Registered user email address.
+          example: analyst@quantis.io
+        password:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: User plaintext password.
+          example: StrongAuditPass2026!
+
+    RefreshRequest:
+      type: object
+      required:
+        - refresh_token
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          minLength: 16
+          maxLength: 256
+          description: Active, unrevoked opaque refresh token previously issued by `/login`, `/demo`, or `/refresh`.
+
+    LogoutRequest:
+      type: object
+      required:
+        - refresh_token
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          minLength: 16
+          maxLength: 256
+          description: Active refresh token to revoke.
+
+    UserResponse:
+      type: object
+      required:
+        - id
+        - email
+        - is_demo
+        - created_at
+        - updated_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique identifier for the user.
+          example: "550e8400-e29b-41d4-a716-446655440000"
+        email:
+          type: string
+          format: email
+          description: Normalized user email address.
+          example: analyst@quantis.io
+        is_demo:
+          type: boolean
+          description: True if this is a temporary 1-Click Recruiter Demo account; false otherwise.
+          example: false
+        created_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the user was created.
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the user was last updated.
+
+    TokenResponse:
+      type: object
+      required:
+        - access_token
+        - refresh_token
+        - token_type
+        - expires_in
+        - user
+      additionalProperties: false
+      properties:
+        access_token:
+          type: string
+          description: Short-lived signed JWT access token (15–30 minutes validity) containing `sub`, `email`, and `is_demo` claims.
+        refresh_token:
+          type: string
+          description: Opaque revocable refresh token (7 days for standard users; capped at 1 hour from user creation for demo users).
+        token_type:
+          type: string
+          enum:
+            - bearer
+          default: bearer
+          description: Token authorization scheme.
+        expires_in:
+          type: integer
+          description: Access token lifetime in seconds (e.g., 900 for 15 minutes).
+          example: 900
+        user:
+          $ref: "#/components/schemas/UserResponse"
+
+    MessageResponse:
+      type: object
+      required:
+        - message
+      additionalProperties: false
+      properties:
+        message:
+          type: string
+          example: Session terminated successfully.
+
+    ErrorResponse:
+      type: object
+      required:
+        - detail
+        - error_code
+      additionalProperties: false
+      properties:
+        detail:
+          type: string
+          description: Human-readable error message safe for client display.
+          example: Invalid email or password.
+        error_code:
+          type: string
+          description: Machine-readable error identifier.
+          enum:
+            - AUTH_EMAIL_ALREADY_EXISTS
+            - AUTH_INVALID_CREDENTIALS
+            - AUTH_TOKEN_INVALID
+            - AUTH_TOKEN_EXPIRED
+            - AUTH_TOKEN_REVOKED
+            - AUTH_DEMO_SESSION_EXPIRED
+            - AUTH_DEMO_RATE_LIMITED
+            - VALIDATION_ERROR
+          example: AUTH_INVALID_CREDENTIALS
+
+    ValidationErrorItem:
+      type: object
+      required:
+        - loc
+        - msg
+        - type
+      properties:
+        loc:
+          type: array
+          items:
+            oneOf:
+              - type: string
+              - type: integer
+        msg:
+          type: string
+        type:
+          type: string
+
+    ValidationErrorResponse:
+      type: object
+      required:
+        - detail
+      properties:
+        detail:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValidationErrorItem"
