@@ -38,6 +38,3 @@
 - `npm run lint`
 - `npx tsc --noEmit`
 - `npx vitest run`
-
-## 6. Next Steps & Follow-Up
-- Scaffold the Phase 1 tasks (`T001`–`T006`) to establish the repository base files and directory structure.
