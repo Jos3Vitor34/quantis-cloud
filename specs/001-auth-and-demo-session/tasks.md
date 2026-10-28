@@ -25,7 +25,7 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 - [x] T002 Initialize Python 3.12 backend dependencies (`fastapi`, `pydantic[email]`, `pydantic-settings`, `sqlalchemy[asyncio]`, `asyncpg`, `alembic`, `pwdlib[argon2]`, `pyjwt`, `httpx`, `pytest`, `pytest-asyncio`, `ruff`, `mypy`) and strict linter/typecheck configuration in `backend/pyproject.toml`
 - [x] T003 [P] Initialize React 18 + TypeScript 5 + Vite + Tailwind CSS + React Router (`react-router-dom`) + Vitest frontend dependencies and scripts in `frontend/package.json` and `frontend/tsconfig.json`
 - [x] T004 [P] Create environment variables template (`ENV`, `DATABASE_URL`, `JWT_SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES=15`, `REFRESH_TOKEN_EXPIRE_DAYS=7`, `DEMO_SESSION_TTL_MINUTES=60`, `DEMO_RATE_LIMIT_PER_HOUR=10`) in `.env.example`
-- [ ] T005 [P] Configure local PostgreSQL 16 service, `quantis-api`, and `quantis-web` containers in `docker-compose.yml`, `backend/Dockerfile`, and `frontend/Dockerfile`
+- [x] T005 [P] Configure local PostgreSQL 16 service, `quantis-api`, and `quantis-web` containers in `docker-compose.yml`, `backend/Dockerfile`, and `frontend/Dockerfile`
 - [x] T006 [P] Configure `gitleaks` and `ruff` git hooks per Constitution Principle V in `.pre-commit-config.yaml`
 
 ---

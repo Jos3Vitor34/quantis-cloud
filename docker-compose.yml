@@ -1,0 +1,45 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: quantis
+      POSTGRES_PASSWORD: quantis
+      POSTGRES_DB: quantis
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U quantis -d quantis"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  quantis-api:
+    build:
+      context: ./backend
+    environment:
+      ENV: local
+      DATABASE_URL: postgresql+asyncpg://quantis:quantis@postgres:5432/quantis
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-local-dev-only-secret-change-me}
+      ACCESS_TOKEN_EXPIRE_MINUTES: "15"
+      REFRESH_TOKEN_EXPIRE_DAYS: "7"
+      DEMO_SESSION_TTL_MINUTES: "60"
+      DEMO_RATE_LIMIT_PER_HOUR: "10"
+      PORT: "8000"
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  quantis-web:
+    build:
+      context: ./frontend
+    ports:
+      - "5173:8080"
+    depends_on:
+      - quantis-api
+
+volumes:
+  postgres_data:
