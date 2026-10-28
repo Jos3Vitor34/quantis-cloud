@@ -120,15 +120,13 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Logout* with an unknown/invalid token returns `401` per OpenAPI, while an already-revoked token behavior is unspecified (T042).
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
-**Phase 1 code-review follow-ups (verdict "With fixes", no Critical; NOT yet addressed — fix in a small chore commit or inside the named task)**
-- *Before/at T007*: `docker-compose.yml` falls back to a 31-byte `JWT_SECRET_KEY` (< 32-byte HS256 minimum, `quickstart.md:16`); lengthen it. In `config.py`, reject keys under 32 bytes and both placeholder strings (`replace-me-with-a-generated-secret`, the compose fallback) when `ENV=production`.
-- *Compose*: Postgres is published on all interfaces with `quantis/quantis`; bind to `127.0.0.1:5432:5432`.
-- *Dependency hygiene*: runtime deps in `backend/pyproject.toml` are unpinned and there is no backend lockfile (`uv lock`); the pre-commit ruff (`v0.17.3`) can drift from the unpinned venv ruff, so pin `ruff==0.17.3` and add `pre-commit` to the dev extras.
+**Phase 1 code-review follow-ups still open** (the rest were fixed in the post-review chore commit; each remaining item belongs to the task that creates the thing it touches)
+- *T007*: in `core/config.py`, when `ENV=production` reject a `JWT_SECRET_KEY` shorter than 32 bytes or equal to a known placeholder (`replace-me-with-a-generated-secret`, the compose fallback `local-dev-only-secret-not-for-production-use-0123456789`).
+- *T012*: add `COPY alembic.ini ./` and `COPY alembic ./alembic` to `backend/Dockerfile` (the files do not exist until then).
 - *Before T018 / T029*: no API base-URL or CORS strategy for the frontend (no `VITE_API_BASE_URL`, no dev proxy, no nginx `/api` proxy). Decide with `agy`.
-- *T012*: backend `Dockerfile` copies neither `alembic.ini` nor `alembic/`; add them. Also use `exec uvicorn ...` so SIGTERM reaches the process on Cloud Run, and install dependencies before `COPY app` for layer caching.
 - *T019*: `asyncio_default_fixture_loop_scope = "function"` plus a shared async engine causes "attached to a different loop" with asyncpg; use `NullPool` per test or matching session loop scopes.
 - *T030*: remove `passWithNoTests` from `frontend/vite.config.ts` once the first real test exists (it can mask a vanished suite).
-- *Minor*: `frontend/Dockerfile` uses EOL `node:20-alpine` (move to 22/24, add `engines`); nginx sends no security headers and returns `index.html` for missing assets; consider ruff `S` rules and dropping the unneeded `alembic.*` mypy override.
+- *Maintenance*: after changing backend dependencies run `uv lock` in `backend/` and commit `uv.lock` (the Dockerfile uses `uv sync --frozen`). Keep `ruff==0.17.3` in `pyproject.toml` in lockstep with the ruff rev in `.pre-commit-config.yaml`. No CSP header is set on the frontend because the API origin is undecided.
 
 ## 9. Operational Guidelines
 1. **Look up docs first**: `.agents/rules` requires querying the Context7 MCP server (`resolve-library-id` → `query-docs`) before writing FastAPI, Pydantic v2, SQLAlchemy 2.0, React/TypeScript/Tailwind, or Cloud Run/GCS code. If Context7 is not connected in the session, say so and fall back to official docs rather than relying on memory.
