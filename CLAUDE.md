@@ -30,7 +30,7 @@
    - Treat specs as read-only. Never rewrite schemas or business requirements; if a gap is found, follow §8 protocol.
 2. **Superpowers TDD Workflow (Strict Red-Green-Refactor)**:
    - **Test-First (Red)**: Write unit, contract, or integration tests (`pytest` / `vitest`) strictly reflecting the spec acceptance criteria. Execute the test and verify it fails with the expected assertion error.
-   - **Minimal Code (Green)**: Write only the minimal production logic in `backend/app/` or `frontend/src/` needed to make the test pass. Verify green status immediately.
+   - **Minimal Code (Green)**: Write only the minimal production logic in `backend/app/` or `frontend/src/` needed to make the test pass. For any UI implementation in `frontend/src/`, activate `/plugin install frontend-design@claude-plugins-official` to govern component aesthetics and accessibility. Verify green status immediately.
    - **Refactor & Quality Gate**: Clean up code structure, enforce typing, run `ruff`/`mypy`/`eslint`/`tsc`, and ensure no regressions occurred.
 3. **Atomic Scope & Commits**:
    - Work strictly on one task at a time (or marked `[P]` batches).
@@ -131,6 +131,9 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 ## 9. Operational Guidelines
 1. **Look up docs first**: `.agents/rules` requires querying the Context7 MCP server (`resolve-library-id` → `query-docs`) before writing FastAPI, Pydantic v2, SQLAlchemy 2.0, React/TypeScript/Tailwind, or Cloud Run/GCS code. If Context7 is not connected in the session, say so and fall back to official docs rather than relying on memory.
 2. **Tooling & Skills Synergy**:
+   - **Frontend Design Plugin**:
+     - Whenever assigned to tasks touching `frontend/src/` (components, pages, styling, layout, UX), load and enforce `/plugin install frontend-design@claude-plugins-official` before writing or modifying UI code.
+     - Follow its design consistency standards alongside the project stack (Tailwind v4, React 18, TypeScript strict).
    - **Spec Kit Skills**: Available skills include `speckit-specify`, `-clarify`, `-plan`, `-tasks`, `-analyze`, `-implement`, `-converge`, `-checklist`, `-constitution`. Prefer `speckit-analyze` if specs look inconsistent and `speckit-converge` when reconciling tasks with implementation state. Remember: spec-level architectural changes route back to Antigravity (`agy`).
    - **Superpowers Skills**: Trigger Superpowers workflows for execution:
      - `test-driven-development`: Mandatory for executing any implementation task (`T007`–`T047`).
