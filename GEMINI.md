@@ -57,10 +57,12 @@ All specifications, architectural plans, and code contributions MUST strictly ad
 ```text
 quantis-cloud/
 ├── GEMINI.md                  # Antigravity Gemini architectural context & memory (this file)
-├── .claude/CLAUDE.md          # Terminal rules & commands for Claude Code (planned)
+├── CLAUDE.md                  # Claude Code execution protocol, contract digest & build state
+├── .claude/
+│   └── skills/                # Spec Kit agent skills configured for Claude Code
 ├── .agents/
 │   ├── rules                  # Context7 MCP lookup enforcement rules
-│   └── skills/                # Spec Kit agent skills (speckit-specify, plan, tasks, implement, etc.)
+│   └── skills/                # Spec Kit & custom architectural skills (data-model-architect, gcp-infra-iam-spec, security-audit-reviewer, spec-feature-architect, spec-verifier, vertex-prompt-engineer)
 ├── .specify/                  # Spec Kit configuration, scripts, templates, and constitution.md
 ├── specs/                     # Single Source of Truth
 │   ├── domain.md              # Canonical domain entities & invariants (User, RefreshToken, etc.)
@@ -89,8 +91,11 @@ quantis-cloud/
 ## 4. Current Project State & Progress Summary
 
 ### Completed Milestones (Spec Kit Phases 0, 1 & 2 for Feature `001-auth-and-demo-session`)
-- **Governance & Spec Kit Initialization**:
-  - Spec Kit (`v1.2.3`) initialized for Antigravity (`agy`) with PowerShell helper scripts under [`.specify/scripts/powershell/`](.specify/scripts/powershell/) and full skill suite under [`.agents/skills/`](.agents/skills/).
+- **Git Repository & Dual-Agent Tooling Initialized**:
+  - Git repository initialized on `main` tracking governance, specifications, and multi-agent configuration.
+  - Spec Kit (`v1.2.3`) initialized for both Antigravity (`agy`) under [`.agents/skills/`](.agents/skills/) and Claude Code (`claude`) under [`.claude/skills/`](.claude/skills/), with PowerShell helper scripts in [`.specify/scripts/powershell/`](.specify/scripts/powershell/).
+  - Custom Antigravity architectural & review skills provisioned in [`.agents/skills/`](.agents/skills/): `data-model-architect`, `gcp-infra-iam-spec`, `security-audit-reviewer`, `spec-feature-architect`, `spec-verifier`, and `vertex-prompt-engineer`.
+  - Builder execution protocol established in [`CLAUDE.md`](CLAUDE.md), documenting role boundaries, contract digests, and pre-implementation environment checks.
   - Project Constitution (`v1.0.0`) ratified in [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
 - **Canonical Root Contracts Synchronized**:
   - [`specs/domain.md`](specs/domain.md): Defines `User` (`users`) and `RefreshToken` (`refresh_tokens`) entities, field constraints, email normalization rules, Argon2id hashing invariants, single-use refresh token rotation, and 1-Click Recruiter Demo 1-hour hard TTL and isolation rules. Reserves `AuditJob`, `Anomaly`, and `WebhookLog` for subsequent features.
@@ -102,7 +107,9 @@ quantis-cloud/
   - [`tasks.md`](specs/001-auth-and-demo-session/tasks.md): 51 actionable, dependency-ordered tasks (`T001`–`T051`) organized across 6 phases.
 
 ### Pending Work (Implementation Phase)
-- **Git Repository Initialization**: The workspace currently has `.gitignore` and `.specify/.gitignore`, but `git init` has not been run yet (no `.git/` directory exists).
+- **Pre-Implementation Environment & Spec Alignment Notes (flagged in [`CLAUDE.md`](CLAUDE.md))**:
+  - **Python 3.12 Virtual Environment**: Local `.venv` was initialized with Python 3.14.3 and is empty; recreate with `uv venv --python 3.12 .venv` before `T002`.
+  - **Implementation Details to Align During Phase 2–5**: Test DB target (`T019`: local Postgres via Docker Compose), sliding-window rate limiter state (`T024`: in-memory per-instance with `JWT_SECRET_KEY` salted IP SHA-256 hash), `openapi.yaml` password complexity pattern parity (`T048`), `422` validation error handler shape (`T018`), and idempotent/401 logout behavior on already-revoked tokens (`T042`/`T044`).
 - **Feature `001-auth-and-demo-session` Execution (`0 / 51` tasks completed)**:
   - **Phase 1: Setup (`T001`–`T006`)**: Scaffold `backend/`, `frontend/`, `.env.example`, `docker-compose.yml`, Dockerfiles, and `.pre-commit-config.yaml`.
   - **Phase 2: Foundational (`T007`–`T020`)**: Implement `config.py`, `database.py`, `User` and `RefreshToken` SQLAlchemy 2.0 models, Alembic migration `0001`, `security.py` (with unit tests `T013` first), base Pydantic schemas, `get_current_user` dependency, FastAPI app factory, `conftest.py`, and frontend `auth.ts` types.
