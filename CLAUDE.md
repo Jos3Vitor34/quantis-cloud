@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-10-28 (commit `5b6b3e9`). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-10-28 (commit `32b7acc`, end of Phase 1). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -50,11 +50,11 @@
 - `npx tsc --noEmit`
 - `npx vitest run`
 
-Local stack (once T005 exists): `docker compose up -d postgres`, then `alembic upgrade head` and `uvicorn app.main:app --reload --port 8000` from `backend/`. End-to-end scenarios live in `quickstart.md`.
+Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `alembic upgrade head` and `uvicorn app.main:app --reload --port 8000` from `backend/`. Backend tooling runs from the repo-root `.venv` (Python 3.12; installed with `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`). Install the git hook once per clone with `uvx pre-commit install`. End-to-end scenarios live in `quickstart.md`.
 
 ## 6. Current Project State (as of 2026-10-28)
 
-**Phase: specification complete, implementation NOT started — 0 / 51 tasks done.** No `backend/`, `frontend/`, `.env.example`, `docker-compose.yml`, `.pre-commit-config.yaml`, or `sample_data/` exist yet. The repo contains only governance, specs, and AI-tooling config.
+**Phase: Phase 1 (Setup) complete and reviewed — 6 / 51 tasks done.** The `backend/` and `frontend/` scaffolds, `.env.example`, `docker-compose.yml`, and `.pre-commit-config.yaml` exist. No application code yet (`app.main` is T018), and `sample_data/` does not exist.
 
 ### Repository contents
 | Path | What it is |
@@ -64,23 +64,26 @@ Local stack (once T005 exists): `docker compose up -d postgres`, then `alembic u
 | `.agents/skills/` | Gemini-side skills: Spec Kit set plus `data-model-architect`, `gcp-infra-iam-spec`, `security-audit-reviewer`, `spec-feature-architect`, `spec-verifier`, `vertex-prompt-engineer`. `.agents/rules` mandates Context7 doc lookups. |
 | `.claude/skills/` | Claude-side Spec Kit skills (`speckit-analyze/checklist/clarify/constitution/converge/implement/plan/specify/tasks/taskstoissues`). |
 | `specs/` | `domain.md`, `openapi.yaml`, and `001-auth-and-demo-session/`. |
-| `.venv/` | Git-ignored and empty (only `pip`), **built on Python 3.14.3 — wrong version, see §8**. |
+| `backend/` | Python 3.12 package skeleton (`app/{core,models,schemas,services,api/v1/endpoints}`), `tests/{unit,contract,integration}` packages, `alembic/versions/`, `pyproject.toml` (strict ruff/mypy, pytest-asyncio auto mode), `Dockerfile`. |
+| `frontend/` | React 18 + TS strict + Vite + Tailwind v4 (`@tailwindcss/vite`) + Vitest/RTL/jsdom, ESLint `strictTypeChecked` (`no-explicit-any`), `Dockerfile` + `nginx.conf` (SPA fallback on 8080). `src/main.tsx` is a placeholder. |
+| `.env.example`, `docker-compose.yml`, `.pre-commit-config.yaml` | Env template; Compose with `postgres:16-alpine`, `quantis-api` (:8000), `quantis-web` (:5173); gitleaks `v8.30.1` + ruff `v0.17.3` hooks (ruff scoped to `backend/`). |
+| `.venv/` | Git-ignored; **Python 3.12.15** with `backend[dev]` installed (editable). |
 
-Git history is 5 commits on `main`, all governance/tooling (no application code). Working tree was clean at last sync.
+Git history is 13 commits on `main`: governance/tooling plus the six Phase 1 setup commits (`a012b76`..`32b7acc`). Working tree was clean at last sync.
 
 ### Feature `001-auth-and-demo-session` — design status
 Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, research, plan (Constitution check all PASS), data model, quickstart and the 51-task list are all done. Spec status header still says "Draft", though the requirements checklist is fully ticked.
 
 | Phase | Tasks | Done | Content |
 | :--- | :--- | :--- | :--- |
-| 1 Setup | T001–T006 | 0 | Scaffold `backend/` + `frontend/`, `pyproject.toml`, `package.json`, `.env.example`, Docker/Compose, pre-commit |
+| 1 Setup | T001–T006 | 6 ✅ | Scaffold `backend/` + `frontend/`, `pyproject.toml`, `package.json`, `.env.example`, Docker/Compose, pre-commit |
 | 2 Foundational | T007–T020 | 0 | config, DB session, `User`/`RefreshToken` models, Alembic `0001`, `security.py` (tests T013 first), schemas, `get_current_user`, app factory, `conftest.py`, TS types |
 | 3 US1 (P1, MVP) | T021–T030 | 0 | Demo login: Red tests → rate limiter → `create_demo_session` → `/demo` + `/me` → Demo UI |
 | 4 US2 (P2) | T031–T039 | 0 | Register + login: tests → schemas → service → endpoints → UI |
 | 5 US3 (P3) | T040–T047 | 0 | Refresh rotation + logout: tests → schemas → service → endpoints → 401 interceptor |
 | 6 Polish | T048–T051 | 0 | OpenAPI parity test, ruff/mypy/eslint/tsc/pytest/vitest gates, quickstart validation |
 
-**Next action**: Phase 1, starting at T001 (after fixing the Python 3.12 environment, §8).
+**Next action**: Phase 2, starting at T007 (`core/config.py`). Phase 1 code review verdict was "With fixes" (no Critical issues); read the follow-ups in §8 first, especially the T007 secret-key rule.
 
 ## 7. Contract Digest (verify against `specs/` before coding)
 
@@ -102,21 +105,30 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 
 ## 8. Known Gaps, Gotchas & Open Questions
 
-**Environment (act before T001)**
-- Python 3.12 is **not installed** (`py -3.12` fails) and `.venv` is Python 3.14.3 and empty. `uv` 0.13.5 is available: recreate with `uv venv --python 3.12 .venv` (replaces the 3.14 venv; confirm with the user first, it deletes the existing one). Node is v24 (spec says 20+, fine); Docker 29.8.2 is installed.
+**Environment**
+- Python 3.12 `.venv` is in place (recreated by `agy`). Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
 **Stale or inconsistent docs (do not "fix" specs unilaterally — tell the user)**
-- `GEMINI.md` §4 says `git init` hasn't been run and 0 commits exist; the repo is in fact initialized with 5 commits. It also lists `.claude/CLAUDE.md` as the planned location; the constitution does too, but the actual file is root `CLAUDE.md` (this file).
-- `.gitignore` and `.agents/rules` contain Portuguese text, violating Principle I; normalize to English only when touching those files.
+- `.gitignore` still contains Portuguese comments, violating Principle I; normalize to English when next touching that file. (`.agents/rules`, `GEMINI.md`, and the constitution paths were fixed by `agy`.)
 
 **Under-specified items to resolve before or during the relevant task**
 - *Test database* (T019): spec doesn't say whether tests run against Postgres (Docker) or SQLite/aiosqlite. `pyproject` deps in T002 include no SQLite driver; default to Postgres via Compose unless the user says otherwise.
-- *Rate-limiter storage* (T024): `research.md` says "PostgreSQL/in-memory hybrid" but `data-model.md` defines only two tables and one migration. An in-memory sliding window is per-instance, so with `max-instances=2` the effective limit can be up to 2× — decide whether that's acceptable. Also unspecified: which secret salts the IP hash (likely `JWT_SECRET_KEY` or a new setting — would need `.env.example` + T007 update).
-- *Password complexity*: "≥1 letter and ≥1 digit" is in `domain.md`/`data-model.md`/tasks but `openapi.yaml` only encodes `minLength/maxLength` (no `pattern`). Enforce it in the Pydantic validator and flag the gap, because the contract-parity test (T048) compares the generated schema to the YAML.
+- *Rate limiter* (T024) is settled: in-memory per-instance sliding window, IP hash `sha256(f"{ip}:{JWT_SECRET_KEY}")` (`research.md:66`, `plan.md:41`); up to 2× burst under `max-instances=2` is accepted. The `X-Forwarded-For` first hop is client-spoofable; that risk is a spec-level matter for `agy`.
+- *Password complexity* is now in `openapi.yaml` as a `pattern` (`^(?=.*[A-Za-z])(?=.*\d).{8,128}$`). Mirror it in the Pydantic schema so T048 parity holds.
 - *`VALIDATION_ERROR`* is in the `ErrorResponse` enum, yet `422` responses are documented as `ValidationErrorResponse` (FastAPI default shape). Clarify which shape handlers should emit before T018.
 - *Logout* with an unknown/invalid token returns `401` per OpenAPI, while an already-revoked token behavior is unspecified (T042).
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
+
+**Phase 1 code-review follow-ups (verdict "With fixes", no Critical; NOT yet addressed — fix in a small chore commit or inside the named task)**
+- *Before/at T007*: `docker-compose.yml` falls back to a 31-byte `JWT_SECRET_KEY` (< 32-byte HS256 minimum, `quickstart.md:16`); lengthen it. In `config.py`, reject keys under 32 bytes and both placeholder strings (`replace-me-with-a-generated-secret`, the compose fallback) when `ENV=production`.
+- *Compose*: Postgres is published on all interfaces with `quantis/quantis`; bind to `127.0.0.1:5432:5432`.
+- *Dependency hygiene*: runtime deps in `backend/pyproject.toml` are unpinned and there is no backend lockfile (`uv lock`); the pre-commit ruff (`v0.17.3`) can drift from the unpinned venv ruff, so pin `ruff==0.17.3` and add `pre-commit` to the dev extras.
+- *Before T018 / T029*: no API base-URL or CORS strategy for the frontend (no `VITE_API_BASE_URL`, no dev proxy, no nginx `/api` proxy). Decide with `agy`.
+- *T012*: backend `Dockerfile` copies neither `alembic.ini` nor `alembic/`; add them. Also use `exec uvicorn ...` so SIGTERM reaches the process on Cloud Run, and install dependencies before `COPY app` for layer caching.
+- *T019*: `asyncio_default_fixture_loop_scope = "function"` plus a shared async engine causes "attached to a different loop" with asyncpg; use `NullPool` per test or matching session loop scopes.
+- *T030*: remove `passWithNoTests` from `frontend/vite.config.ts` once the first real test exists (it can mask a vanished suite).
+- *Minor*: `frontend/Dockerfile` uses EOL `node:20-alpine` (move to 22/24, add `engines`); nginx sends no security headers and returns `index.html` for missing assets; consider ruff `S` rules and dropping the unneeded `alembic.*` mypy override.
 
 ## 9. Operational Guidelines
 1. **Look up docs first**: `.agents/rules` requires querying the Context7 MCP server (`resolve-library-id` → `query-docs`) before writing FastAPI, Pydantic v2, SQLAlchemy 2.0, React/TypeScript/Tailwind, or Cloud Run/GCS code. If Context7 is not connected in the session, say so and fall back to official docs rather than relying on memory.
