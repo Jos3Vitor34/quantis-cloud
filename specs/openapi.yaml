@@ -248,6 +248,7 @@ components:
           type: string
           minLength: 8
           maxLength: 128
+          pattern: '^(?=.*[A-Za-z])(?=.*\d).{8,128}$'
           description: Strong plaintext password (8 to 128 characters, containing at least one letter and one digit); hashed with Argon2id before storage.
           example: StrongAuditPass2026!
 
@@ -312,8 +313,8 @@ components:
           example: "550e8400-e29b-41d4-a716-446655440000"
         email:
           type: string
-          format: email
-          description: Normalized user email address.
+          maxLength: 255
+          description: Normalized user email address (standard RFC 5322 address or `demo-<uuid>@demo.quantis.local` reserved `.local` domain for demo sessions).
           example: analyst@quantis.io
         is_demo:
           type: boolean

@@ -6,7 +6,7 @@
 
 ## Summary
 
-Implement the foundational authentication, user management, and 1-Click Recruiter Demo session subsystem for Quantis Cloud (`001-auth-and-demo-session`). The backend (`quantis-api` on FastAPI + SQLAlchemy 2.0 Async + PostgreSQL) exposes six contract-first REST endpoints (`/api/v1/auth/register`, `/api/v1/auth/login`, `/api/v1/auth/demo`, `/api/v1/auth/refresh`, `/api/v1/auth/logout`, and `/api/v1/auth/me`) backed by Argon2id password hashing (`pwdlib[argon2]`), short-lived JWT access tokens (15m default), SHA-256 hashed single-use rotating refresh tokens in PostgreSQL, and a serverless-compatible sliding-window rate limiter (`10 req/hour/IP`) with a hard 1-hour session TTL and flag-based sample access (`is_demo = true`) for recruiter demo evaluators. The frontend (`quantis-web` on React + TypeScript + Vite + Tailwind CSS) mirrors the OpenAPI 3.1 schemas to provide 1-Click Recruiter Demo onboarding, standard registration/login forms, automatic token refresh, and explicit logout.
+Implement the foundational authentication, user management, and 1-Click Recruiter Demo session subsystem for Quantis Cloud (`001-auth-and-demo-session`). The backend (`quantis-api` on FastAPI + SQLAlchemy 2.0 Async + PostgreSQL) exposes six contract-first REST endpoints (`/api/v1/auth/register`, `/api/v1/auth/login`, `/api/v1/auth/demo`, `/api/v1/auth/refresh`, `/api/v1/auth/logout`, and `/api/v1/auth/me`) backed by Argon2id password hashing (`pwdlib[argon2]`), short-lived JWT access tokens (15m default), SHA-256 hashed single-use rotating refresh tokens in PostgreSQL, and an in-memory sliding-window rate limiter (`DEMO_RATE_LIMIT_PER_HOUR=10` req/hour/IP using `JWT_SECRET_KEY` as salt; up to $2\times$ burst under `max-instances=2` within FinOps limits) with a hard 1-hour session TTL (`DEMO_SESSION_TTL_MINUTES=60` canonical config source) and flag-based sample access (`is_demo = true`) for recruiter demo evaluators. The frontend (`quantis-web` on React + TypeScript + Vite + Tailwind CSS) mirrors the OpenAPI 3.1 schemas to provide 1-Click Recruiter Demo onboarding, standard registration/login forms, automatic token refresh, and explicit logout.
 
 ## Technical Context
 
@@ -38,7 +38,7 @@ Implement the foundational authentication, user management, and 1-Click Recruite
 **Scale/Scope**:
 - 2 core domain entities (`User`, `RefreshToken`) + 1 initial Alembic migration
 - 6 REST API endpoints under `/api/v1/auth/*` mirrored in `specs/openapi.yaml` and frontend TypeScript client types
-- Rate limit of `10 demo session creations / hour / IP` and hard `1-hour TTL` per demo user
+- Rate limit of `10 demo session creations / hour / IP` (`DEMO_RATE_LIMIT_PER_HOUR=10`, in-memory sliding window salted with `JWT_SECRET_KEY`; up to $2\times$ burst across `max-instances=2`) and hard `1-hour TTL` per demo user (`DEMO_SESSION_TTL_MINUTES=60` canonical config source)
 
 ## Constitution Check
 
@@ -51,7 +51,7 @@ Implement the foundational authentication, user management, and 1-Click Recruite
 | **III. Test-First (TDD Red-Green-Refactor)** | `pytest` contract and unit tests authored and verified to fail before implementing endpoints or services. | PASS | PASS | Test structure (`tests/contract/`, `tests/unit/`, `tests/integration/`) and validation workflow established prior to implementation. |
 | **IV. AI Role Separation** | Antigravity Gemini owns `specs/`, DB models, IAM, and architecture; Claude Code owns terminal TDD execution and implementation. | PASS | PASS | Antigravity Gemini authored all Phase 0/Phase 1 architectural specs, domain models, and OpenAPI 3.1 contracts. |
 | **V. Security by Design** | Zero hardcoded secrets (`pydantic-settings` + Secret Manager); Argon2id via `pwdlib`; 15–30m JWT access tokens + revocable hashed refresh tokens; `.pre-commit-config.yaml` with `gitleaks` & `ruff`. | PASS | PASS | `pwdlib[argon2]` selected for password hashing; `PyJWT` (15m) + SHA-256 hashed `RefreshToken` table designed with single-use rotation and hard 1h demo TTL. |
-| **VI. GCP FinOps & Scale-to-Zero** | No Cloud SQL, Redis, or Global LB; Cloud Run `min-instances=0`, `max-instances=2`; rate limits on public Demo account. | PASS | PASS | Rate limiting (`10 req/hour/IP`) on `/api/v1/auth/demo` uses serverless-compatible DB/in-memory sliding window with hashed IP (zero Redis/Cloud Armor dependency). |
+| **VI. GCP FinOps & Scale-to-Zero** | No Cloud SQL, Redis, or Global LB; Cloud Run `min-instances=0`, `max-instances=2`; rate limits on public Demo account. | PASS | PASS | Rate limiting (`DEMO_RATE_LIMIT_PER_HOUR=10` req/hour/IP) on `/api/v1/auth/demo` uses an in-memory per-instance sliding window with `JWT_SECRET_KEY`-salted SHA-256 IP hash (up to 2x burst under `max-instances=2`, zero Redis/Cloud Armor dependency). |
 
 ## Project Structure
 

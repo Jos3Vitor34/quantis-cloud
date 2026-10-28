@@ -3,7 +3,7 @@
 > Last synced with repository state: 2026-10-28 (commit `5b6b3e9`). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
-- **Role**: Code Builder & Test Executor (Phase 1–6 implementations).
+- **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
 - **Architect & Spec Owner**: Antigravity Gemini (`agy`). It owns `specs/`, DB models design, GCP IAM, AI prompts and security reviews (Constitution Principle IV).
 - **Language Mandate**: 100% English for all code, schemas, tests, commits, and comments.
 - **Boundary**: Implement strictly against `specs/`. If a spec is ambiguous, contradictory, or wrong, stop and report it to the user (see §8) instead of silently editing `specs/` or guessing. The only edit to `specs/` expected from the builder is ticking `[x]` in `tasks.md`.
@@ -23,14 +23,19 @@
 - **FinOps Constraints**: Scale-to-zero Cloud Run (`us-central1`, `min-instances=0`, `max-instances=2`), total spend < $10/month. Forbidden: Cloud SQL, Memorystore/Redis, Global HTTP LB, Cloud Armor. DB is PostgreSQL 16+ (Neon in prod, Docker Compose locally).
 - **Environment abstraction**: `ENV=local` → local `/tmp/uploads` + FastAPI `BackgroundTasks`; `ENV=production` → GCS Signed URLs v4 + Cloud Tasks (OIDC). Not needed until post-001 features.
 
-## 4. Development Workflow (Spec-Driven TDD)
-1. **Contract First**: Verify schemas in `specs/domain.md` and `specs/openapi.yaml` before touching application code. Pydantic schemas and TS interfaces mirror `openapi.yaml` 1:1.
-2. **Red-Green-Refactor** (non-negotiable):
-   - Write unit/contract tests (`pytest` / `vitest`) and confirm failure for the *expected reason* (**Red**).
-   - Implement minimal business or endpoint code to pass (**Green**).
-   - Format, type-check, and refactor (**Refactor**).
-3. **Task Tracking**: Mark completed tasks `[x]` in `specs/001-auth-and-demo-session/tasks.md` immediately after each task is done *and verified*.
-4. Tasks are dependency-ordered; respect phase order (Setup → Foundational → US1 → US2/US3 → Polish). `[P]` marks tasks safe to do in parallel (distinct files).
+## 4. Development Workflow (Spec Kit Ingestion & Superpowers TDD)
+
+1. **Spec Ingestion (Read-Only)**:
+   - Always load the target task from `specs/001-auth-and-demo-session/tasks.md` and read the corresponding section in `plan.md` / `contracts/openapi.yaml`.
+   - Treat specs as read-only. Never rewrite schemas or business requirements; if a gap is found, follow §8 protocol.
+2. **Superpowers TDD Workflow (Strict Red-Green-Refactor)**:
+   - **Test-First (Red)**: Write unit, contract, or integration tests (`pytest` / `vitest`) strictly reflecting the spec acceptance criteria. Execute the test and verify it fails with the expected assertion error.
+   - **Minimal Code (Green)**: Write only the minimal production logic in `backend/app/` or `frontend/src/` needed to make the test pass. Verify green status immediately.
+   - **Refactor & Quality Gate**: Clean up code structure, enforce typing, run `ruff`/`mypy`/`eslint`/`tsc`, and ensure no regressions occurred.
+3. **Atomic Scope & Commits**:
+   - Work strictly on one task at a time (or marked `[P]` batches).
+   - Use Superpowers-style conventional commits referencing the task ID (e.g., `feat(auth): [T014] implement argon2id password hashing`).
+4. **Task Tracking**: Mark completed tasks `[x]` in `specs/001-auth-and-demo-session/tasks.md` immediately after verification passes.
 
 ## 5. Verification Commands
 
@@ -115,7 +120,12 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 
 ## 9. Operational Guidelines
 1. **Look up docs first**: `.agents/rules` requires querying the Context7 MCP server (`resolve-library-id` → `query-docs`) before writing FastAPI, Pydantic v2, SQLAlchemy 2.0, React/TypeScript/Tailwind, or Cloud Run/GCS code. If Context7 is not connected in the session, say so and fall back to official docs rather than relying on memory.
-2. **Spec Kit skills** available in this repo: `speckit-specify`, `-clarify`, `-plan`, `-tasks`, `-analyze`, `-implement`, `-converge`, `-checklist`, `-constitution`. Prefer `speckit-analyze` if specs look inconsistent and `speckit-converge` to append unbuilt work to `tasks.md`; spec-level changes route back to the architect.
-3. **Before every commit**: run the §5 gates for the area touched; never commit `.env` or secrets; do not bypass pre-commit hooks once T006 lands. Commit messages in English; reference task IDs (e.g. `feat(auth): T014 implement security primitives`).
+2. **Tooling & Skills Synergy**:
+   - **Spec Kit Skills**: Available skills include `speckit-specify`, `-clarify`, `-plan`, `-tasks`, `-analyze`, `-implement`, `-converge`, `-checklist`, `-constitution`. Prefer `speckit-analyze` if specs look inconsistent and `speckit-converge` when reconciling tasks with implementation state. Remember: spec-level architectural changes route back to Antigravity (`agy`).
+   - **Superpowers Skills**: Trigger Superpowers workflows for execution:
+     - `test-driven-development`: Mandatory for executing any implementation task (`T007`–`T047`).
+     - `systematic-debugging`: Trigger whenever a test fails unexpectedly or a type-check error arises.
+     - `requesting-code-review`: Trigger before declaring a phase milestone complete (Phase 1–6 gates).
+3. **Before every commit**: Run the §5 gates for the area touched; never commit `.env` or secrets; do not bypass pre-commit hooks once T006 lands. Commit messages in English; reference task IDs (e.g. `feat(auth): [T014] implement security primitives`).
 4. **Don't start the next phase** until the current phase's checkpoint passes. US1 (MVP) is validated by Scenario 1 in `quickstart.md`.
-5. **Keep this file current**: after each phase completes, update §6 (progress table, next action) and remove resolved items from §8.
+5. **Keep this file current**: After each phase completes, update §6 (progress table, next action) and remove resolved items from §8.

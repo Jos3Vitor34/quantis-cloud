@@ -25,7 +25,7 @@ Sync Impact Report
 All artifacts in this repository MUST be written 100% in English. This rule applies without
 exception to source code, identifiers (variables, functions, classes), database schemas, API
 endpoints, commit messages, pull request descriptions, inline comments, automated tests, user
-interface text, and documentation (`specs/`, `README.md`, `.claude/CLAUDE.md`).
+interface text, and documentation (`specs/`, `README.md`, `CLAUDE.md`).
 - **Python**: Code MUST pass `ruff` linting/formatting and strict static type checking via `mypy`
   and Pydantic v2.
 - **Frontend**: Code MUST pass `eslint` and strict TypeScript type checking (`tsc --noEmit`).
@@ -124,7 +124,7 @@ The repository MUST maintain the following canonical directory layout:
 
 ```text
 quantis-cloud/
-├── .claude/CLAUDE.md          # Terminal rules & commands for Claude Code
+├── CLAUDE.md                  # Terminal rules & commands for Claude Code
 ├── .specify/memory/           # Spec Kit governance (constitution.md)
 ├── .github/workflows/         # CI (pytest, ruff, tsc) & CD (Cloud Run)
 ├── specs/                     # Single Source of Truth (domain.md, openapi.yaml)
@@ -153,6 +153,6 @@ This Constitution defines the immutable architectural, security, and operational
     rules.
   - `PATCH`: Wording clarifications, formatting refinements, or typo fixes without semantic changes.
 - **Runtime Guidance**: Operational terminal rules for Claude Code are maintained in
-  `.claude/CLAUDE.md` and MUST remain subordinate to this Constitution.
+  `CLAUDE.md` and MUST remain subordinate to this Constitution.
 
 **Version**: 1.0.0 | **Ratified**: 2026-10-24 | **Last Amended**: 2026-10-24

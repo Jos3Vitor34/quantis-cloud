@@ -48,12 +48,13 @@
 
 - **Decision**:
   - `POST /api/v1/auth/demo` provisions a temporary `User` record with `email = f"demo-{uuid4()}@demo.quantis.local"`, a locked non-authenticatable password hash sentinel (a valid Argon2id hash of a discarded random secret so standard login can never match), and `is_demo = True`.
-  - The demo user's maximum session lifetime is hard-capped at `user.created_at + timedelta(hours=1)`.
-  - Initial `access_token` expiration is `min(now + 15 minutes, user.created_at + 1 hour)`.
-  - Initial and rotated `refresh_token.expires_at` for demo users is set to `user.created_at + timedelta(hours=1)` instead of the standard 7-day window.
-  - Both `POST /api/v1/auth/refresh` and the `get_current_user` authentication dependency enforce `if user.is_demo and now >= user.created_at + timedelta(hours=1): raise 401 Unauthorized`.
+  - `DEMO_SESSION_TTL_MINUTES=60` in `app/core/config.py` (`pydantic-settings`) is the canonical configuration source for the demo session lifetime, defaulting to 60 minutes (1 hour).
+  - The demo user's maximum session lifetime is hard-capped at `user.created_at + timedelta(minutes=settings.DEMO_SESSION_TTL_MINUTES)`.
+  - Initial `access_token` expiration is `min(now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES), user.created_at + timedelta(minutes=settings.DEMO_SESSION_TTL_MINUTES))`.
+  - Initial and rotated `refresh_token.expires_at` for demo users is set to `user.created_at + timedelta(minutes=settings.DEMO_SESSION_TTL_MINUTES)` instead of the standard 7-day window.
+  - Both `POST /api/v1/auth/refresh` and the `get_current_user` authentication dependency enforce `if user.is_demo and now >= user.created_at + timedelta(minutes=settings.DEMO_SESSION_TTL_MINUTES): raise 401 Unauthorized`.
 - **Rationale**:
-  - Guarantees FR-008, FR-009, and the edge case "Expired Demo Session Cleanup" so a demo session can never outlive 1 hour from creation regardless of how many times `/auth/refresh` is called.
+  - Guarantees FR-008, FR-009, and the edge case "Expired Demo Session Cleanup" so a demo session can never outlive `DEMO_SESSION_TTL_MINUTES` (60 minutes) from creation regardless of how many times `/auth/refresh` is called.
   - Using a locked random Argon2id hash preserves the `NOT NULL` database constraint on `users.hashed_password` while guaranteeing demo accounts cannot be accessed via `POST /api/v1/auth/login`.
 - **Alternatives Considered**:
   - Shared single static demo user account: Rejected because isolated per-evaluator demo user records (`is_demo = True`) prevent one recruiter's logout or token rotation from invalidating another recruiter's active evaluation session.
@@ -62,12 +63,14 @@
 
 ## 5. Serverless-Compatible Rate Limiting for `POST /api/v1/auth/demo`
 
-- **Decision**: Implement a sliding-window rate limiter enforcing `10 requests / hour / client IP` on `POST /api/v1/auth/demo` using an injectable rate-limiter dependency backed by a lightweight sliding-window store (PostgreSQL/in-memory hybrid keyed by SHA-256 hashed client IP).
+- **Decision**: Implement an in-memory per-instance sliding-window rate limiter enforcing `DEMO_RATE_LIMIT_PER_HOUR=10` requests / hour / client IP on `POST /api/v1/auth/demo`, keyed by a SHA-256 hex digest of the client IP salted with `JWT_SECRET_KEY` (`hashlib.sha256(f"{client_ip}:{settings.JWT_SECRET_KEY}".encode()).hexdigest()`).
 - **Rationale**:
-  - Constitution Principle VI strictly forbids Memorystore (Redis) to maintain $0 idle cost.
-  - Hashing the client IP (`X-Forwarded-For` first hop on Cloud Run / `request.client.host` fallback) with a server secret avoids storing raw PII IP addresses while accurately enforcing the 10 creations/hour/IP limit across serverless invocations.
-  - Returning `429 Too Many Requests` with a `Retry-After` header and standardized error body fulfills FR-009 and SC-004.
+  - Constitution Principle VI strictly forbids Memorystore (Redis) and Cloud SQL to maintain $0 idle cost.
+  - Salting the client IP (`X-Forwarded-For` first hop on Cloud Run / `request.client.host` fallback) with `JWT_SECRET_KEY` avoids storing raw PII IP addresses in memory and requires no extra secret configuration variable.
+  - Because Cloud Run scales horizontally up to `max-instances=2`, an in-memory per-instance sliding window allows a theoretical worst-case burst of up to $2\times$ (`20 requests/hour/IP` across 2 instances), which remains well within GCP FinOps and database free-tier guardrails without requiring a dedicated database table or extra round-trip query per request.
+  - Returning `429 Too Many Requests` with a `Retry-After` header and standardized `ErrorResponse` (`error_code="AUTH_DEMO_RATE_LIMITED"`) fulfills FR-009 and SC-004.
 - **Alternatives Considered**:
+  - Database-backed rate-limit table: Rejected to avoid adding a third table outside `data-model.md` and avoid extra write IOPS on Neon Serverless Free Tier during burst traffic.
   - Redis (`slowapi` with Redis backend): Rejected because Redis violates Constitution Principle VI (Forbidden hourly-billed idle resources).
   - Cloud Armor: Rejected because Cloud Armor requires a Global External Application Load Balancer (~$18+/month minimum), which is explicitly forbidden by Constitution Principle VI.
 
