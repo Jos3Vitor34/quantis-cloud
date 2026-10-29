@@ -18,6 +18,23 @@ SPEC: dict[str, Any] = yaml.safe_load(SPEC_PATH.read_text(encoding="utf-8"))
 
 DEMO_PATH = "/api/v1/auth/demo"
 ME_PATH = "/api/v1/auth/me"
+REGISTER_PATH = "/api/v1/auth/register"
+LOGIN_PATH = "/api/v1/auth/login"
+
+EXAMPLE_EMAIL = "analyst@quantis.io"
+EXAMPLE_PASSWORD = "StrongAuditPass2026!"
+
+
+def schema_validator(schema: dict[str, Any]) -> Draft202012Validator:
+    # Resolve `#/components/...` refs against the spec by embedding it beside the schema.
+    return Draft202012Validator(
+        {**schema, "components": SPEC["components"]}, format_checker=FormatChecker()
+    )
+
+
+def request_validator(path: str, method: str) -> Draft202012Validator:
+    body = SPEC["paths"][path][method]["requestBody"]["content"]["application/json"]
+    return schema_validator(body["schema"])
 
 
 def assert_conforms(response: httpx.Response, path: str, method: str) -> None:
@@ -32,11 +49,7 @@ def assert_conforms(response: httpx.Response, path: str, method: str) -> None:
         assert header in response.headers, f"documented header {header} is missing"
 
     schema = operation_response["content"]["application/json"]["schema"]
-    # Resolve `#/components/...` refs against the spec by embedding it beside the schema.
-    validator = Draft202012Validator(
-        {**schema, "components": SPEC["components"]}, format_checker=FormatChecker()
-    )
-    validator.validate(response.json())
+    schema_validator(schema).validate(response.json())
 
 
 async def test_demo_session_conforms_to_token_response(client: httpx.AsyncClient) -> None:
@@ -80,3 +93,120 @@ async def test_demo_rate_limit_conforms_to_error_response_with_retry_after(
     assert response.status_code == 429
     assert_conforms(response, DEMO_PATH, "post")
     assert response.json()["error_code"] == "AUTH_DEMO_RATE_LIMITED"
+
+
+# --- POST /api/v1/auth/register ---------------------------------------------------------------
+
+
+async def test_register_conforms_to_user_response(client: httpx.AsyncClient) -> None:
+    payload = {"email": EXAMPLE_EMAIL, "password": EXAMPLE_PASSWORD}
+    request_validator(REGISTER_PATH, "post").validate(payload)
+
+    response = await client.post(REGISTER_PATH, json=payload)
+
+    assert response.status_code == 201
+    assert_conforms(response, REGISTER_PATH, "post")
+
+
+async def test_register_conflict_conforms_to_error_response(client: httpx.AsyncClient) -> None:
+    payload = {"email": EXAMPLE_EMAIL, "password": EXAMPLE_PASSWORD}
+    await client.post(REGISTER_PATH, json=payload)
+
+    response = await client.post(REGISTER_PATH, json=payload)
+
+    assert response.status_code == 409
+    assert_conforms(response, REGISTER_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_EMAIL_ALREADY_EXISTS"
+
+
+async def test_register_validation_error_conforms_to_error_response(
+    client: httpx.AsyncClient,
+) -> None:
+    payload = {"email": EXAMPLE_EMAIL, "password": "short"}
+    assert not request_validator(REGISTER_PATH, "post").is_valid(payload)
+
+    response = await client.post(REGISTER_PATH, json=payload)
+
+    assert response.status_code == 422
+    assert_conforms(response, REGISTER_PATH, "post")
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+# The API must accept exactly the passwords the spec's `minLength`/`maxLength`/`pattern` accept.
+PASSWORD_CASES = [
+    pytest.param("Passw0rd", id="8-chars-letter-and-digit"),
+    pytest.param("Passw0r", id="7-chars-too-short"),
+    pytest.param("a" * 127 + "1", id="128-chars"),
+    pytest.param("a" * 128 + "1", id="129-chars-too-long"),
+    pytest.param("12345678", id="digits-only"),
+    pytest.param("abcdefgh", id="letters-only"),
+    pytest.param("with space 1a", id="spaces-allowed"),
+    pytest.param("ÄÖÜÄÖÜÄ1", id="non-ascii-letters-only"),
+]
+
+
+@pytest.mark.parametrize("password", PASSWORD_CASES)
+async def test_register_password_rules_match_the_spec(
+    password: str, client: httpx.AsyncClient
+) -> None:
+    payload = {"email": EXAMPLE_EMAIL, "password": password}
+    spec_accepts = request_validator(REGISTER_PATH, "post").is_valid(payload)
+
+    response = await client.post(REGISTER_PATH, json=payload)
+
+    assert response.status_code == (201 if spec_accepts else 422)
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        pytest.param("not-an-email", id="no-at-sign"),
+        pytest.param("x" * 250 + "@quantis.io", id="over-255-chars"),
+    ],
+)
+async def test_register_rejects_emails_the_spec_rejects(
+    email: str, client: httpx.AsyncClient
+) -> None:
+    payload = {"email": email, "password": EXAMPLE_PASSWORD}
+    assert not request_validator(REGISTER_PATH, "post").is_valid(payload)
+
+    response = await client.post(REGISTER_PATH, json=payload)
+
+    assert response.status_code == 422
+
+
+# --- POST /api/v1/auth/login ------------------------------------------------------------------
+
+
+async def test_login_conforms_to_token_response(client: httpx.AsyncClient) -> None:
+    credentials = {"email": EXAMPLE_EMAIL, "password": EXAMPLE_PASSWORD}
+    request_validator(LOGIN_PATH, "post").validate(credentials)
+    await client.post(REGISTER_PATH, json=credentials)
+
+    response = await client.post(LOGIN_PATH, json=credentials)
+
+    assert response.status_code == 200
+    assert_conforms(response, LOGIN_PATH, "post")
+    assert response.json()["user"]["is_demo"] is False
+
+
+async def test_login_failure_conforms_to_error_response(client: httpx.AsyncClient) -> None:
+    response = await client.post(
+        LOGIN_PATH, json={"email": EXAMPLE_EMAIL, "password": EXAMPLE_PASSWORD}
+    )
+
+    assert response.status_code == 401
+    assert_conforms(response, LOGIN_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_INVALID_CREDENTIALS"
+
+
+async def test_login_validation_error_conforms_to_error_response(
+    client: httpx.AsyncClient,
+) -> None:
+    payload = {"email": EXAMPLE_EMAIL, "password": ""}
+    assert not request_validator(LOGIN_PATH, "post").is_valid(payload)
+
+    response = await client.post(LOGIN_PATH, json=payload)
+
+    assert response.status_code == 422
+    assert_conforms(response, LOGIN_PATH, "post")
