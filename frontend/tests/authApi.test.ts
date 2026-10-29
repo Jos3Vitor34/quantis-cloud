@@ -49,6 +49,7 @@ describe("authApi", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -106,6 +107,56 @@ describe("authApi", () => {
       expect(error.status).toBe(0);
       expect(error.errorCode).toBeNull();
       expect(error.message).toMatch(/unable to reach/i);
+    });
+  });
+
+  describe("request timeout", () => {
+    function fetchThatNeverAnswers(): AbortSignal[] {
+      const signals: AbortSignal[] = [];
+      fetchMock.mockImplementation(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            const signal = init?.signal;
+            if (signal) {
+              signals.push(signal);
+              signal.addEventListener("abort", () => {
+                reject(new Error("aborted"));
+              });
+            }
+          }),
+      );
+      return signals;
+    }
+
+    it("aborts a request that gets no answer for 15 seconds and says the server is slow", async () => {
+      vi.useFakeTimers();
+      const signals = fetchThatNeverAnswers();
+
+      const pending = rejectionOf(createDemoSession());
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(signals[0]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const error = await pending;
+
+      expect(signals[0]?.aborted).toBe(true);
+      expect(error.status).toBe(0);
+      expect(error.errorCode).toBeNull();
+      expect(error.message).toMatch(/taking too long/i);
+    });
+
+    it("does not abort a request that answered in time", async () => {
+      vi.useFakeTimers();
+      let signal: AbortSignal | null | undefined;
+      fetchMock.mockImplementation((_url, init) => {
+        signal = init?.signal;
+        return Promise.resolve(json(tokenResponse));
+      });
+
+      await createDemoSession();
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(signal).toBeDefined();
+      expect(signal?.aborted).toBe(false);
     });
   });
 

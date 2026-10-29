@@ -17,6 +17,9 @@ const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
 
 const NETWORK_ERROR_MESSAGE = "Unable to reach the server. Check your connection and try again.";
 const GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
+const TIMEOUT_ERROR_MESSAGE = "The server is taking too long to respond. Try again in a moment.";
+// Long enough for a Cloud Run + Neon cold start, short enough that the UI never spins forever.
+const REQUEST_TIMEOUT_MS = 15_000;
 
 /** A failed API call. `status` is 0 when the server could not be reached at all. */
 export class ApiError extends Error {
@@ -70,11 +73,17 @@ async function toApiError(response: Response): Promise<ApiError> {
 }
 
 async function request<T>(path: string, init: RequestInit): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
   let response: Response;
   try {
-    response = await fetch(`${AUTH_URL}${path}`, init);
+    response = await fetch(`${AUTH_URL}${path}`, { ...init, signal: controller.signal });
   } catch {
-    throw new ApiError(0, NETWORK_ERROR_MESSAGE);
+    throw new ApiError(0, controller.signal.aborted ? TIMEOUT_ERROR_MESSAGE : NETWORK_ERROR_MESSAGE);
+  } finally {
+    clearTimeout(timer);
   }
   if (!response.ok) {
     throw await toApiError(response);
