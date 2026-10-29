@@ -500,6 +500,16 @@ async def test_every_login_attempt_costs_one_password_verification(
     assert spy.hashes[0].startswith("$argon2id$")
 
 
+def test_the_dummy_hash_costs_as_much_as_a_real_password_hash(standard_hash: str) -> None:
+    # Its embedded parameters set the verification cost: if they drift from `hash_password`,
+    # unknown e-mails and demo accounts would answer measurably faster than real ones.
+    def parameters(encoded: str) -> str:
+        return encoded.split("$")[3]
+
+    assert parameters(auth_service.DUMMY_PASSWORD_HASH) == parameters(standard_hash)
+    assert not verify_password(VALID_PASSWORD, auth_service.DUMMY_PASSWORD_HASH)
+
+
 async def test_concurrent_password_verification_is_bounded_to_two_at_a_time(
     standard_hash: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2,8 +2,11 @@ import asyncio
 import secrets
 import uuid
 import weakref
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -13,19 +16,36 @@ from app.core.security import (
     generate_refresh_token,
     hash_password,
     hash_refresh_token,
+    verify_password,
 )
 from app.models import RefreshToken, User
-from app.schemas.auth import ErrorCode, TokenResponse
+from app.schemas.auth import ErrorCode, TokenResponse, UserLoginRequest, UserRegisterRequest
 from app.schemas.user import UserResponse
 
 DEMO_EMAIL_DOMAIN = "demo.quantis.local"
-# Each Argon2id hash allocates 64 MiB; two at a time keeps a 512 MiB Cloud Run instance safe.
-MAX_CONCURRENT_LOCKED_HASHES = 2
+# Each Argon2id hash or verification allocates 64 MiB; two at a time keeps a 512 MiB Cloud Run
+# instance safe. Hashing (demo, register) and verifying (login) share the same slots.
+MAX_CONCURRENT_PASSWORD_OPS = 2
+# Argon2id hash of a random, discarded secret with the same parameters as `hash_password`.
+# Login verifies against it for unknown e-mails and demo accounts so every attempt costs the
+# same. A guard test pins its parameters to the real hasher's.
+DUMMY_PASSWORD_HASH = (
+    "$argon2id$v=19$m=65536,t=3,p=4$"  # noqa: S105 - hash of a discarded random value
+    "V3PWZ0lF17tp5JatCSakyw$S7XC5C6BZFQ+0yVUlCSCV0E+afKHQCkb4+KGwBejraU"
+)
 
 # asyncio primitives bind to one event loop, so keep one semaphore per running loop.
-_hash_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+_password_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary()
 )
+
+
+async def _run_password_op[**P, R](func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+    """Run a CPU-heavy Argon2id call off the event loop, at most two in flight."""
+    loop = asyncio.get_running_loop()
+    slots = _password_slots.setdefault(loop, asyncio.Semaphore(MAX_CONCURRENT_PASSWORD_OPS))
+    async with slots:
+        return await asyncio.to_thread(func, *args, **kwargs)
 
 
 def generate_locked_password_hash() -> str:
@@ -35,10 +55,7 @@ def generate_locked_password_hash() -> str:
 
 async def create_locked_password_hash() -> str:
     """`generate_locked_password_hash` off the event loop, at most two hashes in flight."""
-    loop = asyncio.get_running_loop()
-    slots = _hash_slots.setdefault(loop, asyncio.Semaphore(MAX_CONCURRENT_LOCKED_HASHES))
-    async with slots:
-        return await asyncio.to_thread(generate_locked_password_hash)
+    return await _run_password_op(generate_locked_password_hash)
 
 
 def new_demo_user(*, hashed_password: str, now: datetime) -> User:
@@ -80,6 +97,18 @@ def new_demo_refresh_token(user: User, *, now: datetime) -> tuple[str, RefreshTo
     return raw, row
 
 
+def new_refresh_token(user: User, *, now: datetime) -> tuple[str, RefreshToken]:
+    """Demo users are capped at their 1h session; standard users get `REFRESH_TOKEN_EXPIRE_DAYS`."""
+    if user.is_demo:
+        return new_demo_refresh_token(user, now=now)
+    raw = generate_refresh_token()
+    lifetime = timedelta(days=get_settings().REFRESH_TOKEN_EXPIRE_DAYS)
+    row = RefreshToken(
+        user_id=user.id, token_hash=hash_refresh_token(raw), expires_at=now + lifetime
+    )
+    return raw, row
+
+
 async def create_demo_session(
     session: AsyncSession, *, now: datetime | None = None
 ) -> TokenResponse:
@@ -107,6 +136,72 @@ async def create_demo_session(
     # flush the user explicitly before its refresh token.
     session.add(user)
     await session.flush()
+    session.add(refresh_row)
+    await session.commit()
+    return response
+
+
+# --- standard users (register / login) ---------------------------------------------------------
+
+
+def _email_already_exists() -> AuthError:
+    return AuthError(
+        ErrorCode.AUTH_EMAIL_ALREADY_EXISTS,
+        "An account with this email already exists.",
+        status_code=409,
+    )
+
+
+async def register_user(session: AsyncSession, payload: UserRegisterRequest) -> User:
+    """Create a standard user. `payload.email` is already `strip().lower()`-normalized."""
+    existing = await session.scalar(select(User.id).where(User.email == payload.email))
+    if existing is not None:
+        raise _email_already_exists()
+
+    hashed_password = await _run_password_op(hash_password, payload.password)
+    user = User(email=payload.email, hashed_password=hashed_password, is_demo=False)
+    session.add(user)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        # A concurrent registration won the race for the unique e-mail index.
+        await session.rollback()
+        raise _email_already_exists() from exc
+    return user
+
+
+async def verify_credentials(user: User | None, password: str) -> User:
+    """Check `password` against `user`, with one Argon2id verification on every path.
+
+    Unknown e-mails and demo accounts are verified against a constant dummy hash and fail with
+    the same error as a wrong password, so neither the response nor its timing says which case
+    occurred.
+    """
+    is_candidate = user is not None and not user.is_demo
+    target = user.hashed_password if user is not None and is_candidate else DUMMY_PASSWORD_HASH
+    verified = await _run_password_op(verify_password, password, target)
+    if user is None or not is_candidate or not verified:
+        raise AuthError(ErrorCode.AUTH_INVALID_CREDENTIALS, "Invalid email or password.")
+    return user
+
+
+async def authenticate_user(
+    session: AsyncSession, payload: UserLoginRequest, *, now: datetime | None = None
+) -> TokenResponse:
+    user = await session.scalar(select(User).where(User.email == payload.email))
+    user = await verify_credentials(user, payload.password)
+
+    issued_at = now or datetime.now(UTC)
+    access_token = create_access_token(
+        user_id=user.id, email=user.email, is_demo=False, now=issued_at
+    )
+    refresh_token, refresh_row = new_refresh_token(user, now=issued_at)
+    response = TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        expires_in=get_settings().ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        user=UserResponse.model_validate(user),
+    )
     session.add(refresh_row)
     await session.commit()
     return response
