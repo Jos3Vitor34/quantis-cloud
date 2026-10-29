@@ -1,9 +1,9 @@
-# Ambientes virtuais
+# Virtual environments
 .venv/
 venv/
 ENV/
 
-# Python / Bytecode / Caches
+# Python / bytecode / caches
 __pycache__/
 *.py[cod]
 *$py.class
@@ -19,30 +19,30 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Variáveis de ambiente e segredos
+# Environment variables and secrets
 .env
 .env.*
 !.env.example
 
-# Dados temporários de auditoria e planilhas de teste
+# Temporary audit data and test spreadsheets
 uploads/
 temp/
 *.xlsx.tmp
 ~$*.xlsx
 ~$*.xls
 
-# Banco de dados local e logs
+# Local database and logs
 *.sqlite3
 *.db
 *.log
 
-# IDEs e Sistema Operacional
+# IDEs and operating system
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
 
-# Testes e cobertura
+# Tests and coverage
 .coverage
 htmlcov/
 .pytest_cache/

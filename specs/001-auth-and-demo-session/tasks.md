@@ -36,7 +36,7 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete.
 
-- [ ] T007 Implement environment settings loader with `pydantic-settings` (`ENV`, `DATABASE_URL`, `JWT_SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES=15`, `REFRESH_TOKEN_EXPIRE_DAYS=7`, `DEMO_SESSION_TTL_MINUTES=60`, `DEMO_RATE_LIMIT_PER_HOUR=10`) in `backend/app/core/config.py`
+- [x] T007 Implement environment settings loader with `pydantic-settings` (`ENV`, `DATABASE_URL`, `JWT_SECRET_KEY`, `ACCESS_TOKEN_EXPIRE_MINUTES=15`, `REFRESH_TOKEN_EXPIRE_DAYS=7`, `DEMO_SESSION_TTL_MINUTES=60`, `DEMO_RATE_LIMIT_PER_HOUR=10`) in `backend/app/core/config.py`
 - [ ] T008 [P] Implement SQLAlchemy 2.0 `DeclarativeBase` and UTC timestamp mixins in `backend/app/models/base.py`
 - [ ] T009 [P] Configure SQLAlchemy 2.0 `AsyncEngine`, `async_sessionmaker`, and `get_db_session` dependency in `backend/app/core/database.py`
 - [ ] T010 Create `User` model (`users` table) with verbatim constraints (`id`: `UUID, Nullable: NO, Default: uuid4(), Primary Key`; `email`: `VARCHAR(255), Nullable: NO, UNIQUE, INDEX (ix_users_email)`; `hashed_password`: `VARCHAR(255), Nullable: NO, Non-empty Argon2id string ($argon2id$...)`; `is_demo`: `BOOLEAN, Nullable: NO, Default: false, INDEX (ix_users_is_demo)`; `created_at`: `TIMESTAMPTZ, Nullable: NO, Default: now() UTC`; `updated_at`: `TIMESTAMPTZ, Nullable: NO, Default: now() UTC, Auto-updated on row modification`) in `backend/app/models/user.py`
