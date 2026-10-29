@@ -63,7 +63,7 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 
 ### Tests for User Story 1 (Red Phase - Write First & Verify Fail) ⚠️
 
-- [ ] T021 [P] [US1] Write contract tests validating `POST /api/v1/auth/demo` and `GET /api/v1/auth/me` request/response schemas and status codes (`200`, `401`, `429`) against `specs/openapi.yaml` in `backend/tests/contract/test_auth_openapi.py`
+- [x] T021 [P] [US1] Write contract tests validating `POST /api/v1/auth/demo` and `GET /api/v1/auth/me` request/response schemas and status codes (`200`, `401`, `429`) against `specs/openapi.yaml` in `backend/tests/contract/test_auth_openapi.py`
 - [x] T022 [P] [US1] Write unit tests for demo user provisioning (`email = demo-<uuid>@demo.quantis.local`, locked Argon2id hash, `is_demo = True`, `refresh_token.expires_at = user.created_at + 1 hour`) and sliding-window IP rate limiter (`10 requests/hour/IP`) in `backend/tests/unit/test_auth_service.py`
 - [x] T023 [P] [US1] Write integration tests for `POST /api/v1/auth/demo` (`< 3s` execution, `is_demo = true` claim, 11th request `429 Too Many Requests` with `Retry-After` header) and `GET /api/v1/auth/me` (valid token `200 OK`, expired demo 1h TTL `401 AUTH_DEMO_SESSION_EXPIRED`) in `backend/tests/integration/test_auth_endpoints.py`
 
