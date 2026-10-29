@@ -1,3 +1,6 @@
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,6 +11,51 @@ from app.core.config import get_settings
 from app.core.exceptions import AuthError
 from app.core.rate_limit import DEMO_RATE_LIMIT_WINDOW_SECONDS, SlidingWindowRateLimiter
 from app.schemas.auth import ErrorCode, ErrorResponse
+
+# Pydantic error types whose `msg` is fixed text. Anything else (UUID, e-mail, URL, custom
+# validators, ...) can quote fragments of the submitted value, so it gets a generic message.
+REFLECTION_SAFE_ERROR_TYPES = frozenset(
+    {
+        "missing",
+        "extra_forbidden",
+        "json_invalid",
+        "string_type",
+        "string_too_short",
+        "string_too_long",
+        "string_pattern_mismatch",
+        "int_type",
+        "int_parsing",
+        "float_type",
+        "float_parsing",
+        "bool_type",
+        "bool_parsing",
+        "list_type",
+        "dict_type",
+        "greater_than",
+        "greater_than_equal",
+        "less_than",
+        "less_than_equal",
+        "too_short",
+        "too_long",
+        "literal_error",
+        "enum",
+    }
+)
+GENERIC_INVALID_MESSAGE = "Invalid value."
+MAX_VALIDATION_DETAIL_LENGTH = 500
+
+
+def summarize_validation_errors(errors: Sequence[Mapping[str, Any]]) -> str:
+    """Flatten FastAPI validation errors into a bounded `"<loc>: <msg>; ..."` string."""
+    entries = []
+    for error in errors:
+        location = ".".join(str(part) for part in error["loc"])
+        message = error["msg"] if error["type"] in REFLECTION_SAFE_ERROR_TYPES else None
+        entries.append(f"{location}: {message or GENERIC_INVALID_MESSAGE}")
+    detail = "; ".join(entries)
+    if len(detail) > MAX_VALIDATION_DETAIL_LENGTH:
+        return detail[: MAX_VALIDATION_DETAIL_LENGTH - 1] + "…"
+    return detail
 
 
 def create_app() -> FastAPI:
@@ -43,13 +91,10 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
-        # `detail` is a string in openapi.yaml, so flatten FastAPI's error list into
-        # "<loc>: <msg>" entries. `input`/`ctx` are dropped: they can echo submitted
+        # `detail` is a string in openapi.yaml, so FastAPI's error list is flattened.
+        # `input`/`ctx` are dropped and risky messages replaced: they can echo submitted
         # values (e.g. passwords) and are not JSON-safe.
-        detail = "; ".join(
-            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
-            for error in exc.errors()
-        )
+        detail = summarize_validation_errors(exc.errors())
         body = ErrorResponse(detail=detail, error_code=ErrorCode.VALIDATION_ERROR)
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

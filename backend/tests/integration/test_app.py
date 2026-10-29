@@ -1,3 +1,4 @@
+import uuid
 from typing import Annotated
 
 import httpx
@@ -20,6 +21,10 @@ from tests.utils import build_app
 
 class _Payload(BaseModel):
     count: int
+
+
+class _Identified(BaseModel):
+    id: uuid.UUID
 
 
 class _TwoFields(BaseModel):
@@ -46,6 +51,14 @@ def _add_probe_routes(app: FastAPI) -> FastAPI:
     @app.post("/_probe/validate")
     async def validate(payload: _Payload) -> dict[str, int]:
         return {"count": payload.count}
+
+    @app.post("/_probe/validate-id")
+    async def validate_id(payload: _Identified) -> dict[str, str]:
+        return {"id": str(payload.id)}
+
+    @app.post("/_probe/validate-list")
+    async def validate_list(payload: list[int]) -> dict[str, int]:
+        return {"count": len(payload)}
 
     @app.post("/_probe/validate-many")
     async def validate_many(payload: _TwoFields) -> dict[str, int]:
@@ -133,6 +146,30 @@ async def test_request_validation_detail_lists_every_invalid_field(
     detail = response.json()["detail"]
     assert "body.first" in detail
     assert "body.second" in detail
+
+
+async def test_request_validation_detail_never_reflects_submitted_input(
+    probe_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    # Pydantic's UUID error quotes the offending characters ("found `s` at 1").
+    response = await client.post("/_probe/validate-id", json={"id": "secret-token-xyz"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "body.id: Invalid value."
+
+
+async def test_request_validation_detail_is_length_bounded(
+    probe_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post("/_probe/validate-list", json=["x"] * 200)
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert len(detail) <= 500
+    assert detail.endswith("…")
+    assert detail.startswith("body.0:")
 
 
 async def test_cors_allows_the_default_frontend_origin(
