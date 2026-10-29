@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-10-28 (commit `32b7acc`, end of Phase 1). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-10-29 (commit `1a5beca`, end of Phase 2). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -52,9 +52,9 @@
 
 Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `alembic upgrade head` and `uvicorn app.main:app --reload --port 8000` from `backend/`. Backend tooling runs from the repo-root `.venv` (Python 3.12; installed with `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`). Install the git hook once per clone with `uvx pre-commit install`. End-to-end scenarios live in `quickstart.md`.
 
-## 6. Current Project State (as of 2026-10-28)
+## 6. Current Project State (as of 2026-10-29)
 
-**Phase: Phase 1 (Setup) complete and reviewed — 6 / 51 tasks done.** The `backend/` and `frontend/` scaffolds, `.env.example`, `docker-compose.yml`, and `.pre-commit-config.yaml` exist. No application code yet (`app.main` is T018), and `sample_data/` does not exist.
+**Phase: Phase 2 (Foundational) complete — 20 / 51 tasks done.** The backend foundation is in place (settings, async DB, models, migration `0001`, security primitives, schemas, `get_current_user`, app factory, test harness) plus the frontend auth types. There are no endpoints yet (`api_router` is empty until T026), and `sample_data/` does not exist.
 
 ### Repository contents
 | Path | What it is |
@@ -64,12 +64,12 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 | `.agents/skills/` | Gemini-side skills: Spec Kit set plus `data-model-architect`, `gcp-infra-iam-spec`, `security-audit-reviewer`, `spec-feature-architect`, `spec-verifier`, `vertex-prompt-engineer`. `.agents/rules` mandates Context7 doc lookups. |
 | `.claude/skills/` | Claude-side Spec Kit skills (`speckit-analyze/checklist/clarify/constitution/converge/implement/plan/specify/tasks/taskstoissues`). |
 | `specs/` | `domain.md`, `openapi.yaml`, and `001-auth-and-demo-session/`. |
-| `backend/` | Python 3.12 package skeleton (`app/{core,models,schemas,services,api/v1/endpoints}`), `tests/{unit,contract,integration}` packages, `alembic/versions/`, `pyproject.toml` (strict ruff/mypy, pytest-asyncio auto mode), `Dockerfile`. |
-| `frontend/` | React 18 + TS strict + Vite + Tailwind v4 (`@tailwindcss/vite`) + Vitest/RTL/jsdom, ESLint `strictTypeChecked` (`no-explicit-any`), `Dockerfile` + `nginx.conf` (SPA fallback on 8080). `src/main.tsx` is a placeholder. |
+| `backend/` | `app/core/{config,database,security,exceptions}.py`, `app/models/{base,user,refresh_token}.py`, `app/schemas/{user,auth}.py`, `app/api/{deps.py,v1/router.py}`, `app/main.py` (`create_app()` + module-level `app`), `alembic/` (async env, migration `0001`), `tests/{unit,contract,integration}` + `conftest.py`/`utils.py`, `pyproject.toml` (strict ruff/mypy, pytest-asyncio auto mode), `Dockerfile`. `services/` and `api/v1/endpoints/` are still empty. |
+| `frontend/` | React 18 + TS strict + Vite + Tailwind v4 (`@tailwindcss/vite`) + Vitest/RTL/jsdom, ESLint `strictTypeChecked` (`no-explicit-any`), `Dockerfile` + `nginx.conf` (SPA fallback on 8080). `src/types/auth.ts` (contract types + `API_BASE_URL`) and `tests/types.test.ts` exist; `src/main.tsx` is still a placeholder. |
 | `.env.example`, `docker-compose.yml`, `.pre-commit-config.yaml` | Env template; Compose with `postgres:16-alpine`, `quantis-api` (:8000), `quantis-web` (:5173); gitleaks `v8.30.1` + ruff `v0.17.3` hooks (ruff scoped to `backend/`). |
 | `.venv/` | Git-ignored; **Python 3.12.15** with `backend[dev]` installed (editable). |
 
-Git history is 13 commits on `main`: governance/tooling plus the six Phase 1 setup commits (`a012b76`..`32b7acc`). Working tree was clean at last sync.
+Git history on `main`: governance/tooling, the six Phase 1 setup commits (`a012b76`..`32b7acc`), and the Phase 2 commits (`419581c`..`1a5beca`). Working tree was clean at last sync.
 
 ### Feature `001-auth-and-demo-session` — design status
 Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, research, plan (Constitution check all PASS), data model, quickstart and the 51-task list are all done. Spec status header still says "Draft", though the requirements checklist is fully ticked.
@@ -77,13 +77,13 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 | Phase | Tasks | Done | Content |
 | :--- | :--- | :--- | :--- |
 | 1 Setup | T001–T006 | 6 ✅ | Scaffold `backend/` + `frontend/`, `pyproject.toml`, `package.json`, `.env.example`, Docker/Compose, pre-commit |
-| 2 Foundational | T007–T020 | 0 | config, DB session, `User`/`RefreshToken` models, Alembic `0001`, `security.py` (tests T013 first), schemas, `get_current_user`, app factory, `conftest.py`, TS types |
+| 2 Foundational | T007–T020 | 14 ✅ | config, DB session, `User`/`RefreshToken` models, Alembic `0001`, `security.py` (tests T013 first), schemas, `get_current_user`, app factory, `conftest.py`, TS types |
 | 3 US1 (P1, MVP) | T021–T030 | 0 | Demo login: Red tests → rate limiter → `create_demo_session` → `/demo` + `/me` → Demo UI |
 | 4 US2 (P2) | T031–T039 | 0 | Register + login: tests → schemas → service → endpoints → UI |
 | 5 US3 (P3) | T040–T047 | 0 | Refresh rotation + logout: tests → schemas → service → endpoints → 401 interceptor |
 | 6 Polish | T048–T051 | 0 | OpenAPI parity test, ruff/mypy/eslint/tsc/pytest/vitest gates, quickstart validation |
 
-**Next action**: Phase 2, starting at T007 (`core/config.py`). Phase 1 code review verdict was "With fixes" (no Critical issues); read the follow-ups in §8 first, especially the T007 secret-key rule.
+**Next action**: Phase 3 (US1, MVP), Red tests first: T021–T023, then T024 onward. Phase 2 code review verdict was "With fixes" (no Critical issues); the Important fixes (CORS `Retry-After`, zero-lifetime token, bounded settings) landed in a follow-up commit, and the remaining items are in §8. Frontend UI tasks (T028, T029) require the `frontend-design` plugin per §9.
 
 ## 7. Contract Digest (verify against `specs/` before coding)
 
@@ -109,22 +109,26 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - Python 3.12 `.venv` is in place (recreated by `agy`). Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
-**Stale or inconsistent docs (do not "fix" specs unilaterally — tell the user)**
-- `.gitignore` still contains Portuguese comments, violating Principle I; normalize to English when next touching that file. (`.agents/rules`, `GEMINI.md`, and the constitution paths were fixed by `agy`.)
+**Test harness (Phase 2)**
+- DB-backed tests need `docker compose up -d postgres`. `tests/conftest.py` recreates a `quantis_test` database per run (`Base.metadata.create_all`) and gives each test a `NullPool` engine plus an outer transaction rolled back at teardown (`join_transaction_mode="create_savepoint"`), so service code may `commit()`. Fixtures: `db_session`, `app`, `client` (httpx ASGI, DB dependency overridden).
+- `conftest.py` exports `ENV`/`DATABASE_URL`/`JWT_SECRET_KEY` at import time because `app.main` builds `app = create_app()` on import. `tests/utils.py::build_app` imports `create_app` lazily for the same reason.
+- Pure unit tests (`tests/unit`) must not use `db_session`, so they run without Docker. Migration tests (`test_migrations.py`) are synchronous on purpose (async `env.py` uses `asyncio.run`).
+- `get_settings()` and `get_engine()`/`get_sessionmaker()` are `lru_cache`d; tests that change env must call `cache_clear()`.
+- `AuthError(error_code, detail, status_code=401, headers=None)` in `core/exceptions.py` is the way to raise `ErrorResponse` errors; `create_app()` renders it. It is not in `plan.md`'s tree. FastAPI's native 422 shape is intentionally untouched.
+- `CORS_ORIGINS` is a JSON array in the environment (pydantic-settings decodes lists as JSON).
 
 **Under-specified items to resolve before or during the relevant task**
-- *Test database* (T019): spec doesn't say whether tests run against Postgres (Docker) or SQLite/aiosqlite. `pyproject` deps in T002 include no SQLite driver; default to Postgres via Compose unless the user says otherwise.
 - *Rate limiter* (T024) is settled: in-memory per-instance sliding window, IP hash `sha256(f"{ip}:{JWT_SECRET_KEY}")` (`research.md:66`, `plan.md:41`); up to 2× burst under `max-instances=2` is accepted. The `X-Forwarded-For` first hop is client-spoofable; that risk is a spec-level matter for `agy`.
 - *Password complexity* is now in `openapi.yaml` as a `pattern` (`^(?=.*[A-Za-z])(?=.*\d).{8,128}$`). Mirror it in the Pydantic schema so T048 parity holds.
-- *`VALIDATION_ERROR`* is in the `ErrorResponse` enum, yet `422` responses are documented as `ValidationErrorResponse` (FastAPI default shape). Clarify which shape handlers should emit before T018.
+- *`VALIDATION_ERROR`* remains in the `ErrorResponse` enum but nothing emits it: per the `agy` ruling, `422` keeps FastAPI's native `ValidationErrorResponse` shape. T048 parity must account for FastAPI naming it `HTTPValidationError`.
 - *Logout* with an unknown/invalid token returns `401` per OpenAPI, while an already-revoked token behavior is unspecified (T042).
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
-**Phase 1 code-review follow-ups still open** (the rest were fixed in the post-review chore commit; each remaining item belongs to the task that creates the thing it touches)
-- *T007*: in `core/config.py`, when `ENV=production` reject a `JWT_SECRET_KEY` shorter than 32 bytes or equal to a known placeholder (`replace-me-with-a-generated-secret`, the compose fallback `local-dev-only-secret-not-for-production-use-0123456789`).
-- *T012*: add `COPY alembic.ini ./` and `COPY alembic ./alembic` to `backend/Dockerfile` (the files do not exist until then).
-- *Before T018 / T029*: no API base-URL or CORS strategy for the frontend (no `VITE_API_BASE_URL`, no dev proxy, no nginx `/api` proxy). Decide with `agy`.
-- *T019*: `asyncio_default_fixture_loop_scope = "function"` plus a shared async engine causes "attached to a different loop" with asyncpg; use `NullPool` per test or matching session loop scopes.
+**Open follow-ups** (each belongs to the task that creates the thing it touches)
+- *T025 / T044 (demo clamps)*: `create_access_token(expires_in=...)` now raises `ValueError` for a non-positive lifetime. Compute the demo clamp as `min(15m, created_at + DEMO_SESSION_TTL_MINUTES - now)` from the same setting `get_current_user` reads, and refuse to issue a token instead of passing a zero or negative value.
+- *T033 / T035 (login hardening)*: `hash_password`/`verify_password` are synchronous and CPU-heavy (64 MiB, t=3, p=4), so call them via `asyncio.to_thread`. For non-enumerating login, verify against a constant dummy hash when the email is unknown or the user is demo, so timing does not reveal which case occurred.
+- *For `agy`*: `ENV` defaults to `local`, so the production secret guard is skipped if a deployment forgets `ENV=production`. Set it explicitly in the Cloud Run deploy spec, or decide whether the variable should be required. `core/exceptions.py` (`AuthError`) is missing from `plan.md`'s tree. FastAPI's default 404/405 bodies have no `error_code`.
+- *Optional hardening (reviewer minor)*: PyJWT `iat` has no leeway, so clock skew across two Cloud Run instances could reject a fresh token (`leeway=5`); `ErrorCode` lives in `schemas`, which `core` imports (layer inversion); the engine is never disposed on shutdown (lifespan hook); `ValidationErrorResponse` is not mirrored in `frontend/src/types/auth.ts` (needed by T038); no DB CHECK enforces the non-empty Argon2id `hashed_password`.
 - *T030*: remove `passWithNoTests` from `frontend/vite.config.ts` once the first real test exists (it can mask a vanished suite).
 - *Maintenance*: after changing backend dependencies run `uv lock` in `backend/` and commit `uv.lock` (the Dockerfile uses `uv sync --frozen`). Keep `ruff==0.17.3` in `pyproject.toml` in lockstep with the ruff rev in `.pre-commit-config.yaml`. No CSP header is set on the frontend because the API origin is undecided.
 
