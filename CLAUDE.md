@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-10-29 (commit `3e1d54a`, end of Phase 3; checkpoint signed off). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-10-29 (commit `0ddeffb`, end of Phase 4; checkpoint signed off). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -54,7 +54,7 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-10-29)
 
-**Phase: Phase 3 (US1, MVP) complete — 30 / 51 tasks done (T001–T030).** The checkpoint passed: code review verdict "With fixes" (no Critical issues; every finding fixed or ruled on) and quickstart Scenario 1 run by hand against Compose Postgres + `uvicorn` (200 with `is_demo: true`, `/me` 200, 11th request 429 with `Retry-After`). `POST /api/v1/auth/demo` and `GET /api/v1/auth/me` work end to end, backed by the demo service and rate limiter, and the demo login UI redirects to a placeholder `/workspace`. Register, login, refresh and logout do not exist yet, and `sample_data/` does not exist.
+**Phase: Phase 4 (US2) complete — 39 / 51 tasks done (T001–T039).** The checkpoint passed: quickstart Scenario 2 run by hand against Compose Postgres + `uvicorn` (register 201 with the normalized e-mail and no tokens, duplicate 409 `AUTH_EMAIL_ALREADY_EXISTS`, login 200 with `expires_in: 900` and `is_demo: false`; wrong password, unknown e-mail and demo account all return the identical 401), and the `/` and `/register` flows were exercised in Edge via Playwright (validation, 409/401 handling, focus, keyboard-only submit, CORS preflight, no horizontal scroll at 390px). Phase 4 review was a self-review by the builder, not a separate reviewer subagent. `POST /auth/register`, `POST /auth/login`, `POST /auth/demo` and `GET /auth/me` work end to end. The UI has a sign-in form on `/` and a `/register` page; a standard user lands on `/workspace` ("Your workspace", "Sign out"). Refresh and logout do not exist yet, and `sample_data/` does not exist.
 
 ### Repository contents
 | Path | What it is |
@@ -65,11 +65,11 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 | `.claude/skills/` | Claude-side Spec Kit skills (`speckit-analyze/checklist/clarify/constitution/converge/implement/plan/specify/tasks/taskstoissues`). |
 | `specs/` | `domain.md`, `openapi.yaml`, and `001-auth-and-demo-session/`. |
 | `backend/` | `app/core/{config,database,security,exceptions,rate_limit}.py`, `app/models/{base,user,refresh_token}.py`, `app/schemas/{user,auth}.py`, `app/services/auth_service.py`, `app/api/{deps.py,v1/{router.py,endpoints/auth.py}}`, `app/main.py` (`create_app()` + module-level `app`), `alembic/` (async env, migration `0001`), `tests/{unit,contract,integration}` + `conftest.py`/`utils.py` (contract tests validate live responses against `specs/openapi.yaml` with `jsonschema`), `pyproject.toml` (strict ruff/mypy, pytest-asyncio auto mode), `Dockerfile`. |
-| `frontend/` | React 18 + TS strict + Vite + Tailwind v4 (`@tailwindcss/vite`) + Vitest/RTL/jsdom, ESLint `strictTypeChecked` (`no-explicit-any`), `Dockerfile` + `nginx.conf` (SPA fallback on 8080). `src/{App.tsx,main.tsx,types/auth.ts,services/authApi.ts,context/AuthContext.tsx,components/DemoSessionBanner.tsx,pages/{LoginPage,WorkspacePage}.tsx}` with tests in `tests/` (`AuthFlow`, `authApi`, `DemoSessionBanner`, `types`). Tokens are held in memory only (no web storage). No Register page yet. |
+| `frontend/` | React 18 + TS strict + Vite + Tailwind v4 (`@tailwindcss/vite`) + Vitest/RTL/jsdom, ESLint `strictTypeChecked` (`no-explicit-any`), `Dockerfile` + `nginx.conf` (SPA fallback on 8080). `src/{App.tsx,main.tsx,types/auth.ts,services/{authApi,describeError}.ts,validation/auth.ts,context/AuthContext.tsx,components/{DemoSessionBanner,TextField}.tsx,pages/{LoginPage,RegisterPage,WorkspacePage}.tsx}` with tests in `tests/` (`AuthFlow`, `authApi`, `DemoSessionBanner`, `types`). Tokens are held in memory only (no web storage). |
 | `.env.example`, `docker-compose.yml`, `.pre-commit-config.yaml` | Env template; Compose with `postgres:16-alpine`, `quantis-api` (:8000), `quantis-web` (:5173); gitleaks `v8.30.1` + ruff `v0.17.3` hooks (ruff scoped to `backend/`). |
 | `.venv/` | Git-ignored; **Python 3.12.15** with `backend[dev]` installed (editable). |
 
-Git history on `main`: governance/tooling, the six Phase 1 setup commits (`a012b76`..`32b7acc`), and the Phase 2 commits (`419581c`..`1a5beca`), the Phase 2 review fixes, two pre-flight commits (422 `ErrorResponse` envelope, `K_SERVICE` guard + `staging` ENV), the Phase 3 commits (T021–T030) and the `[Review]` fix commits. Working tree was clean at last sync.
+Git history on `main`: governance/tooling, the six Phase 1 setup commits (`a012b76`..`32b7acc`), and the Phase 2 commits (`419581c`..`1a5beca`), the Phase 2 review fixes, two pre-flight commits (422 `ErrorResponse` envelope, `K_SERVICE` guard + `staging` ENV), the Phase 3 commits (T021–T030), the `[Review]` fix commits, and the Phase 4 commits (T031–T039; `3d93623`..`0ddeffb`). Working tree was clean at last sync.
 
 ### Feature `001-auth-and-demo-session` — design status
 Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, research, plan (Constitution check all PASS), data model, quickstart and the 51-task list are all done. Spec status header still says "Draft", though the requirements checklist is fully ticked.
@@ -79,11 +79,11 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 | 1 Setup | T001–T006 | 6 ✅ | Scaffold `backend/` + `frontend/`, `pyproject.toml`, `package.json`, `.env.example`, Docker/Compose, pre-commit |
 | 2 Foundational | T007–T020 | 14 ✅ | config, DB session, `User`/`RefreshToken` models, Alembic `0001`, `security.py` (tests T013 first), schemas, `get_current_user`, app factory, `conftest.py`, TS types |
 | 3 US1 (P1, MVP) | T021–T030 | 10 ✅ | Demo login: Red tests → rate limiter → `create_demo_session` → `/demo` + `/me` → Demo UI |
-| 4 US2 (P2) | T031–T039 | 0 | Register + login: tests → schemas → service → endpoints → UI |
+| 4 US2 (P2) | T031–T039 | 9 ✅ | Register + login: tests → schemas → service → endpoints → UI |
 | 5 US3 (P3) | T040–T047 | 0 | Refresh rotation + logout: tests → schemas → service → endpoints → 401 interceptor |
 | 6 Polish | T048–T051 | 0 | OpenAPI parity test, ruff/mypy/eslint/tsc/pytest/vitest gates, quickstart validation |
 
-**Next action**: Phase 4 (US2), Red tests T031–T033 first, then T034 onward. Frontend UI tasks (T038 forms and pages, later T046) require the `frontend-design` skill per §9.
+**Next action**: Phase 5 (US3), Red tests T040–T042 first, then T043 onward. The frontend task T046 (401 interceptor) touches `frontend/src/` and requires the `frontend-design` skill per §9.
 
 ## 7. Contract Digest (verify against `specs/` before coding)
 
@@ -120,18 +120,19 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 
 **Under-specified items to resolve before or during the relevant task**
 - *Rate limiter* (T024) is settled: in-memory per-instance sliding window, IP hash `sha256(f"{ip}:{JWT_SECRET_KEY}")` (`research.md:66`, `plan.md:41`); up to 2× burst under `max-instances=2` is accepted. The `X-Forwarded-For` first hop is client-spoofable and the key map is unbounded against rotating spoofed IPs; both are logged as known debt in `plan.md` (Complexity Tracking). The limiter lives on `app.state.demo_rate_limiter`, created per `create_app()`.
-- *Password complexity* is now in `openapi.yaml` as a `pattern` (`^(?=.*[A-Za-z])(?=.*\d).{8,128}$`). Mirror it in the Pydantic schema so T048 parity holds.
+- *Password complexity* is in `openapi.yaml` as a `pattern` (`^(?=.*[A-Za-z])(?=.*\d).{8,128}$`) and mirrored in `UserRegisterRequest` (which needs `regex_engine="python-re"` because of the lookaheads) and in `frontend/src/validation/auth.ts`.
 - *`VALIDATION_ERROR`* is now emitted by the `RequestValidationError` handler in `create_app()` (pre-flight commit A). T048 parity must also make FastAPI's generated `/openapi.json` drop its raw `HTTPValidationError` 422 entries.
 - *Logout* with an unknown/invalid token returns `401` per OpenAPI, while an already-revoked token behavior is unspecified (T042).
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
 - *T044 (demo clamps on `/refresh`)*: T025 added `demo_access_lifetime` and `new_demo_refresh_token` in `auth_service.py`, which clamp to `created_at + DEMO_SESSION_TTL_MINUTES` and raise `AUTH_DEMO_SESSION_EXPIRED` instead of issuing a zero or negative lifetime. Reuse them in `/refresh`.
-- *T033 / T035 (login hardening)*: `hash_password`/`verify_password` are synchronous and CPU-heavy (64 MiB, t=3, p=4), so call them via `asyncio.to_thread` (as `create_demo_session` already does). For non-enumerating login, verify against a constant dummy hash when the email is unknown or the user is demo, so timing does not reveal which case occurred.
+- *For `agy` (login/register abuse)*: `POST /login` and `POST /register` are unauthenticated, have no rate limit, and every attempt costs one 64 MiB Argon2id operation behind a shared two-slot semaphore (`MAX_CONCURRENT_PASSWORD_OPS`). The semaphore queue has no timeout, so a flood adds unbounded latency for everyone (including `/demo`) and allows unthrottled credential guessing. No 001 task covers throttling; decide whether to reuse the `/demo` limiter pattern or defer.
+- *T048 (login e-mail parity)*: `UserLoginRequest.email` is deliberately lenient (one `@`, local part ≤ 64, no whitespace, ≤ 255) while `openapi.yaml` still declares `format: email`. Reconcile in the spec (approved by `agy`) before the parity test.
+- *Minor (T048 / polish)*: a 422 for a weak password echoes the raw spec regex (`body.password: String should match pattern '^(?=...)'`). The register form validates client-side first, so users rarely see it; consider a friendlier message in the `RequestValidationError` handler. `frontend/index.html` declares no favicon (the browser's `/favicon.ico` request 404s). The registered e-mail handed to `/` lives in router history state, so it re-appears (with the "Account created" notice) after a reload.
 - *For `agy`*: `ENV` still defaults to `local`, but `Settings` now fails fast when `K_SERVICE` (set by Cloud Run) is present with `ENV=local`, so a deploy that forgets `ENV` cannot start. Still set `ENV` explicitly in the Cloud Run spec.
 - *404/405 `error_code` parity*: FastAPI's default 404/405 bodies are `{"detail": ...}` with no `error_code`. Add handlers for Starlette's `HTTPException` so every error is an `ErrorResponse` (before T048 parity).
-- *Phase 5 (T043 / T046) demo exit*: the workspace's "End demo session" button only clears client state; the refresh token and demo user stay valid server-side until the 1h cutoff. Wire it to `POST /logout`. A reload also loses the in-memory session (accepted, see `plan.md` debt).
-- *T038 (form errors)*: 422 `detail` is a bounded `"<loc>: <msg>; ..."` string and risky messages are replaced by `Invalid value.`; map errors to fields by `loc`, never by message text.
+- *Phase 5 (T043 / T046) session exit*: the workspace's "End demo session" and "Sign out" buttons only clear client state; the refresh token stays valid server-side (until the 1h demo cutoff, or 7 days for standard users). Wire both to `POST /logout`. A reload also loses the in-memory session (accepted, see `plan.md` debt). Standard-user refresh tokens are issued on every login and never deleted.
 - *For `agy`*: expired demo users and their refresh tokens are never deleted (escalated at the Phase 3 review; no 001 task covers it). The first `POST /demo` after a server start took ~2.4s locally (lazy engine/connection plus Argon2), close to the 3s target, and a Cloud Run + Neon cold start will exceed it; the frontend times out at 15s.
 - *Optional hardening (reviewer minor)*: PyJWT `iat` has no leeway, so clock skew across two Cloud Run instances could reject a fresh token (`leeway=5`); `ErrorCode` lives in `schemas`, which `core` imports (layer inversion); the engine is never disposed on shutdown (lifespan hook); no DB CHECK enforces the non-empty Argon2id `hashed_password`.
 - *ORM gotcha*: `User` and `RefreshToken` declare no `relationship()`, so the unit of work cannot infer FK order. Flush the parent row before adding its child (see `create_demo_session`), or ask `agy` to add the relationship.
