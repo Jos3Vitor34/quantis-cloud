@@ -22,6 +22,11 @@ class _Payload(BaseModel):
     count: int
 
 
+class _TwoFields(BaseModel):
+    first: int
+    second: int
+
+
 def _add_probe_routes(app: FastAPI) -> FastAPI:
     """Probe routes exercise the real handlers and dependencies through the ASGI stack."""
 
@@ -41,6 +46,10 @@ def _add_probe_routes(app: FastAPI) -> FastAPI:
     @app.post("/_probe/validate")
     async def validate(payload: _Payload) -> dict[str, int]:
         return {"count": payload.count}
+
+    @app.post("/_probe/validate-many")
+    async def validate_many(payload: _TwoFields) -> dict[str, int]:
+        return {"first": payload.first, "second": payload.second}
 
     return app
 
@@ -100,7 +109,7 @@ async def test_valid_bearer_token_reaches_the_endpoint(
     assert "hashed_password" not in response.json()
 
 
-async def test_request_validation_keeps_fastapis_native_422_shape(
+async def test_request_validation_is_rendered_as_error_response(
     probe_app: FastAPI,
     client: httpx.AsyncClient,
 ) -> None:
@@ -108,9 +117,22 @@ async def test_request_validation_keeps_fastapis_native_422_shape(
 
     assert response.status_code == 422
     body = response.json()
-    assert set(body) == {"detail"}
-    assert isinstance(body["detail"], list)
-    assert {"loc", "msg", "type"} <= body["detail"][0].keys()
+    assert set(body) == {"detail", "error_code"}
+    assert body["error_code"] == "VALIDATION_ERROR"
+    assert isinstance(body["detail"], str)
+    assert "body.count" in body["detail"]
+
+
+async def test_request_validation_detail_lists_every_invalid_field(
+    probe_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post("/_probe/validate-many", json={"first": "x", "second": "y"})
+
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert "body.first" in detail
+    assert "body.second" in detail
 
 
 async def test_cors_allows_the_default_frontend_origin(

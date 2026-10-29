@@ -47,7 +47,7 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 - [x] T015 [P] Create `UserResponse` Pydantic v2 schema with verbatim constraints (`id, email, is_demo, created_at, updated_at: Read-only profile; strictly excludes hashed_password`) in `backend/app/schemas/user.py`
 - [x] T016 [P] Create `TokenResponse` (`access_token, refresh_token, token_type="bearer", expires_in in seconds (900 default for 15m access token), includes UserResponse`), `MessageResponse`, and `ErrorResponse` (`detail: str` and `error_code` enum: `AUTH_EMAIL_ALREADY_EXISTS`, `AUTH_INVALID_CREDENTIALS`, `AUTH_TOKEN_INVALID`, `AUTH_TOKEN_EXPIRED`, `AUTH_TOKEN_REVOKED`, `AUTH_DEMO_SESSION_EXPIRED`, `AUTH_DEMO_RATE_LIMITED`, `VALIDATION_ERROR`) schemas in `backend/app/schemas/auth.py`
 - [x] T017 Implement `get_current_user` FastAPI Bearer JWT dependency (verifies JWT signature, expiration, `type == "access"`, database user existence, and enforces `if user.is_demo and now_utc >= user.created_at + timedelta(hours=1): raise 401 AUTH_DEMO_SESSION_EXPIRED`) in `backend/app/api/deps.py`
-- [x] T018 Setup FastAPI application factory, standardized `ErrorResponse` exception handlers, CORS middleware, and API v1 router registration in `backend/app/api/v1/router.py` and `backend/app/main.py`
+- [x] T018 Setup FastAPI application factory, standardized `ErrorResponse` exception handlers (including `RequestValidationError` mapped to `422` `ErrorResponse` with `error_code="VALIDATION_ERROR"`), CORS middleware, and API v1 router registration in `backend/app/api/v1/router.py` and `backend/app/main.py`
 - [x] T019 [P] Configure async `pytest` fixtures (`AsyncSession` test isolation and `httpx.AsyncClient` ASGI test client) in `backend/tests/conftest.py`
 - [x] T020 [P] Create mirrored TypeScript authentication interfaces (`UserResponse`, `TokenResponse`, `UserRegisterRequest`, `UserLoginRequest`, `RefreshRequest`, `LogoutRequest`, `ErrorResponse`) matching `specs/openapi.yaml` in `frontend/src/types/auth.ts`
 
@@ -134,7 +134,7 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 
 **Purpose**: Enforce Constitution Principle I, II, III, and V quality gates across the full stack and verify end-to-end compliance with `quickstart.md` and `specs/openapi.yaml`.
 
-- [ ] T048 [P] Verify 100% OpenAPI schema parity between FastAPI generated `/openapi.json`, `specs/001-auth-and-demo-session/contracts/openapi.yaml`, and canonical `specs/openapi.yaml` in `backend/tests/contract/test_auth_openapi.py`
+- [ ] T048 [P] Verify 100% OpenAPI schema parity between FastAPI generated `/openapi.json`, `specs/001-auth-and-demo-session/contracts/openapi.yaml`, and canonical `specs/openapi.yaml` (confirming `422` responses map to `ErrorResponse` with `VALIDATION_ERROR` and zero raw FastAPI `HTTPValidationError` schemas remain) in `backend/tests/contract/test_auth_openapi.py`
 - [ ] T049 [P] Execute backend static analysis and formatting gates (`ruff check .`, `ruff format --check .`, `mypy app tests`) and resolve any findings across `backend/app/` and `backend/tests/`
 - [ ] T050 [P] Execute frontend static analysis and test gates (`npm run lint`, `npx tsc --noEmit`, `npx vitest run`) and resolve any findings across `frontend/src/` and `frontend/tests/`
 - [ ] T051 Execute full `pytest` suite (`unit`, `contract`, `integration`) and validate all end-to-end scenarios documented in `specs/001-auth-and-demo-session/quickstart.md`

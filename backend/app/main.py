@@ -1,11 +1,12 @@
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.exceptions import AuthError
-from app.schemas.auth import ErrorResponse
+from app.schemas.auth import ErrorCode, ErrorResponse
 
 
 def create_app() -> FastAPI:
@@ -24,8 +25,7 @@ def create_app() -> FastAPI:
         allow_credentials=False,
     )
 
-    # Domain/auth errors use ErrorResponse. RequestValidationError deliberately keeps
-    # FastAPI's native 422 body (ValidationErrorResponse in openapi.yaml).
+    # Every error body is ErrorResponse (`{detail, error_code}`), including 422s.
     @app.exception_handler(AuthError)
     async def handle_auth_error(_: Request, exc: AuthError) -> JSONResponse:
         body = ErrorResponse(detail=exc.detail, error_code=exc.error_code)
@@ -33,6 +33,21 @@ def create_app() -> FastAPI:
             status_code=exc.status_code,
             content=body.model_dump(mode="json"),
             headers=exc.headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # `detail` is a string in openapi.yaml, so flatten FastAPI's error list into
+        # "<loc>: <msg>" entries. `input`/`ctx` are dropped: they can echo submitted
+        # values (e.g. passwords) and are not JSON-safe.
+        detail = "; ".join(
+            f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+            for error in exc.errors()
+        )
+        body = ErrorResponse(detail=detail, error_code=ErrorCode.VALIDATION_ERROR)
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            content=body.model_dump(mode="json"),
         )
 
     app.include_router(api_router)

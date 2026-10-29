@@ -54,7 +54,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ValidationErrorResponse"
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/auth/login:
     post:
@@ -91,7 +91,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ValidationErrorResponse"
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/auth/demo:
     post:
@@ -159,7 +159,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ValidationErrorResponse"
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/auth/logout:
     post:
@@ -195,7 +195,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ValidationErrorResponse"
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/auth/me:
     get:
@@ -393,30 +393,3 @@ components:
             - VALIDATION_ERROR
           example: AUTH_INVALID_CREDENTIALS
 
-    ValidationErrorItem:
-      type: object
-      required:
-        - loc
-        - msg
-        - type
-      properties:
-        loc:
-          type: array
-          items:
-            oneOf:
-              - type: string
-              - type: integer
-        msg:
-          type: string
-        type:
-          type: string
-
-    ValidationErrorResponse:
-      type: object
-      required:
-        - detail
-      properties:
-        detail:
-          type: array
-          items:
-            $ref: "#/components/schemas/ValidationErrorItem"
