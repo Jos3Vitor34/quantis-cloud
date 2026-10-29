@@ -1,1 +1,18 @@
 @import "tailwindcss";
+
+@theme {
+  --color-ledger: #eef2ec;
+  --color-ink: #14202b;
+  --color-rule: #b9c7bc;
+  --color-pen: #1f4fd8;
+  --color-pen-deep: #173ba3;
+  --color-flag: #f3d98b;
+  --color-error: #9b1c1c;
+
+  --font-display: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+body {
+  @apply bg-ledger font-sans text-ink antialiased;
+}

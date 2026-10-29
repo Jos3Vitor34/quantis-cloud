@@ -1,0 +1,64 @@
+import { act, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { DemoSessionBanner } from "../src/components/DemoSessionBanner";
+
+const NOW = new Date("2026-10-29T12:00:00Z");
+const MINUTE = 60 * 1000;
+
+function startedMinutesAgo(minutes: number): string {
+  return new Date(NOW.getTime() - minutes * MINUTE).toISOString();
+}
+
+describe("DemoSessionBanner", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: NOW });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("announces evaluation mode and the one-hour limit", () => {
+    render(<DemoSessionBanner startedAt={startedMinutesAgo(0)} />);
+
+    const banner = screen.getByRole("status");
+    expect(banner).toHaveTextContent(/evaluation mode/i);
+    expect(banner).toHaveTextContent(/1 hour/i);
+    expect(banner).toHaveTextContent(/60 minutes remaining/i);
+  });
+
+  it("counts the remaining time from when the session started", () => {
+    render(<DemoSessionBanner startedAt={startedMinutesAgo(20)} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(/40 minutes remaining/i);
+  });
+
+  it("uses the singular for the last minute", () => {
+    render(<DemoSessionBanner startedAt={startedMinutesAgo(59)} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(/1 minute remaining/i);
+  });
+
+  it("ticks down while the page stays open", () => {
+    render(<DemoSessionBanner startedAt={startedMinutesAgo(20)} />);
+
+    act(() => {
+      vi.advanceTimersByTime(5 * MINUTE);
+    });
+
+    expect(screen.getByRole("status")).toHaveTextContent(/35 minutes remaining/i);
+  });
+
+  it("says when the demo session has ended", () => {
+    render(<DemoSessionBanner startedAt={startedMinutesAgo(20)} />);
+
+    act(() => {
+      vi.advanceTimersByTime(41 * MINUTE);
+    });
+
+    const banner = screen.getByRole("status");
+    expect(banner).toHaveTextContent(/demo session has ended/i);
+    expect(banner).not.toHaveTextContent(/remaining/i);
+  });
+});
