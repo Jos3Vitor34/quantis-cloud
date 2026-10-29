@@ -1,6 +1,7 @@
 import asyncio
 import secrets
 import uuid
+import weakref
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,11 +19,26 @@ from app.schemas.auth import ErrorCode, TokenResponse
 from app.schemas.user import UserResponse
 
 DEMO_EMAIL_DOMAIN = "demo.quantis.local"
+# Each Argon2id hash allocates 64 MiB; two at a time keeps a 512 MiB Cloud Run instance safe.
+MAX_CONCURRENT_LOCKED_HASHES = 2
+
+# asyncio primitives bind to one event loop, so keep one semaphore per running loop.
+_hash_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 def generate_locked_password_hash() -> str:
     """Argon2id hash of a random secret that is never stored, so nobody can log in with it."""
     return hash_password(secrets.token_urlsafe(32))
+
+
+async def create_locked_password_hash() -> str:
+    """`generate_locked_password_hash` off the event loop, at most two hashes in flight."""
+    loop = asyncio.get_running_loop()
+    slots = _hash_slots.setdefault(loop, asyncio.Semaphore(MAX_CONCURRENT_LOCKED_HASHES))
+    async with slots:
+        return await asyncio.to_thread(generate_locked_password_hash)
 
 
 def new_demo_user(*, hashed_password: str, now: datetime) -> User:
@@ -68,8 +84,7 @@ async def create_demo_session(
     session: AsyncSession, *, now: datetime | None = None
 ) -> TokenResponse:
     issued_at = now or datetime.now(UTC)
-    # Argon2id is CPU- and memory-heavy; keep it off the event loop.
-    locked_hash = await asyncio.to_thread(generate_locked_password_hash)
+    locked_hash = await create_locked_password_hash()
     user = new_demo_user(hashed_password=locked_hash, now=issued_at)
 
     lifetime = demo_access_lifetime(user, now=issued_at)

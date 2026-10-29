@@ -4,8 +4,11 @@ Everything here is DB-free: persistence of `create_demo_session` is covered by t
 integration tests.
 """
 
+import asyncio
 import hashlib
 import re
+import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -18,6 +21,7 @@ from app.core.rate_limit import SlidingWindowRateLimiter, hash_client_ip, resolv
 from app.core.security import hash_refresh_token, verify_password
 from app.models import User
 from app.schemas.auth import ErrorCode
+from app.services import auth_service
 from app.services.auth_service import (
     demo_access_lifetime,
     generate_locked_password_hash,
@@ -71,6 +75,35 @@ def test_locked_password_hash_matches_no_guessable_password() -> None:
     locked = generate_locked_password_hash()
 
     assert not any(verify_password(guess, locked) for guess in ("", "password", "demo"))
+
+
+@pytest.mark.parametrize("requests", [1, 8])
+async def test_concurrent_locked_hashing_is_bounded_to_two_at_a_time(
+    requests: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each Argon2id hash takes 64 MiB; unbounded parallelism could exhaust a 512 MiB instance.
+    lock = threading.Lock()
+    running = 0
+    peak = 0
+
+    def slow_hash() -> str:
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return LOCKED_HASH
+
+    monkeypatch.setattr(auth_service, "generate_locked_password_hash", slow_hash)
+
+    hashes = await asyncio.gather(
+        *(auth_service.create_locked_password_hash() for _ in range(requests))
+    )
+
+    assert hashes == [LOCKED_HASH] * requests
+    assert peak == min(requests, 2)
 
 
 # --- demo refresh token -----------------------------------------------------------------------
