@@ -103,7 +103,7 @@ describe("1-click recruiter demo flow", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(/40 minutes remaining/i);
   });
 
-  it("disables the button while the session is being created", async () => {
+  it("keeps focus on the button and ignores repeat clicks while the session is created", async () => {
     let resolveRequest: (response: Response) => void = () => undefined;
     fetchMock.mockReturnValue(
       new Promise<Response>((resolve) => {
@@ -114,7 +114,12 @@ describe("1-click recruiter demo flow", () => {
 
     await userEvent.click(screen.getByRole("button", { name: DEMO_BUTTON }));
 
-    expect(screen.getByRole("button", { name: /starting/i })).toBeDisabled();
+    // aria-disabled, not `disabled`: a disabled button drops keyboard focus to <body>.
+    const pendingButton = screen.getByRole("button", { name: /starting/i });
+    expect(pendingButton).toHaveAttribute("aria-disabled", "true");
+    expect(pendingButton).not.toHaveAttribute("disabled");
+    expect(pendingButton).toHaveFocus();
+    await userEvent.click(pendingButton);
     resolveRequest(jsonResponse(demoSession()));
     expect(await screen.findByRole("heading", { name: /sample audit workspace/i })).toBeVisible();
     expect(fetchMock).toHaveBeenCalledTimes(1);

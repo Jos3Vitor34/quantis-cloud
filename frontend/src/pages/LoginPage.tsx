@@ -72,6 +72,9 @@ export function LoginPage() {
   }
 
   async function handleStartDemo() {
+    if (pending) {
+      return;
+    }
     setPending(true);
     setError(null);
     try {
@@ -100,9 +103,10 @@ export function LoginPage() {
             onClick={() => {
               void handleStartDemo();
             }}
-            disabled={pending}
+            // aria-disabled instead of `disabled` keeps keyboard focus on the button.
+            aria-disabled={pending}
             aria-busy={pending}
-            className="mt-8 rounded-md bg-pen px-6 py-3 text-base font-medium text-white hover:bg-pen-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen disabled:cursor-wait disabled:opacity-70"
+            className="mt-8 rounded-md bg-pen px-6 py-3 text-base font-medium text-white hover:bg-pen-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
           >
             {pending ? "Starting demo…" : "Start the 1-click recruiter demo"}
           </button>
