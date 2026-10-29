@@ -27,6 +27,11 @@ dev = [
     # Keep in lockstep with the ruff rev in .pre-commit-config.yaml.
     "ruff==0.17.3",
     "mypy>=2.4,<3",
+    # Contract tests validate live responses against specs/openapi.yaml.
+    "jsonschema>=4.23,<5",
+    "pyyaml>=6,<7",
+    "types-jsonschema>=4.23",
+    "types-pyyaml>=6",
     "pre-commit>=4.7,<5",
 ]
 
