@@ -1,3 +1,4 @@
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
@@ -8,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # Repo-root .env, so it resolves whether uvicorn/pytest run from backend/ or the root.
 # A missing file is ignored (containers receive real environment variables).
 ENV_FILE = Path(__file__).resolve().parents[3] / ".env"
-MIN_PRODUCTION_SECRET_BYTES = 32
+MIN_DEPLOYED_SECRET_BYTES = 32
 PLACEHOLDER_SECRETS = frozenset(
     {
         "replace-me-with-a-generated-secret",
@@ -20,7 +21,7 @@ PLACEHOLDER_SECRETS = frozenset(
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
-    ENV: Literal["local", "production"] = "local"
+    ENV: Literal["local", "staging", "production"] = "local"
     DATABASE_URL: str
     JWT_SECRET_KEY: str
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)
@@ -31,15 +32,26 @@ class Settings(BaseSettings):
     CORS_ORIGINS: list[str] = ["http://localhost:5173"]
 
     @model_validator(mode="after")
-    def reject_weak_secret_in_production(self) -> Self:
-        if self.ENV != "production":
+    def reject_local_env_on_cloud_run(self) -> Self:
+        # Cloud Run always sets K_SERVICE. ENV defaults to "local", so a deploy that
+        # forgets ENV would otherwise skip the secret guard below.
+        if self.ENV == "local" and os.getenv("K_SERVICE"):
+            raise ValueError(
+                "ENV=local is not allowed on Cloud Run (K_SERVICE is set); "
+                "set ENV=staging or ENV=production"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def reject_weak_secret_in_deployed_envs(self) -> Self:
+        if self.ENV == "local":
             return self
         if self.JWT_SECRET_KEY in PLACEHOLDER_SECRETS:
-            raise ValueError("JWT_SECRET_KEY must not be a known placeholder when ENV=production")
-        if len(self.JWT_SECRET_KEY.encode()) < MIN_PRODUCTION_SECRET_BYTES:
+            raise ValueError(f"JWT_SECRET_KEY must not be a known placeholder when ENV={self.ENV}")
+        if len(self.JWT_SECRET_KEY.encode()) < MIN_DEPLOYED_SECRET_BYTES:
             raise ValueError(
-                f"JWT_SECRET_KEY must be at least {MIN_PRODUCTION_SECRET_BYTES} bytes "
-                "when ENV=production"
+                f"JWT_SECRET_KEY must be at least {MIN_DEPLOYED_SECRET_BYTES} bytes "
+                f"when ENV={self.ENV}"
             )
         return self
 

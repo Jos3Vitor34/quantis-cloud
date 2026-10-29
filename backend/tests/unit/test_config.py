@@ -17,6 +17,7 @@ SETTINGS_ENV_VARS = (
     "DEMO_SESSION_TTL_MINUTES",
     "DEMO_RATE_LIMIT_PER_HOUR",
     "CORS_ORIGINS",
+    "K_SERVICE",
 )
 
 
@@ -65,9 +66,17 @@ def test_jwt_secret_key_is_required() -> None:
 
 def test_unknown_env_value_is_rejected() -> None:
     with pytest.raises(ValidationError):
-        make_settings(ENV="staging")
+        make_settings(ENV="development")
 
 
+def test_staging_is_an_accepted_env() -> None:
+    assert make_settings(ENV="staging").ENV == "staging"
+
+
+HARDENED_ENVS = ["staging", "production"]
+
+
+@pytest.mark.parametrize("env", HARDENED_ENVS)
 @pytest.mark.parametrize(
     "placeholder",
     [
@@ -75,27 +84,65 @@ def test_unknown_env_value_is_rejected() -> None:
         "local-dev-only-secret-not-for-production-use-0123456789",
     ],
 )
-def test_production_rejects_placeholder_secret(placeholder: str) -> None:
+def test_hardened_envs_reject_placeholder_secret(env: str, placeholder: str) -> None:
     with pytest.raises(ValidationError, match="JWT_SECRET_KEY"):
-        make_settings(ENV="production", JWT_SECRET_KEY=placeholder)
+        make_settings(ENV=env, JWT_SECRET_KEY=placeholder)
 
 
-def test_production_rejects_secret_shorter_than_32_bytes() -> None:
+@pytest.mark.parametrize("env", HARDENED_ENVS)
+def test_hardened_envs_reject_secret_shorter_than_32_bytes(env: str) -> None:
     with pytest.raises(ValidationError, match="JWT_SECRET_KEY"):
-        make_settings(ENV="production", JWT_SECRET_KEY="x" * 31)
+        make_settings(ENV=env, JWT_SECRET_KEY="x" * 31)
 
 
-def test_production_counts_secret_length_in_bytes() -> None:
+@pytest.mark.parametrize("env", HARDENED_ENVS)
+def test_hardened_envs_count_secret_length_in_bytes(env: str) -> None:
     # 16 two-byte characters = 32 bytes, 16 characters.
-    settings = make_settings(ENV="production", JWT_SECRET_KEY="é" * 16)
+    settings = make_settings(ENV=env, JWT_SECRET_KEY="é" * 16)
 
-    assert settings.ENV == "production"
+    assert env == settings.ENV
 
 
-def test_production_accepts_strong_secret() -> None:
-    settings = make_settings(ENV="production")
+@pytest.mark.parametrize("env", HARDENED_ENVS)
+def test_hardened_envs_accept_strong_secret(env: str) -> None:
+    settings = make_settings(ENV=env)
 
     assert settings.JWT_SECRET_KEY == STRONG_SECRET
+
+
+def test_error_message_names_the_offending_env() -> None:
+    with pytest.raises(ValidationError, match="ENV=staging"):
+        make_settings(ENV="staging", JWT_SECRET_KEY="x" * 31)
+
+
+def test_cloud_run_with_env_local_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("K_SERVICE", "quantis-api")
+
+    with pytest.raises(ValidationError, match="K_SERVICE"):
+        make_settings(ENV="local")
+
+
+def test_cloud_run_with_default_env_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The motivating case: a deploy that forgets ENV falls back to the "local" default.
+    monkeypatch.setenv("K_SERVICE", "quantis-api")
+
+    with pytest.raises(ValidationError, match="K_SERVICE"):
+        make_settings()
+
+
+@pytest.mark.parametrize("env", HARDENED_ENVS)
+def test_cloud_run_is_allowed_with_a_hardened_env(
+    env: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("K_SERVICE", "quantis-api")
+
+    assert env == make_settings(ENV=env).ENV
+
+
+def test_empty_k_service_is_not_treated_as_cloud_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("K_SERVICE", "")
+
+    assert make_settings(ENV="local").ENV == "local"
 
 
 def test_local_allows_placeholder_secret() -> None:
