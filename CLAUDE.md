@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-10-29 (commit `67aef28`, end of Phase 3 implementation; review sign-off pending). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-10-29 (commit `3e1d54a`, end of Phase 3; checkpoint signed off). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -54,7 +54,7 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-10-29)
 
-**Phase: Phase 3 (US1, MVP) implemented — 30 / 51 tasks done (T001–T030).** Code review sign-off and quickstart Scenario 1 are still pending before the checkpoint passes. `POST /api/v1/auth/demo` and `GET /api/v1/auth/me` work end to end, backed by the demo service and rate limiter, and the demo login UI redirects to a placeholder `/workspace`. Register, login, refresh and logout do not exist yet, and `sample_data/` does not exist.
+**Phase: Phase 3 (US1, MVP) complete — 30 / 51 tasks done (T001–T030).** The checkpoint passed: code review verdict "With fixes" (no Critical issues; every finding fixed or ruled on) and quickstart Scenario 1 run by hand against Compose Postgres + `uvicorn` (200 with `is_demo: true`, `/me` 200, 11th request 429 with `Retry-After`). `POST /api/v1/auth/demo` and `GET /api/v1/auth/me` work end to end, backed by the demo service and rate limiter, and the demo login UI redirects to a placeholder `/workspace`. Register, login, refresh and logout do not exist yet, and `sample_data/` does not exist.
 
 ### Repository contents
 | Path | What it is |
@@ -69,7 +69,7 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 | `.env.example`, `docker-compose.yml`, `.pre-commit-config.yaml` | Env template; Compose with `postgres:16-alpine`, `quantis-api` (:8000), `quantis-web` (:5173); gitleaks `v8.30.1` + ruff `v0.17.3` hooks (ruff scoped to `backend/`). |
 | `.venv/` | Git-ignored; **Python 3.12.15** with `backend[dev]` installed (editable). |
 
-Git history on `main`: governance/tooling, the six Phase 1 setup commits (`a012b76`..`32b7acc`), and the Phase 2 commits (`419581c`..`1a5beca`), the Phase 2 review fixes, two pre-flight commits (422 `ErrorResponse` envelope, `K_SERVICE` guard + `staging` ENV), and the Phase 3 commits (T021–T030). Working tree was clean at last sync.
+Git history on `main`: governance/tooling, the six Phase 1 setup commits (`a012b76`..`32b7acc`), and the Phase 2 commits (`419581c`..`1a5beca`), the Phase 2 review fixes, two pre-flight commits (422 `ErrorResponse` envelope, `K_SERVICE` guard + `staging` ENV), the Phase 3 commits (T021–T030) and the `[Review]` fix commits. Working tree was clean at last sync.
 
 ### Feature `001-auth-and-demo-session` — design status
 Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, research, plan (Constitution check all PASS), data model, quickstart and the 51-task list are all done. Spec status header still says "Draft", though the requirements checklist is fully ticked.
@@ -83,7 +83,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 | 5 US3 (P3) | T040–T047 | 0 | Refresh rotation + logout: tests → schemas → service → endpoints → 401 interceptor |
 | 6 Polish | T048–T051 | 0 | OpenAPI parity test, ruff/mypy/eslint/tsc/pytest/vitest gates, quickstart validation |
 
-**Next action**: close the Phase 3 checkpoint (`requesting-code-review`, then quickstart Scenario 1), then start Phase 4 (US2) with Red tests T031–T033. Frontend UI tasks (T038 forms and pages, later T046) require the `frontend-design` skill per §9.
+**Next action**: Phase 4 (US2), Red tests T031–T033 first, then T034 onward. Frontend UI tasks (T038 forms and pages, later T046) require the `frontend-design` skill per §9.
 
 ## 7. Contract Digest (verify against `specs/` before coding)
 
@@ -107,6 +107,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 
 **Environment**
 - Python 3.12 `.venv` is in place (recreated by `agy`). Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
+- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@localhost:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` has migration `0001` applied; demo rows from manual runs are harmless).
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
 **Test harness (Phase 2)**
@@ -127,7 +128,11 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
 - *T044 (demo clamps on `/refresh`)*: T025 added `demo_access_lifetime` and `new_demo_refresh_token` in `auth_service.py`, which clamp to `created_at + DEMO_SESSION_TTL_MINUTES` and raise `AUTH_DEMO_SESSION_EXPIRED` instead of issuing a zero or negative lifetime. Reuse them in `/refresh`.
 - *T033 / T035 (login hardening)*: `hash_password`/`verify_password` are synchronous and CPU-heavy (64 MiB, t=3, p=4), so call them via `asyncio.to_thread` (as `create_demo_session` already does). For non-enumerating login, verify against a constant dummy hash when the email is unknown or the user is demo, so timing does not reveal which case occurred.
-- *For `agy`*: `ENV` still defaults to `local`, but `Settings` now fails fast when `K_SERVICE` (set by Cloud Run) is present with `ENV=local`, so a deploy that forgets `ENV` cannot start. Still set `ENV` explicitly in the Cloud Run spec. FastAPI's default 404/405 bodies have no `error_code`.
+- *For `agy`*: `ENV` still defaults to `local`, but `Settings` now fails fast when `K_SERVICE` (set by Cloud Run) is present with `ENV=local`, so a deploy that forgets `ENV` cannot start. Still set `ENV` explicitly in the Cloud Run spec.
+- *404/405 `error_code` parity*: FastAPI's default 404/405 bodies are `{"detail": ...}` with no `error_code`. Add handlers for Starlette's `HTTPException` so every error is an `ErrorResponse` (before T048 parity).
+- *Phase 5 (T043 / T046) demo exit*: the workspace's "End demo session" button only clears client state; the refresh token and demo user stay valid server-side until the 1h cutoff. Wire it to `POST /logout`. A reload also loses the in-memory session (accepted, see `plan.md` debt).
+- *T038 (form errors)*: 422 `detail` is a bounded `"<loc>: <msg>; ..."` string and risky messages are replaced by `Invalid value.`; map errors to fields by `loc`, never by message text.
+- *For `agy`*: expired demo users and their refresh tokens are never deleted (escalated at the Phase 3 review; no 001 task covers it). The first `POST /demo` after a server start took ~2.4s locally (lazy engine/connection plus Argon2), close to the 3s target, and a Cloud Run + Neon cold start will exceed it; the frontend times out at 15s.
 - *Optional hardening (reviewer minor)*: PyJWT `iat` has no leeway, so clock skew across two Cloud Run instances could reject a fresh token (`leeway=5`); `ErrorCode` lives in `schemas`, which `core` imports (layer inversion); the engine is never disposed on shutdown (lifespan hook); no DB CHECK enforces the non-empty Argon2id `hashed_password`.
 - *ORM gotcha*: `User` and `RefreshToken` declare no `relationship()`, so the unit of work cannot infer FK order. Flush the parent row before adding its child (see `create_demo_session`), or ask `agy` to add the relationship.
 - *Maintenance*: after changing backend dependencies run `uv lock` in `backend/` and commit `uv.lock` (the Dockerfile uses `uv sync --frozen --no-dev`; `jsonschema`/`pyyaml` are dev-only). Keep `ruff==0.17.3` in `pyproject.toml` in lockstep with the ruff rev in `.pre-commit-config.yaml`. No CSP header is set on the frontend because the API origin is undecided.
