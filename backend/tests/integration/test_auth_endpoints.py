@@ -14,7 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db_session
-from app.core.security import create_access_token, decode_access_token
+from app.core.security import (
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    verify_password,
+)
 from app.models import RefreshToken, User
 from tests.utils import build_app
 
@@ -219,3 +224,265 @@ async def test_me_requires_authentication(client: httpx.AsyncClient) -> None:
 
     assert response.status_code == 401
     assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+
+
+# --- POST /api/v1/auth/register ---------------------------------------------------------------
+
+REGISTER_PATH = "/api/v1/auth/register"
+LOGIN_PATH = "/api/v1/auth/login"
+EMAIL = "analyst@quantis.io"
+PASSWORD = "Passw0rd1"
+INVALID_CREDENTIALS = {
+    "detail": "Invalid email or password.",
+    "error_code": "AUTH_INVALID_CREDENTIALS",
+}
+
+
+async def register(client: httpx.AsyncClient, email: str = EMAIL) -> httpx.Response:
+    return await client.post(REGISTER_PATH, json={"email": email, "password": PASSWORD})
+
+
+async def login(client: httpx.AsyncClient, email: str = EMAIL, password: str = PASSWORD) -> dict:
+    response = await client.post(LOGIN_PATH, json={"email": email, "password": password})
+    assert response.status_code == 200, response.text
+    body: dict = response.json()
+    return body
+
+
+async def test_register_creates_a_standard_user_with_a_normalized_email(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await register(client, email="  Analyst@Quantis.IO ")
+
+    assert response.status_code == 201
+    body = response.json()
+    assert set(body) == {"id", "email", "is_demo", "created_at", "updated_at"}
+    assert body["email"] == "analyst@quantis.io"
+    assert body["is_demo"] is False
+
+
+async def test_register_issues_no_session_tokens(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    response = await register(client)
+
+    assert response.status_code == 201
+    assert "access_token" not in response.json()
+    assert "refresh_token" not in response.json()
+    assert await count_rows(db_session, RefreshToken) == 0
+
+
+async def test_register_stores_an_argon2id_hash_and_never_the_password(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    response = await register(client)
+
+    user = await db_session.get(User, uuid.UUID(response.json()["id"]))
+    assert user is not None
+    assert user.is_demo is False
+    assert user.hashed_password.startswith("$argon2id$")
+    assert PASSWORD not in user.hashed_password
+    assert verify_password(PASSWORD, user.hashed_password)
+    assert "argon2" not in response.text
+    assert "hashed_password" not in response.text
+
+
+async def test_register_rejects_a_duplicate_email_regardless_of_case_and_padding(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    assert (await register(client)).status_code == 201
+
+    response = await register(client, email=" ANALYST@Quantis.io ")
+
+    assert response.status_code == 409
+    assert response.json()["error_code"] == "AUTH_EMAIL_ALREADY_EXISTS"
+    assert set(response.json()) == {"detail", "error_code"}
+    assert await count_rows(db_session, User) == 1
+
+
+async def test_a_rejected_duplicate_leaves_the_session_usable(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    await register(client)
+    assert (await register(client)).status_code == 409
+
+    response = await register(client, email="auditor@quantis.io")
+
+    assert response.status_code == 201
+    assert await count_rows(db_session, User) == 2
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        pytest.param("hunter-secret", id="no-digit"),
+        pytest.param("12345678", id="no-letter"),
+        pytest.param("short1", id="too-short"),
+        pytest.param("a" * 128 + "1", id="too-long"),
+    ],
+)
+async def test_register_rejects_weak_passwords_without_echoing_them(
+    password: str, client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    response = await client.post(REGISTER_PATH, json={"email": EMAIL, "password": password})
+
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+    assert "body.password" in response.json()["detail"]
+    assert password not in response.text
+    assert await count_rows(db_session, User) == 0
+
+
+async def test_register_rejects_a_malformed_email(client: httpx.AsyncClient) -> None:
+    response = await client.post(REGISTER_PATH, json={"email": "nope", "password": PASSWORD})
+
+    assert response.status_code == 422
+    assert "body.email" in response.json()["detail"]
+
+
+async def test_register_cannot_create_a_demo_user(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    payload = {"email": EMAIL, "password": PASSWORD, "is_demo": True}
+
+    response = await client.post(REGISTER_PATH, json=payload)
+
+    assert response.status_code == 422
+    assert await count_rows(db_session, User) == 0
+
+
+# --- POST /api/v1/auth/login ------------------------------------------------------------------
+
+
+async def test_login_returns_tokens_for_the_registered_user(client: httpx.AsyncClient) -> None:
+    registered = (await register(client)).json()
+
+    body = await login(client, email=" ANALYST@QUANTIS.IO ")
+
+    assert set(body) == {"access_token", "refresh_token", "token_type", "expires_in", "user"}
+    assert body["token_type"] == "bearer"
+    assert body["expires_in"] == 900
+    assert body["user"] == registered
+    assert body["user"]["is_demo"] is False
+
+
+async def test_login_access_token_is_a_15_minute_standard_user_token(
+    client: httpx.AsyncClient,
+) -> None:
+    registered = (await register(client)).json()
+
+    claims = decode_access_token((await login(client))["access_token"])
+
+    assert claims.is_demo is False
+    assert claims.sub == uuid.UUID(registered["id"])
+    assert claims.email == EMAIL
+    assert claims.exp - claims.iat == timedelta(minutes=15)
+
+
+async def test_login_stores_only_a_digest_of_a_seven_day_refresh_token(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    registered = (await register(client)).json()
+
+    body = await login(client)
+
+    row = (await db_session.scalars(select(RefreshToken))).one()
+    assert row.user_id == uuid.UUID(registered["id"])
+    assert row.token_hash == hashlib.sha256(body["refresh_token"].encode()).hexdigest()
+    assert row.revoked_at is None
+    expected_expiry = datetime.now(UTC) + timedelta(days=7)
+    assert abs(row.expires_at - expected_expiry) < timedelta(minutes=1)
+
+
+async def test_the_login_access_token_opens_the_profile_endpoint(client: httpx.AsyncClient) -> None:
+    await register(client)
+    body = await login(client)
+
+    response = await client.get(ME_PATH, headers=bearer(body["access_token"]))
+
+    assert response.status_code == 200
+    assert response.json() == body["user"]
+
+
+async def test_every_login_issues_a_fresh_refresh_token(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    await register(client)
+
+    first, second = await login(client), await login(client)
+
+    assert first["refresh_token"] != second["refresh_token"]
+    assert await count_rows(db_session, RefreshToken) == 2
+
+
+async def test_login_failures_are_indistinguishable(client: httpx.AsyncClient) -> None:
+    await register(client)
+    demo = (await client.post(DEMO_PATH)).json()["user"]
+    attempts = {
+        "unknown e-mail": {"email": "ghost@quantis.io", "password": PASSWORD},
+        "wrong password": {"email": EMAIL, "password": "Wr0ngPassword"},
+        "demo account": {"email": demo["email"], "password": PASSWORD},
+    }
+
+    responses = {
+        name: await client.post(LOGIN_PATH, json=payload) for name, payload in attempts.items()
+    }
+
+    assert {name: r.status_code for name, r in responses.items()} == dict.fromkeys(attempts, 401)
+    assert {name: r.json() for name, r in responses.items()} == dict.fromkeys(
+        attempts, INVALID_CREDENTIALS
+    )
+
+
+async def test_a_demo_account_cannot_log_in_even_with_its_real_password(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    db_session.add(
+        User(
+            email="demo-known@demo.quantis.local",
+            hashed_password=hash_password(PASSWORD),
+            is_demo=True,
+        )
+    )
+    await db_session.commit()
+
+    response = await client.post(
+        LOGIN_PATH, json={"email": "demo-known@demo.quantis.local", "password": PASSWORD}
+    )
+
+    assert response.status_code == 401
+    assert response.json() == INVALID_CREDENTIALS
+
+
+async def test_failed_logins_issue_no_refresh_tokens(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    await register(client)
+
+    wrong_password = await client.post(
+        LOGIN_PATH, json={"email": EMAIL, "password": "Wr0ngPassword"}
+    )
+    unknown_email = await client.post(
+        LOGIN_PATH, json={"email": "ghost@quantis.io", "password": PASSWORD}
+    )
+
+    assert (wrong_password.status_code, unknown_email.status_code) == (401, 401)
+    assert await count_rows(db_session, RefreshToken) == 0
+
+
+@pytest.mark.parametrize(
+    ("payload", "field"),
+    [
+        pytest.param({"email": EMAIL}, "body.password", id="missing-password"),
+        pytest.param({"email": EMAIL, "password": ""}, "body.password", id="empty-password"),
+        pytest.param({"email": "nope", "password": PASSWORD}, "body.email", id="malformed-email"),
+    ],
+)
+async def test_login_rejects_invalid_requests_with_422(
+    payload: dict[str, str], field: str, client: httpx.AsyncClient
+) -> None:
+    response = await client.post(LOGIN_PATH, json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+    assert field in response.json()["detail"]
