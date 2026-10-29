@@ -13,13 +13,15 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from pydantic import ValidationError
 from starlette.requests import Request
 
 from app.core.config import get_settings
 from app.core.exceptions import AuthError
 from app.core.rate_limit import SlidingWindowRateLimiter, hash_client_ip, resolve_client_ip
-from app.core.security import hash_refresh_token, verify_password
+from app.core.security import hash_password, hash_refresh_token, verify_password
 from app.models import User
+from app.schemas import auth as auth_schemas
 from app.schemas.auth import ErrorCode
 from app.services import auth_service
 from app.services.auth_service import (
@@ -299,3 +301,226 @@ def test_on_cloud_run_without_a_forwarded_header_the_socket_address_is_used(
 
 def test_a_request_without_a_client_address_maps_to_a_shared_bucket() -> None:
     assert resolve_client_ip(make_request(None)) == "unknown"
+
+
+# --- US2: e-mail and password validation (T034 schemas) ---------------------------------------
+# The new names are reached as module attributes so each test fails on its own until it exists.
+
+REQUEST_MODELS = ["UserRegisterRequest", "UserLoginRequest"]
+VALID_PASSWORD = "Passw0rd1"
+
+
+def build_request(model_name: str, **fields: object) -> object:
+    model = getattr(auth_schemas, model_name)
+    return model(**{"email": "analyst@quantis.io", "password": VALID_PASSWORD, **fields})
+
+
+@pytest.mark.parametrize("model_name", REQUEST_MODELS)
+def test_email_is_trimmed_and_lowercased_before_it_is_validated(model_name: str) -> None:
+    request = build_request(model_name, email="  Analyst@Quantis.IO\t")
+
+    assert request.email == "analyst@quantis.io"  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("model_name", REQUEST_MODELS)
+@pytest.mark.parametrize(
+    "email", ["", "   ", "not-an-email", "two@@quantis.io", "x" * 250 + "@q.io"]
+)
+def test_malformed_or_oversized_emails_are_rejected(model_name: str, email: str) -> None:
+    with pytest.raises(ValidationError):
+        build_request(model_name, email=email)
+
+
+@pytest.mark.parametrize("model_name", REQUEST_MODELS)
+def test_unknown_fields_are_rejected_so_nobody_can_self_register_as_demo(model_name: str) -> None:
+    with pytest.raises(ValidationError):
+        build_request(model_name, is_demo=True)
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        pytest.param("Passw0rd", id="8-chars"),
+        pytest.param("a" * 127 + "1", id="128-chars"),
+        pytest.param("with space 1a", id="spaces"),
+    ],
+)
+def test_register_accepts_passwords_with_a_letter_and_a_digit_in_range(password: str) -> None:
+    request = build_request("UserRegisterRequest", password=password)
+
+    assert request.password == password  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "password",
+    [
+        pytest.param("Passw0r", id="7-chars"),
+        pytest.param("a" * 128 + "1", id="129-chars"),
+        pytest.param("12345678", id="no-letter"),
+        pytest.param("abcdefgh", id="no-digit"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_register_rejects_weak_or_out_of_range_passwords(password: str) -> None:
+    with pytest.raises(ValidationError):
+        build_request("UserRegisterRequest", password=password)
+
+
+def test_register_keeps_the_password_exactly_as_typed() -> None:
+    request = build_request("UserRegisterRequest", password="  Passw0rd1  ")
+
+    assert request.password == "  Passw0rd1  "  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("password", ["x", "a" * 128])
+def test_login_accepts_any_password_of_one_to_128_characters(password: str) -> None:
+    # Complexity is enforced at registration only; login must not reveal the rules.
+    request = build_request("UserLoginRequest", password=password)
+
+    assert request.password == password  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("password", ["", "a" * 129])
+def test_login_rejects_empty_or_oversized_passwords(password: str) -> None:
+    with pytest.raises(ValidationError):
+        build_request("UserLoginRequest", password=password)
+
+
+# --- US2: standard-user refresh token (T035) --------------------------------------------------
+
+
+def test_standard_user_refresh_token_lasts_seven_days_and_is_stored_as_a_digest() -> None:
+    user = make_user(LOCKED_HASH)
+
+    raw, row = auth_service.new_refresh_token(user, now=NOW)
+
+    assert row.expires_at == NOW + timedelta(days=7)
+    assert row.token_hash == hash_refresh_token(raw)
+    assert row.user_id == user.id
+    assert row.revoked_at is None
+
+
+def test_the_general_refresh_token_still_caps_demo_users_at_one_hour() -> None:
+    demo = make_demo_user(created_at=NOW)
+
+    _, row = auth_service.new_refresh_token(demo, now=NOW + timedelta(minutes=10))
+
+    assert row.expires_at == NOW + timedelta(hours=1)
+
+
+# --- US2: credential verification (T035) ------------------------------------------------------
+
+
+class VerifySpy:
+    """Stands in for `verify_password`, recording which hash each call was checked against."""
+
+    def __init__(self, *, result: bool = False) -> None:
+        self.result = result
+        self.hashes: list[str] = []
+
+    def __call__(self, password: str, hashed_password: str) -> bool:
+        self.hashes.append(hashed_password)
+        return self.result
+
+
+@pytest.fixture(scope="module")
+def standard_hash() -> str:
+    return hash_password(VALID_PASSWORD)
+
+
+def make_user(hashed_password: str, *, is_demo: bool = False) -> User:
+    return User(
+        id=uuid.uuid4(),
+        email="analyst@quantis.io",
+        hashed_password=hashed_password,
+        is_demo=is_demo,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+
+
+async def test_the_right_password_returns_the_user(standard_hash: str) -> None:
+    user = make_user(standard_hash)
+
+    assert await auth_service.verify_credentials(user, VALID_PASSWORD) is user
+
+
+async def test_a_wrong_password_is_invalid_credentials(standard_hash: str) -> None:
+    with pytest.raises(AuthError) as exc_info:
+        await auth_service.verify_credentials(make_user(standard_hash), "Wr0ngPassword")
+
+    assert exc_info.value.error_code == ErrorCode.AUTH_INVALID_CREDENTIALS
+    assert exc_info.value.status_code == 401
+
+
+async def test_unknown_wrong_password_and_demo_accounts_are_indistinguishable(
+    standard_hash: str,
+) -> None:
+    # A demo account is refused even when the right password is supplied.
+    cases = [
+        (None, VALID_PASSWORD),
+        (make_user(standard_hash), "Wr0ngPassword"),
+        (make_user(standard_hash, is_demo=True), VALID_PASSWORD),
+    ]
+
+    errors = []
+    for user, password in cases:
+        with pytest.raises(AuthError) as exc_info:
+            await auth_service.verify_credentials(user, password)
+        errors.append(exc_info.value)
+
+    assert {(e.error_code, e.detail, e.status_code) for e in errors} == {
+        (ErrorCode.AUTH_INVALID_CREDENTIALS, "Invalid email or password.", 401)
+    }
+
+
+async def test_every_login_attempt_costs_one_password_verification(
+    standard_hash: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without this, an unknown e-mail or a demo account would answer measurably faster.
+    spy = VerifySpy(result=False)
+    monkeypatch.setattr(auth_service, "verify_password", spy)
+    standard = make_user(standard_hash)
+    demo = make_user(standard_hash, is_demo=True)
+
+    for user in (None, demo, standard):
+        spy.hashes.clear()
+        with pytest.raises(AuthError):
+            await auth_service.verify_credentials(user, VALID_PASSWORD)
+        assert len(spy.hashes) == 1
+
+    # Unknown and demo accounts are checked against the same constant dummy hash,
+    # never against the demo account's own hash.
+    spy.hashes.clear()
+    for user in (None, demo):
+        with pytest.raises(AuthError):
+            await auth_service.verify_credentials(user, VALID_PASSWORD)
+    assert spy.hashes[0] == spy.hashes[1]
+    assert spy.hashes[0] != demo.hashed_password
+    assert spy.hashes[0].startswith("$argon2id$")
+
+
+async def test_concurrent_password_verification_is_bounded_to_two_at_a_time(
+    standard_hash: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Login is unauthenticated and each verification allocates 64 MiB.
+    lock = threading.Lock()
+    running = 0
+    peak = 0
+
+    def slow_verify(password: str, hashed_password: str) -> bool:
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return True
+
+    monkeypatch.setattr(auth_service, "verify_password", slow_verify)
+    user = make_user(standard_hash)
+
+    await asyncio.gather(*(auth_service.verify_credentials(user, VALID_PASSWORD) for _ in range(8)))
+
+    assert peak == 2
