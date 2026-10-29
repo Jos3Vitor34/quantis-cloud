@@ -1,0 +1,94 @@
+import { API_BASE_URL } from "../types/auth";
+import type { ErrorCode, ErrorResponse, TokenResponse, UserResponse } from "../types/auth";
+
+const AUTH_URL = `${API_BASE_URL}/api/v1/auth`;
+
+// Record<ErrorCode, true> makes the compiler flag this table whenever the contract adds a code.
+const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
+  AUTH_EMAIL_ALREADY_EXISTS: true,
+  AUTH_INVALID_CREDENTIALS: true,
+  AUTH_TOKEN_INVALID: true,
+  AUTH_TOKEN_EXPIRED: true,
+  AUTH_TOKEN_REVOKED: true,
+  AUTH_DEMO_SESSION_EXPIRED: true,
+  AUTH_DEMO_RATE_LIMITED: true,
+  VALIDATION_ERROR: true,
+};
+
+const NETWORK_ERROR_MESSAGE = "Unable to reach the server. Check your connection and try again.";
+const GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
+
+/** A failed API call. `status` is 0 when the server could not be reached at all. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly errorCode: ErrorCode | null;
+  readonly retryAfterSeconds: number | null;
+
+  constructor(
+    status: number,
+    message: string,
+    errorCode: ErrorCode | null = null,
+    retryAfterSeconds: number | null = null,
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.errorCode = errorCode;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+function isErrorResponse(value: unknown): value is ErrorResponse {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const { detail, error_code: errorCode } = value as Record<string, unknown>;
+  return (
+    typeof detail === "string" &&
+    typeof errorCode === "string" &&
+    Object.hasOwn(KNOWN_ERROR_CODES, errorCode)
+  );
+}
+
+function parseRetryAfter(response: Response): number | null {
+  const seconds = Number.parseInt(response.headers.get("Retry-After") ?? "", 10);
+  return Number.isNaN(seconds) ? null : seconds;
+}
+
+async function toApiError(response: Response): Promise<ApiError> {
+  const retryAfter = parseRetryAfter(response);
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    return new ApiError(response.status, GENERIC_ERROR_MESSAGE, null, retryAfter);
+  }
+  if (!isErrorResponse(body)) {
+    return new ApiError(response.status, GENERIC_ERROR_MESSAGE, null, retryAfter);
+  }
+  return new ApiError(response.status, body.detail, body.error_code, retryAfter);
+}
+
+async function request<T>(path: string, init: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${AUTH_URL}${path}`, init);
+  } catch {
+    throw new ApiError(0, NETWORK_ERROR_MESSAGE);
+  }
+  if (!response.ok) {
+    throw await toApiError(response);
+  }
+  return (await response.json()) as T;
+}
+
+export function createDemoSession(): Promise<TokenResponse> {
+  return request<TokenResponse>("/demo", { method: "POST" });
+}
+
+export function getCurrentUser(accessToken: string): Promise<UserResponse> {
+  return request<UserResponse>("/me", {
+    method: "GET",
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+}
