@@ -1,0 +1,85 @@
+"""Shared pytest fixtures.
+
+Strategy (agy ruling, T008/T019): DB-backed tests run against the local Docker Compose
+PostgreSQL 16 (`docker compose up -d postgres`), in a dedicated `quantis_test` database that
+is created once per run. Each test gets its own NullPool engine (no cross-event-loop pooled
+connections) and an outer transaction that is always rolled back, so service code may call
+`commit()` freely without leaking rows between tests.
+"""
+
+import asyncio
+import secrets
+from collections.abc import AsyncIterator, Iterator
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.core.config import get_settings
+from app.models import Base
+
+ADMIN_DATABASE_URL = "postgresql+asyncpg://quantis:quantis@localhost:5432/postgres"
+TEST_DATABASE_NAME = "quantis_test"
+TEST_DATABASE_URL = f"postgresql+asyncpg://quantis:quantis@localhost:5432/{TEST_DATABASE_NAME}"
+TEST_JWT_SECRET = secrets.token_urlsafe(48)
+
+
+async def _recreate_test_database() -> None:
+    admin = create_async_engine(
+        ADMIN_DATABASE_URL, isolation_level="AUTOCOMMIT", poolclass=NullPool
+    )
+    async with admin.connect() as conn:
+        await conn.execute(text(f'DROP DATABASE IF EXISTS "{TEST_DATABASE_NAME}" WITH (FORCE)'))
+        await conn.execute(text(f'CREATE DATABASE "{TEST_DATABASE_NAME}"'))
+    await admin.dispose()
+
+    engine = create_async_engine(TEST_DATABASE_URL, poolclass=NullPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await engine.dispose()
+
+
+async def _drop_test_database() -> None:
+    admin = create_async_engine(
+        ADMIN_DATABASE_URL, isolation_level="AUTOCOMMIT", poolclass=NullPool
+    )
+    async with admin.connect() as conn:
+        await conn.execute(text(f'DROP DATABASE IF EXISTS "{TEST_DATABASE_NAME}" WITH (FORCE)'))
+    await admin.dispose()
+
+
+@pytest.fixture(autouse=True)
+def app_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Point app settings at the test database without requiring it to exist."""
+    monkeypatch.setenv("ENV", "local")
+    monkeypatch.setenv("DATABASE_URL", TEST_DATABASE_URL)
+    monkeypatch.setenv("JWT_SECRET_KEY", TEST_JWT_SECRET)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(scope="session")
+def test_database() -> Iterator[str]:
+    asyncio.run(_recreate_test_database())
+    yield TEST_DATABASE_URL
+    asyncio.run(_drop_test_database())
+
+
+@pytest.fixture
+async def db_session(test_database: str) -> AsyncIterator[AsyncSession]:
+    engine = create_async_engine(test_database, poolclass=NullPool)
+    async with engine.connect() as connection:
+        transaction = await connection.begin()
+        session = AsyncSession(
+            bind=connection,
+            expire_on_commit=False,
+            join_transaction_mode="create_savepoint",
+        )
+        try:
+            yield session
+        finally:
+            await session.close()
+            await transaction.rollback()
+    await engine.dispose()
