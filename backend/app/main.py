@@ -6,12 +6,18 @@ from fastapi.responses import JSONResponse
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.exceptions import AuthError
+from app.core.rate_limit import DEMO_RATE_LIMIT_WINDOW_SECONDS, SlidingWindowRateLimiter
 from app.schemas.auth import ErrorCode, ErrorResponse
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(title="Quantis Cloud API", version="0.1.0")
+    # Per-app (not module-level) state, so every app instance and every test owns its budget.
+    app.state.demo_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.DEMO_RATE_LIMIT_PER_HOUR,
+        window_seconds=DEMO_RATE_LIMIT_WINDOW_SECONDS,
+    )
 
     # Tokens travel in the Authorization header / JSON bodies, never cookies,
     # so credentialed CORS is intentionally off.
