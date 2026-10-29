@@ -19,6 +19,8 @@ def create_app() -> FastAPI:
         allow_origins=settings.CORS_ORIGINS,
         allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type"],
+        # Retry-After is not CORS-safelisted; the SPA needs it to read the demo 429.
+        expose_headers=["Retry-After"],
         allow_credentials=False,
     )
 

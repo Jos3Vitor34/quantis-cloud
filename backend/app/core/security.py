@@ -62,7 +62,15 @@ def create_access_token(
     """
     settings = get_settings()
     issued_at = now or datetime.now(UTC)
-    lifetime = expires_in or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    lifetime = (
+        timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        if expires_in is None
+        else expires_in
+    )
+    if lifetime <= timedelta(0):
+        # A clamp that reaches zero means "no valid token may be issued"; never fall back
+        # to the full default lifetime.
+        raise ValueError("expires_in must be a positive duration")
     payload = {
         "sub": str(user_id),
         "email": email,

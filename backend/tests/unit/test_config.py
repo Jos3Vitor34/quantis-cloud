@@ -102,3 +102,25 @@ def test_local_allows_placeholder_secret() -> None:
     settings = make_settings(ENV="local", JWT_SECRET_KEY="replace-me-with-a-generated-secret")
 
     assert settings.ENV == "local"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "ACCESS_TOKEN_EXPIRE_MINUTES",
+        "REFRESH_TOKEN_EXPIRE_DAYS",
+        "DEMO_SESSION_TTL_MINUTES",
+        "DEMO_RATE_LIMIT_PER_HOUR",
+    ],
+)
+@pytest.mark.parametrize("value", [0, -1])
+def test_numeric_settings_must_be_positive(name: str, value: int) -> None:
+    with pytest.raises(ValidationError, match=name):
+        make_settings(**{name: value})
+
+
+def test_demo_session_ttl_cannot_exceed_the_one_hour_invariant() -> None:
+    assert make_settings(DEMO_SESSION_TTL_MINUTES=60).DEMO_SESSION_TTL_MINUTES == 60
+
+    with pytest.raises(ValidationError, match="DEMO_SESSION_TTL_MINUTES"):
+        make_settings(DEMO_SESSION_TTL_MINUTES=61)

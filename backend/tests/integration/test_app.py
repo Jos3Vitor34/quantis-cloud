@@ -162,3 +162,13 @@ async def test_cors_origins_come_from_settings(
 
     assert allowed.headers["access-control-allow-origin"] == "https://app.quantis.example"
     assert "access-control-allow-origin" not in default_now_blocked.headers
+
+
+async def test_cors_exposes_retry_after_to_browsers(
+    probe_app: FastAPI, client: httpx.AsyncClient
+) -> None:
+    response = await client.get("/_probe/denied", headers={"Origin": "http://localhost:5173"})
+
+    assert response.status_code == 429
+    exposed = response.headers["access-control-expose-headers"].lower()
+    assert "retry-after" in exposed

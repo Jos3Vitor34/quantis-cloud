@@ -215,3 +215,10 @@ def test_refresh_token_hash_is_sha256_hex() -> None:
 def test_refresh_token_hash_is_deterministic_and_input_sensitive() -> None:
     assert hash_refresh_token("a" * 32) == hash_refresh_token("a" * 32)
     assert hash_refresh_token("a" * 32) != hash_refresh_token("b" * 32)
+
+
+@pytest.mark.parametrize("lifetime", [timedelta(0), timedelta(seconds=-1)])
+def test_access_token_refuses_a_non_positive_lifetime(lifetime: timedelta) -> None:
+    # A zero clamp must never silently fall back to the full 15-minute default.
+    with pytest.raises(ValueError, match="expires_in"):
+        _token(expires_in=lifetime)

@@ -2,7 +2,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Repo-root .env, so it resolves whether uvicorn/pytest run from backend/ or the root.
@@ -23,10 +23,11 @@ class Settings(BaseSettings):
     ENV: Literal["local", "production"] = "local"
     DATABASE_URL: str
     JWT_SECRET_KEY: str
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 7
-    DEMO_SESSION_TTL_MINUTES: int = 60
-    DEMO_RATE_LIMIT_PER_HOUR: int = 10
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, gt=0)
+    # Capped at 60: the demo hard TTL of created_at + 1h is a domain invariant.
+    DEMO_SESSION_TTL_MINUTES: int = Field(default=60, gt=0, le=60)
+    DEMO_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
     CORS_ORIGINS: list[str] = ["http://localhost:5173"]
 
     @model_validator(mode="after")
