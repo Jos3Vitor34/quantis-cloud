@@ -69,6 +69,8 @@
   - Salting the client IP (`X-Forwarded-For` first hop on Cloud Run / `request.client.host` fallback) with `JWT_SECRET_KEY` avoids storing raw PII IP addresses in memory and requires no extra secret configuration variable.
   - Because Cloud Run scales horizontally up to `max-instances=2`, an in-memory per-instance sliding window allows a theoretical worst-case burst of up to $2\times$ (`20 requests/hour/IP` across 2 instances), which remains well within GCP FinOps and database free-tier guardrails without requiring a dedicated database table or extra round-trip query per request.
   - Returning `429 Too Many Requests` with a `Retry-After` header and standardized `ErrorResponse` (`error_code="AUTH_DEMO_RATE_LIMITED"`) fulfills FR-009 and SC-004.
+- **Technical Debt Logged**:
+  - The in-memory IP map relying on `X-Forwarded-For` is susceptible to spoofing if accessed outside a trusted proxy hop configuration and can experience unbounded memory growth without background key eviction. Target future infrastructure tasks for periodic TTL bucket cleanup and potential migration to Redis/Cloud Armor if FinOps constraints evolve.
 - **Alternatives Considered**:
   - Database-backed rate-limit table: Rejected to avoid adding a third table outside `data-model.md` and avoid extra write IOPS on Neon Serverless Free Tier during burst traffic.
   - Redis (`slowapi` with Redis backend): Rejected because Redis violates Constitution Principle VI (Forbidden hourly-billed idle resources).

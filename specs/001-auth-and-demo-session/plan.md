@@ -91,6 +91,7 @@ backend/
 │   ├── core/
 │   │   ├── config.py                # pydantic-settings (ENV, DATABASE_URL, JWT_SECRET_KEY, TTLs)
 │   │   ├── database.py              # SQLAlchemy 2.0 AsyncEngine & AsyncSession dependency
+│   │   ├── exceptions.py            # AuthError domain exception carrying ErrorCode & status_code
 │   │   ├── security.py              # Argon2id (pwdlib), PyJWT encode/decode, SHA-256 token hashing
 │   │   └── rate_limit.py            # Serverless sliding-window IP rate limiter (10 req/hr/IP)
 │   ├── models/
@@ -123,26 +124,33 @@ backend/
 
 frontend/
 ├── src/
+│   ├── App.tsx                          # Root router (/login, /workspace) & DemoSessionBanner wrapper
+│   ├── main.tsx                         # React DOM entry point with BrowserRouter & AuthProvider
 │   ├── types/
-│   │   └── auth.ts                  # TypeScript interfaces mirroring specs/openapi.yaml schemas
+│   │   └── auth.ts                      # TypeScript interfaces mirroring specs/openapi.yaml schemas
 │   ├── services/
-│   │   └── authApi.ts               # API client for /api/v1/auth/* with automatic refresh rotation
+│   │   └── authApi.ts                   # API client for /api/v1/auth/* with automatic refresh rotation
 │   ├── context/
-│   │   └── AuthContext.tsx          # Session state, user profile (is_demo badge), login/demo/logout actions
+│   │   └── AuthContext.tsx              # In-memory session state (access_token kept strictly in-memory), user profile (is_demo badge), login/demo/logout actions
 │   ├── pages/
-│   │   ├── LoginPage.tsx            # Standard login + prominent 1-Click Recruiter Demo button
-│   │   └── RegisterPage.tsx         # Standard analyst registration form with validation feedback
+│   │   ├── LoginPage.tsx                # Standard login + prominent 1-Click Recruiter Demo button
+│   │   ├── RegisterPage.tsx             # Standard analyst registration form with validation feedback
+│   │   └── WorkspacePage.tsx            # Preloaded sample audit workspace placeholder for post-demo/login redirects
 │   └── components/
-│       └── DemoSessionBanner.tsx    # Displays active Demo Session status & remaining 1-hour TTL
+│       └── DemoSessionBanner.tsx        # Displays active Demo Session status & remaining 1-hour TTL
 ├── tests/
-│   └── AuthFlow.test.tsx            # Component tests for 1-Click Demo, Login, and Registration
+│   └── AuthFlow.test.tsx                # Component tests for 1-Click Demo, Login, and Registration
 ├── Dockerfile
 ├── package.json
 └── tsconfig.json
 ```
 
-**Structure Decision**: Adopted the canonical Quantis Cloud monorepo structure (`specs/`, `backend/`, `frontend/`) mandated by the Constitution (`Monorepo Structure & Operational Workflow`). All backend authentication models, schemas, services, and endpoints are modularized under `backend/app/` with mirrored `contract/`, `unit/`, and `integration/` test suites under `backend/tests/` and frontend TypeScript modules under `frontend/src/`.
+**Structure Decision**: Adopted the canonical Quantis Cloud monorepo structure (`specs/`, `backend/`, `frontend/`) mandated by the Constitution (`Monorepo Structure & Operational Workflow`). All backend authentication models, schemas, services, and endpoints are modularized under `backend/app/` with mirrored `contract/`, `unit/`, and `integration/` test suites under `backend/tests/` and frontend TypeScript modules under `frontend/src/` (including `App.tsx` routing and `WorkspacePage.tsx` for post-demo login redirects, keeping `access_token` strictly in-memory inside `AuthContext`).
 
-## Complexity Tracking
+## Complexity Tracking & Known Technical Debt
 
 > **No Constitution Check violations occurred.** All design choices strictly adhere to the 6 core principles and FinOps guardrails.
+
+| Area | Current Implementation (Feature 001) | Technical Debt & Risk | Planned Remediation |
+|------|--------------------------------------|-----------------------|---------------------|
+| **Demo Endpoint Rate Limiting (`backend/app/core/rate_limit.py`)** | In-memory per-instance sliding window keyed by SHA-256 hashed IP from `X-Forwarded-For` (first hop) / `request.client.host`. | Susceptible to `X-Forwarded-For` header spoofing when not behind a trusted proxy configuration, and unbounded in-memory dictionary growth under sustained unique-IP traffic across long-lived container instances. | Add periodic TTL eviction/cleanup for expired sliding-window buckets and evaluate migration to managed edge/shared rate-limiting (e.g., Redis/Cloud Armor or trusted Cloud Run proxy hop extraction) in future infrastructure tasks when FinOps budget permits. |

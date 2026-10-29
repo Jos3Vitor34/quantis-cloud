@@ -64,7 +64,7 @@ paths:
       description: >-
         Verifies normalized email and password against stored Argon2id hash for
         non-demo accounts (`is_demo = false`). Issues a short-lived JWT `access_token`
-        (15–30 minutes, default 15m) and a single-use revocable `refresh_token`
+        (15 minutes default) and a single-use revocable `refresh_token`
         (7 days validity) in the JSON response payload.
       operationId: loginUser
       requestBody:
@@ -228,7 +228,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Short-lived JWT access token (15–30 minutes validity) passed in `Authorization: Bearer <token>`.
+      description: "Short-lived JWT access token (15 minutes validity) passed in `Authorization: Bearer <token>`."
 
   schemas:
     UserRegisterRequest:
@@ -341,7 +341,7 @@ components:
       properties:
         access_token:
           type: string
-          description: Short-lived signed JWT access token (15–30 minutes validity) containing `sub`, `email`, and `is_demo` claims.
+          description: Short-lived signed JWT access token (15 minutes validity) containing `sub`, `email`, and `is_demo` claims.
         refresh_token:
           type: string
           description: Opaque revocable refresh token (7 days for standard users; capped at 1 hour from user creation for demo users).
