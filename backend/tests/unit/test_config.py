@@ -97,10 +97,14 @@ def test_hardened_envs_reject_secret_shorter_than_32_bytes(env: str) -> None:
 
 @pytest.mark.parametrize("env", HARDENED_ENVS)
 def test_hardened_envs_count_secret_length_in_bytes(env: str) -> None:
-    # 16 two-byte characters = 32 bytes, 16 characters.
-    settings = make_settings(ENV=env, JWT_SECRET_KEY="é" * 16)
+    # 16 two-byte characters = 32 bytes. A length check on characters (16 < 32) would reject
+    # this, so acceptance proves the guard counts bytes.
+    secret = "é" * 16
+    assert len(secret) < 32 <= len(secret.encode())
 
-    assert env == settings.ENV
+    settings = make_settings(ENV=env, JWT_SECRET_KEY=secret)
+
+    assert secret == settings.JWT_SECRET_KEY
 
 
 @pytest.mark.parametrize("env", HARDENED_ENVS)

@@ -4,6 +4,7 @@ import hashlib
 import re
 import time
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -12,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.database import get_db_session
 from app.core.security import create_access_token, decode_access_token
 from app.models import RefreshToken, User
 from tests.utils import build_app
@@ -139,6 +141,30 @@ async def test_forwarded_header_is_ignored_outside_cloud_run(
         spoofed = await client.post(DEMO_PATH, headers={"X-Forwarded-For": "198.51.100.2"})
 
     assert (first.status_code, spoofed.status_code) == (200, 429)
+
+
+async def test_rate_limited_requests_never_open_a_database_session(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEMO_RATE_LIMIT_PER_HOUR", "1")
+    get_settings.cache_clear()
+    app = build_app(db_session)
+    sessions_opened = 0
+
+    async def counting_session() -> AsyncIterator[AsyncSession]:
+        nonlocal sessions_opened
+        sessions_opened += 1
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = counting_session
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        statuses = [(await client.post(DEMO_PATH)).status_code for _ in range(3)]
+
+    assert statuses == [200, 429, 429]
+    assert sessions_opened == 1  # only the admitted request pays for a connection
 
 
 async def test_each_app_instance_has_its_own_rate_limit_state(
