@@ -1,17 +1,48 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.database import get_db_session
 from app.core.rate_limit import enforce_demo_rate_limit
 from app.models import User
-from app.schemas.auth import ErrorResponse, TokenResponse
+from app.schemas.auth import ErrorResponse, TokenResponse, UserLoginRequest, UserRegisterRequest
 from app.schemas.user import UserResponse
 from app.services import auth_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.post(
+    "/register",
+    operation_id="registerUser",
+    summary="Register a standard user account",
+    status_code=status.HTTP_201_CREATED,
+    response_model=UserResponse,
+    responses={
+        409: {"model": ErrorResponse, "description": "Email address is already registered."}
+    },
+)
+async def register_user(
+    payload: UserRegisterRequest,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> User:
+    return await auth_service.register_user(session, payload)
+
+
+@router.post(
+    "/login",
+    operation_id="loginUser",
+    summary="Authenticate a standard user with email and password",
+    response_model=TokenResponse,
+    responses={401: {"model": ErrorResponse, "description": "Invalid credentials."}},
+)
+async def login_user(
+    payload: UserLoginRequest,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> TokenResponse:
+    return await auth_service.authenticate_user(session, payload)
 
 
 @router.post(

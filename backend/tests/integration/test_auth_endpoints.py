@@ -6,6 +6,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -242,10 +243,12 @@ async def register(client: httpx.AsyncClient, email: str = EMAIL) -> httpx.Respo
     return await client.post(REGISTER_PATH, json={"email": email, "password": PASSWORD})
 
 
-async def login(client: httpx.AsyncClient, email: str = EMAIL, password: str = PASSWORD) -> dict:
+async def login(
+    client: httpx.AsyncClient, email: str = EMAIL, password: str = PASSWORD
+) -> dict[str, Any]:
     response = await client.post(LOGIN_PATH, json={"email": email, "password": password})
     assert response.status_code == 200, response.text
-    body: dict = response.json()
+    body: dict[str, Any] = response.json()
     return body
 
 
