@@ -1,7 +1,7 @@
 # Phase 0 Research: Authentication, Users & Recruiter Demo Login
 
 **Feature**: `001-auth-and-demo-session`  
-**Date**: 2026-10-24 (Updated: 2026-10-29 post-Phase 3 review)  
+**Date**: 2026-10-24 (Updated: 2026-10-29 post-Phase 4 review)  
 **Status**: Complete (All clarifications and technical decisions resolved)
 
 ---
@@ -10,16 +10,16 @@
 
 - **Decision**:
   - Use `pwdlib[argon2]` (wrapping `argon2-cffi`) with standard OWASP-recommended Argon2id parameters (`time_cost=3`, `memory_cost=65536` [64 MiB], `parallelism=4`).
-  - **Cloud Run Concurrency & Demo Memory Guard**: Wrap Argon2id hashing during demo session creation (`create_demo_session`) in `asyncio.Semaphore(2)` to cap concurrent hashing memory spikes at `~128 MiB` on `512 MiB` Cloud Run instances.
+  - **Cloud Run Concurrency, Memory Guard & DoS Timeout**: Wrap all Argon2id password operations (`create_demo_session`, `register_user`, and `verify_credentials`) in `asyncio.Semaphore(2)` to cap concurrent hashing memory spikes at `~128 MiB` on `512 MiB` Cloud Run instances, paired with a bounded acquisition timeout (`PASSWORD_OP_TIMEOUT_SECONDS=2.0`, using `asyncio.timeout`) that fails fast with `429 Too Many Requests` (`error_code="AUTH_RATE_LIMITED"`, `Retry-After: 5`) if both slots remain saturated.
 - **Rationale**:
   - Constitution Principle V mandates Argon2id via `pwdlib` or `passlib[argon2]`.
   - `passlib` is unmaintained and raises deprecation warnings on Python 3.12+ (`crypt` module removal in Python 3.13), whereas `pwdlib` is the modern, typed library officially recommended by FastAPI for Python 3.12+.
   - Argon2id provides resistance against both GPU cracking attacks and side-channel timing attacks.
-  - Because each Argon2id hash operation allocates `64 MiB` (`memory_cost=65536`), bounding concurrent demo hashing with `asyncio.Semaphore(2)` guarantees that peak hashing memory never exceeds `~128 MiB` per container, leaving ample headroom for the Python runtime, FastAPI, and SQLAlchemy within a `512 MiB` Cloud Run instance.
+  - Because each Argon2id hash operation allocates `64 MiB` (`memory_cost=65536`), bounding concurrent hashing with `asyncio.Semaphore(2)` guarantees that peak hashing memory never exceeds `~128 MiB` per container, while the `2.0s` acquisition timeout prevents an unthrottled cross-IP flood on `/login` or `/register` from queuing coroutines indefinitely and starving `/demo`.
 - **Alternatives Considered**:
   - `passlib[argon2]`: Rejected due to upstream maintenance stagnation on Python 3.12+.
   - `bcrypt`: Rejected because Constitution Principle V explicitly mandates Argon2id.
-  - Unbounded concurrent Argon2id calls: Rejected due to OOM risk on `512 MiB` Cloud Run containers under burst demo requests.
+  - Unbounded concurrent Argon2id calls or unbounded semaphore wait queues: Rejected due to OOM and event-loop starvation risks on `512 MiB` Cloud Run containers.
 
 ---
 
@@ -68,20 +68,23 @@
 
 ---
 
-## 5. Serverless-Compatible Rate Limiting for `POST /api/v1/auth/demo` & Cloud Run Ingress Guarantee
+## 5. Serverless-Compatible Rate Limiting for Auth Endpoints & Cloud Run Ingress Guarantee
 
 - **Decision**:
-  - Implement an in-memory per-instance sliding-window rate limiter enforcing `DEMO_RATE_LIMIT_PER_HOUR=10` requests / hour / client IP on `POST /api/v1/auth/demo`, keyed by a SHA-256 hex digest of the client IP salted with `JWT_SECRET_KEY` (`hashlib.sha256(f"{client_ip}:{settings.JWT_SECRET_KEY}".encode()).hexdigest()`).
+  - Implement an in-memory per-instance sliding-window rate limiter (`SlidingWindowRateLimiter`, bounded at `max_keys=10_000` with oldest-key eviction to prevent spoofed-IP memory growth) keyed by a SHA-256 hex digest of the client IP salted with `JWT_SECRET_KEY` (`hashlib.sha256(f"{client_ip}:{settings.JWT_SECRET_KEY}".encode()).hexdigest()`):
+    - `POST /api/v1/auth/demo`: `DEMO_RATE_LIMIT_PER_HOUR=10` (10 req / 3600s / IP) → `429` + `Retry-After` + `AUTH_DEMO_RATE_LIMITED`.
+    - `POST /api/v1/auth/register`: `REGISTER_RATE_LIMIT_PER_HOUR=10` (10 req / 3600s / IP) → `429` + `Retry-After` + `AUTH_RATE_LIMITED`.
+    - `POST /api/v1/auth/login`: `LOGIN_RATE_LIMIT_PER_MINUTE=10` (10 req / 60s / IP) → `429` + `Retry-After` + `AUTH_RATE_LIMITED`.
   - **Cloud Run Ingress & `X-Forwarded-For` Guarantee**: Confirm that GCP Cloud Run (via the Google Front End / GFE) strictly injects and appends the connecting client IP to the `X-Forwarded-For` header on all inbound requests.
   - **Serverless-Instance-Scoped FinOps Affirmation**: Reaffirm that keeping rate limiting serverless-instance-scoped in memory (without Redis/Memorystore) is explicitly acceptable for MVP and maintains full compliance with our Constitutional FinOps rules (Principle VI).
 - **Rationale**:
   - Constitution Principle VI strictly forbids Memorystore (Redis), Cloud SQL, and Global HTTP Load Balancers / Cloud Armor to maintain $0 idle cost and `< $10/month` total spend.
   - GCP Cloud Run sits behind the Google Front End (GFE), which terminates external connections and guarantees that the real client IP is injected/appended to `X-Forwarded-For`.
   - Salting the client IP (`X-Forwarded-For` / `request.client.host` fallback) with `JWT_SECRET_KEY` avoids storing raw PII IP addresses in memory and requires no extra secret configuration variable.
-  - Because Cloud Run scales horizontally up to `max-instances=2`, an in-memory per-instance sliding window allows a theoretical worst-case burst of up to $2\times$ (`20 requests/hour/IP` across 2 instances), which remains well within GCP FinOps and database free-tier guardrails without requiring Redis or an extra database round-trip query per request.
-  - Returning `429 Too Many Requests` with a `Retry-After` header and standardized `ErrorResponse` (`error_code="AUTH_DEMO_RATE_LIMITED"`) fulfills FR-009 and SC-004.
+  - Because Cloud Run scales horizontally up to `max-instances=2`, an in-memory per-instance sliding window allows a theoretical worst-case burst of up to $2\times$ across 2 instances, which remains well within GCP FinOps and database free-tier guardrails without requiring Redis or an extra database round-trip query per request.
+  - Returning `429 Too Many Requests` with a `Retry-After` header and standardized `ErrorResponse` (`AUTH_DEMO_RATE_LIMITED` on `/demo`; `AUTH_RATE_LIMITED` on `/register` and `/login`) fulfills FR-009, SC-004, and protects Argon2id concurrency slots.
 - **Technical Debt & Maintenance Notes**:
-  - In-memory sliding-window buckets remain instance-scoped across `max-instances=2` (acceptable by design for MVP under Principle VI). Future maintenance may add periodic TTL bucket eviction for long-lived container instances.
+  - In-memory sliding-window buckets remain instance-scoped across `max-instances=2` (acceptable by design for MVP under Principle VI) and are bounded to `max_keys=10_000` per limiter instance.
 - **Alternatives Considered**:
   - Database-backed rate-limit table: Rejected to avoid adding a third table outside `data-model.md` and avoid extra write IOPS on Neon Serverless Free Tier during burst traffic.
   - Redis (`slowapi` with Redis backend): Rejected because Redis violates Constitution Principle VI (Forbidden hourly-billed idle resources).

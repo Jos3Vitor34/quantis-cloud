@@ -102,7 +102,12 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 - [x] T038 [US2] Implement standard email/password login form in `frontend/src/pages/LoginPage.tsx` and user registration page with client-side validation and error handling in `frontend/src/pages/RegisterPage.tsx`
 - [x] T039 [US2] Write frontend component tests for user registration and standard email/password sign-in flows in `frontend/tests/AuthFlow.test.tsx`
 
-**Checkpoint**: User Stories 1 AND 2 both work independently — evaluators can use 1-Click Demo and analysts can register and sign in with persistent accounts.
+### Post-Phase 4 Hardening (DoS Resilience, Contract Parity & Error Sanitization)
+
+- [ ] T039a [P] [US2] Write failing unit, contract, and integration tests for (1) `POST /api/v1/auth/register` (`10 req/hour/IP`) and `POST /api/v1/auth/login` (`10 req/minute/IP`) sliding-window rate limiting returning `429 AUTH_RATE_LIMITED` with `Retry-After` header, (2) `SlidingWindowRateLimiter` `max_keys=10_000` oldest-key eviction cap, (3) `_run_password_op` semaphore acquisition timeout (`2.0s` -> `429 AUTH_RATE_LIMITED` with `Retry-After: 5`), (4) `UserLoginRequest.email` schema parity (`pattern: '^[^@\s]{1,64}@[^@\s]+$'`, no `format: email`), and (5) sanitized `422 VALIDATION_ERROR` detail messages that never echo raw regex patterns in `backend/tests/unit/test_auth_service.py`, `backend/tests/contract/test_auth_openapi.py`, and `backend/tests/integration/test_auth_endpoints.py`
+- [ ] T039b [US2] Implement `AUTH_RATE_LIMITED` in `ErrorCode` (`backend/app/schemas/auth.py` and `frontend/src/types/auth.ts`), `REGISTER_RATE_LIMIT_PER_HOUR=10`, `LOGIN_RATE_LIMIT_PER_MINUTE=10`, and `PASSWORD_OP_TIMEOUT_SECONDS=2.0` in `backend/app/core/config.py`, `max_keys=10_000` bounded eviction and `enforce_register_rate_limit` / `enforce_login_rate_limit` dependencies in `backend/app/core/rate_limit.py` and `backend/app/api/v1/endpoints/auth.py`, `asyncio.timeout` semaphore guard in `backend/app/services/auth_service.py`, `Field(max_length=255, pattern=r"^[^@\s]{1,64}@[^@\s]+$")` on `LoginEmail` in `backend/app/schemas/auth.py`, and human-readable `string_pattern_mismatch` sanitization in `backend/app/main.py`
+
+**Checkpoint**: User Stories 1 AND 2 (including Post-Phase 4 DoS & contract hardening) both work independently — evaluators can use 1-Click Demo and analysts can register and sign in with persistent accounts.
 
 ---
 

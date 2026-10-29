@@ -90,7 +90,7 @@ quantis-cloud/
 
 ## 4. Current Project State & Progress Summary
 
-### Completed Milestones (Spec Kit Design & Implementation Phases 1–3 for Feature `001-auth-and-demo-session`)
+### Completed Milestones (Spec Kit Design & Implementation Phases 1–4 for Feature `001-auth-and-demo-session`)
 - **Git Repository & Dual-Agent Tooling Initialized**:
   - Git repository initialized on `main` tracking governance, specifications, and multi-agent configuration.
   - Spec Kit (`v1.2.3`) initialized for both Antigravity (`agy`) under [`.agents/skills/`](.agents/skills/) and Claude Code (`claude`) under [`.claude/skills/`](.claude/skills/), with PowerShell helper scripts in [`.specify/scripts/powershell/`](.specify/scripts/powershell/).
@@ -99,21 +99,22 @@ quantis-cloud/
   - Project Constitution (`v1.0.0`) ratified in [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
 - **Canonical Root Contracts Synchronized**:
   - [`specs/domain.md`](specs/domain.md): Defines `User` (`users`) and `RefreshToken` (`refresh_tokens`) entities, field constraints, email normalization rules, Argon2id hashing invariants, single-use refresh token rotation, and 1-Click Recruiter Demo 1-hour hard TTL and isolation rules. Reserves `AuditJob`, `Anomaly`, and `WebhookLog` for subsequent features.
-  - [`specs/openapi.yaml`](specs/openapi.yaml): Defines OpenAPI 3.1 contract for all 6 authentication endpoints (`POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/demo`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`) and standardized `ErrorResponse` codes (`AUTH_EMAIL_ALREADY_EXISTS`, `AUTH_INVALID_CREDENTIALS`, `AUTH_TOKEN_INVALID`, `AUTH_TOKEN_EXPIRED`, `AUTH_TOKEN_REVOKED`, `AUTH_DEMO_SESSION_EXPIRED`, `AUTH_DEMO_RATE_LIMITED`, `VALIDATION_ERROR`).
+  - [`specs/openapi.yaml`](specs/openapi.yaml): Defines OpenAPI 3.1 contract for all 6 authentication endpoints (`POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/demo`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/me`) and standardized `ErrorResponse` codes (`AUTH_EMAIL_ALREADY_EXISTS`, `AUTH_INVALID_CREDENTIALS`, `AUTH_TOKEN_INVALID`, `AUTH_TOKEN_EXPIRED`, `AUTH_TOKEN_REVOKED`, `AUTH_DEMO_SESSION_EXPIRED`, `AUTH_DEMO_RATE_LIMITED`, `AUTH_RATE_LIMITED`, `VALIDATION_ERROR`).
 - **Feature `001-auth-and-demo-session` Design Artifacts**:
   - [`spec.md`](specs/001-auth-and-demo-session/spec.md) & [`checklists/requirements.md`](specs/001-auth-and-demo-session/checklists/requirements.md): All 3 user stories (`US1`: 1-Click Recruiter Demo Login [P1 MVP], `US2`: Standard User Registration & Login [P2], `US3`: Seamless Session Renewal & Secure Logout [P3]), edge cases, functional requirements (`FR-001`–`FR-011`), measurable outcomes (`SC-001`–`SC-005`), and clarifications completed and validated.
-  - [`research.md`](specs/001-auth-and-demo-session/research.md) & [`plan.md`](specs/001-auth-and-demo-session/plan.md): Finalized decisions on `pwdlib[argon2]` (with `asyncio.Semaphore(2)` memory guard for 512 MiB Cloud Run instances), `PyJWT` (`HS256`, 15m TTL), SHA-256 hashed refresh tokens in JSON payloads, serverless instance-scoped sliding-window IP rate limiting (`10 req/hour/IP` using SHA-256 hashed IP behind Cloud Run GFE `X-Forwarded-For`), flag-based sample unlocking (`is_demo = true`), and post-MVP Neon Free Tier expired demo user cleanup.
+  - [`research.md`](specs/001-auth-and-demo-session/research.md) & [`plan.md`](specs/001-auth-and-demo-session/plan.md): Finalized decisions on `pwdlib[argon2]` (with `asyncio.Semaphore(2)` memory guard + `2.0s` acquisition timeout for 512 MiB Cloud Run instances), `PyJWT` (`HS256`, 15m TTL), SHA-256 hashed refresh tokens in JSON payloads, serverless instance-scoped sliding-window IP rate limiting (`max_keys=10_000` on `/demo` [10/hr/IP], `/register` [10/hr/IP], and `/login` [10/min/IP] using SHA-256 hashed IP behind Cloud Run GFE `X-Forwarded-For`), flag-based sample unlocking (`is_demo = true`), and post-MVP Neon Free Tier expired demo user cleanup.
   - [`data-model.md`](specs/001-auth-and-demo-session/data-model.md) & [`quickstart.md`](specs/001-auth-and-demo-session/quickstart.md): Complete ER diagrams, state transitions, Pydantic v2 validation rules, and local test/verification commands.
-  - [`tasks.md`](specs/001-auth-and-demo-session/tasks.md): 51 actionable, dependency-ordered tasks (`T001`–`T051`) organized across 6 phases.
-- **Completed Implementation Phases (`33 / 51` tasks completed)**:
+  - [`tasks.md`](specs/001-auth-and-demo-session/tasks.md): 53 actionable, dependency-ordered tasks (`T001`–`T051` + `T039a`–`T039b` Post-Phase 4 Hardening) organized across 6 phases.
+- **Completed Implementation Phases (`39 / 53` tasks completed)**:
   - **Phase 1: Setup (`T001`–`T006` — Complete)**: Monorepo scaffolding (`backend/`, `frontend/`), `.env.example`, `docker-compose.yml`, Dockerfiles, and `.pre-commit-config.yaml`.
   - **Phase 2: Foundational (`T007`–`T020` — Complete)**: `config.py`, `database.py`, `User` & `RefreshToken` SQLAlchemy 2.0 models, Alembic migration `0001`, `security.py` + unit tests, base Pydantic v2 schemas, `get_current_user` dependency, FastAPI app factory, `conftest.py`, and frontend `auth.ts` types.
   - **Phase 3: User Story 1 — 1-Click Recruiter Demo Login (`T021`–`T030`, P1 MVP — Complete & Signed Off)**: Contract, unit, and integration tests (`T021`–`T023`), sliding-window rate limiter (`T024`), `create_demo_session` (`T025`), `/demo` and `/me` endpoints (`T026`), and frontend Demo UI & tests (`T027`–`T030`).
+  - **Phase 4: User Story 2 — Standard Registration & Login (`T031`–`T039`, P2 — Complete)**: Contract, unit, and integration tests (`T031`–`T033`), `UserRegisterRequest` & `UserLoginRequest` schemas (`T034`), `register_user` & `authenticate_user` (`T035`), `/register` & `/login` endpoints (`T036`), and frontend Register/Login UI & tests (`T037`–`T039`).
 
-### Active & Pending Work (Implementation Phase 4–6)
-- **Phase 4: User Story 2 — Standard Registration & Login (`T031`–`T039`, P2 — In Progress)**:
-  - Red-phase test baseline (`T031`–`T033`) completed and verified failing.
-  - Pending Green/Refactor tasks (`T034`–`T039`): `UserRegisterRequest` (strict `EmailStr`) & `UserLoginRequest` (lenient `@` format check so `.local` demo addresses reach credential verification and yield `401 AUTH_INVALID_CREDENTIALS` instead of `422`) schemas (`T034`) -> `register_user` & `authenticate_user` (`T035`) -> `/register` and `/login` endpoints (`T036`) -> frontend Register/Login UI & tests (`T037`–`T039`).
+### Active & Pending Work (Post-Phase 4 Hardening & Phases 5–6)
+- **Post-Phase 4 Hardening (`T039a`–`T039b` — Next Up)**:
+  - `T039a` (Red): Failing unit, contract, and integration tests for `/register` (`10/hr/IP`) and `/login` (`10/min/IP`) rate limiting (`429 AUTH_RATE_LIMITED`), `SlidingWindowRateLimiter` `max_keys=10_000` eviction, `_run_password_op` `2.0s` semaphore timeout (`429 AUTH_RATE_LIMITED`, `Retry-After: 5`), `UserLoginRequest.email` schema parity (`pattern: '^[^@\s]{1,64}@[^@\s]+$'`, no `format: email`), and sanitized `422` password error messages.
+  - `T039b` (Green/Refactor): Implement `AUTH_RATE_LIMITED`, rate limiters on `/register` and `/login`, semaphore timeout, `LoginEmail` pattern schema, and `string_pattern_mismatch` sanitization in `summarize_validation_errors`.
 - **Phase 5: User Story 3 — Session Renewal & Logout (`T040`–`T047`, P3)**: Red-phase tests (`T040`–`T042`) -> `RefreshRequest`/`LogoutRequest` schemas (`T043`) -> `refresh_session` & `logout_session` (`T044`) -> `/refresh` and `/logout` endpoints (`T045`) -> frontend 401 refresh interceptor & logout (`T046`–`T047`).
 - **Phase 6: Polish & Verification (`T048`–`T051`)**: Full OpenAPI parity check, `ruff`, `mypy`, `eslint`, `tsc --noEmit`, `pytest`, and `vitest` gates.
 

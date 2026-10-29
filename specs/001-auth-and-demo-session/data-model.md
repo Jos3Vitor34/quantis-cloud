@@ -113,9 +113,9 @@ stateDiagram-v2
 
 | Schema | Field | Validation Rules |
 |--------|-------|------------------|
-| `UserRegisterRequest` | `email` | Valid RFC 5322 / `EmailStr`, normalized via `strip().lower()`, max 255 chars |
-| `UserRegisterRequest` | `password` | `str`, `min_length=8`, `max_length=128`, must contain at least one letter and one digit |
-| `UserLoginRequest` | `email` | Valid `EmailStr`, normalized via `strip().lower()` |
+| `UserRegisterRequest` | `email` | Valid RFC 5322 / `EmailStr` (`format: email`), normalized via `strip().lower()`, max 255 chars |
+| `UserRegisterRequest` | `password` | `str`, `min_length=8`, `max_length=128`, `pattern=r"^(?=.*[A-Za-z])(?=.*\d).{8,128}$"` (must contain at least one letter and one digit; `422` validation failure message sanitized so raw regex is never echoed) |
+| `UserLoginRequest` | `email` | Lenient syntactic email (`str`, `max_length=255`, `pattern=r"^[^@\s]{1,64}@[^@\s]+$"`, no `format: email`), normalized via `strip().lower()` so `.local` demo addresses reach credential verification and yield `401 AUTH_INVALID_CREDENTIALS` |
 | `UserLoginRequest` | `password` | `str`, `min_length=1`, `max_length=128` |
 | `RefreshRequest` | `refresh_token` | Non-empty `str` (`min_length=16`, `max_length=256`) |
 | `LogoutRequest` | `refresh_token` | Non-empty `str` (`min_length=16`, `max_length=256`) |

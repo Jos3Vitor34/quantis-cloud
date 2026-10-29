@@ -55,6 +55,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limit exceeded for registration attempts from this client IP, or password hashing concurrency slots saturated.
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 3600
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/auth/login:
     post:
@@ -88,6 +100,18 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Request validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Rate limit exceeded for login attempts from this client IP, or password verification concurrency slots saturated.
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 60
           content:
             application/json:
               schema:
@@ -261,9 +285,12 @@ components:
       properties:
         email:
           type: string
-          format: email
           maxLength: 255
-          description: Registered user email address.
+          pattern: '^[^@\s]{1,64}@[^@\s]+$'
+          description: >-
+            Registered user email address (trimmed and lowercased; uses lenient syntactic
+            validation so reserved domains such as `.local` reach credential verification
+            and yield 401 AUTH_INVALID_CREDENTIALS).
           example: analyst@quantis.io
         password:
           type: string
@@ -390,6 +417,7 @@ components:
             - AUTH_TOKEN_REVOKED
             - AUTH_DEMO_SESSION_EXPIRED
             - AUTH_DEMO_RATE_LIMITED
+            - AUTH_RATE_LIMITED
             - VALIDATION_ERROR
           example: AUTH_INVALID_CREDENTIALS
 
