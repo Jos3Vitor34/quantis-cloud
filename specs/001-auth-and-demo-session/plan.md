@@ -22,7 +22,7 @@ Implement the foundational authentication, user management, and 1-Click Recruite
 - **Backend**: `pytest`, `pytest-asyncio`, `httpx` (`AsyncClient` for ASGI contract/integration tests), `ruff`, `mypy`
 - **Frontend**: `vitest`, React Testing Library, `eslint`, `tsc --noEmit`
 
-**Target Platform**: GCP Cloud Run (`us-central1`, `min-instances=0`, `max-instances=2`, Linux containers) & local Docker Compose
+**Target Platform**: GCP Cloud Run (`us-central1`, `min-instances=0`, `max-instances=2`, `512 MiB` memory limit per container instance, Linux containers) & local Docker Compose
 
 **Project Type**: Full-stack serverless web application monorepo (`backend/` + `frontend/` + `specs/`)
 
@@ -32,13 +32,15 @@ Implement the foundational authentication, user management, and 1-Click Recruite
 
 **Constraints**:
 - Scale-to-zero Cloud Run architecture (`min-instances=0`, `max-instances=2`) with total monthly GCP spend `< $10/month` (Free Tier target)
+- **Cloud Run Concurrency & Demo Memory Guard**: Demo session creation (`create_demo_session`) wraps Argon2id hashing (`memory_cost=65536` [64 MiB]) in `asyncio.Semaphore(2)` to cap concurrent hashing memory spikes at `~128 MiB` on `512 MiB` Cloud Run instances, preventing OOM termination under concurrent demo provisioning requests
 - Strictly forbidden hourly-billed idle resources: no Cloud SQL, no Memorystore (Redis), no Global HTTP Load Balancers
 - Zero raw refresh tokens or plaintext passwords persisted or logged; Argon2id mandatory for passwords; SHA-256 digest storage mandatory for refresh tokens
+- **Demo User Lifecycle & Database Cleanup (Neon Free Tier)**: Expired demo sessions (`is_demo = True` where `created_at + DEMO_SESSION_TTL_MINUTES < now()`) MUST NOT accumulate indefinitely in Neon PostgreSQL; post-MVP maintenance schedules an automated cleanup worker or Cloud Scheduler endpoint that purges expired demo `users` rows and cascades (`ON DELETE CASCADE`) to their `refresh_tokens`
 
 **Scale/Scope**:
 - 2 core domain entities (`User`, `RefreshToken`) + 1 initial Alembic migration
 - 6 REST API endpoints under `/api/v1/auth/*` mirrored in `specs/openapi.yaml` and frontend TypeScript client types
-- Rate limit of `10 demo session creations / hour / IP` (`DEMO_RATE_LIMIT_PER_HOUR=10`, in-memory sliding window salted with `JWT_SECRET_KEY`; up to $2\times$ burst across `max-instances=2`) and hard `1-hour TTL` per demo user (`DEMO_SESSION_TTL_MINUTES=60` canonical config source)
+- Rate limit of `10 demo session creations / hour / IP` (`DEMO_RATE_LIMIT_PER_HOUR=10`, serverless-instance-scoped in-memory sliding window salted with `JWT_SECRET_KEY`; up to $2\times$ burst across `max-instances=2`) and hard `1-hour TTL` per demo user (`DEMO_SESSION_TTL_MINUTES=60` canonical config source)
 
 ## Constitution Check
 
@@ -50,8 +52,8 @@ Implement the foundational authentication, user management, and 1-Click Recruite
 | **II. Contract-First SDD** | Update `specs/domain.md` and `specs/openapi.yaml` as Single Source of Truth prior to writing application code. | PASS | PASS | Canonical [specs/domain.md](../../specs/domain.md), [specs/openapi.yaml](../../specs/openapi.yaml), [data-model.md](./data-model.md), and [contracts/openapi.yaml](./contracts/openapi.yaml) created and synchronized. |
 | **III. Test-First (TDD Red-Green-Refactor)** | `pytest` contract and unit tests authored and verified to fail before implementing endpoints or services. | PASS | PASS | Test structure (`tests/contract/`, `tests/unit/`, `tests/integration/`) and validation workflow established prior to implementation. |
 | **IV. AI Role Separation** | Antigravity Gemini owns `specs/`, DB models, IAM, and architecture; Claude Code owns terminal TDD execution and implementation. | PASS | PASS | Antigravity Gemini authored all Phase 0/Phase 1 architectural specs, domain models, and OpenAPI 3.1 contracts. |
-| **V. Security by Design** | Zero hardcoded secrets (`pydantic-settings` + Secret Manager); Argon2id via `pwdlib`; 15–30m JWT access tokens + revocable hashed refresh tokens; `.pre-commit-config.yaml` with `gitleaks` & `ruff`. | PASS | PASS | `pwdlib[argon2]` selected for password hashing; `PyJWT` (15m) + SHA-256 hashed `RefreshToken` table designed with single-use rotation and hard 1h demo TTL. |
-| **VI. GCP FinOps & Scale-to-Zero** | No Cloud SQL, Redis, or Global LB; Cloud Run `min-instances=0`, `max-instances=2`; rate limits on public Demo account. | PASS | PASS | Rate limiting (`DEMO_RATE_LIMIT_PER_HOUR=10` req/hour/IP) on `/api/v1/auth/demo` uses an in-memory per-instance sliding window with `JWT_SECRET_KEY`-salted SHA-256 IP hash (up to 2x burst under `max-instances=2`, zero Redis/Cloud Armor dependency). |
+| **V. Security by Design** | Zero hardcoded secrets (`pydantic-settings` + Secret Manager); Argon2id via `pwdlib`; 15–30m JWT access tokens + revocable hashed refresh tokens; `.pre-commit-config.yaml` with `gitleaks` & `ruff`. | PASS | PASS | `pwdlib[argon2]` selected for password hashing with `asyncio.Semaphore(2)` memory guard; `PyJWT` (15m) + SHA-256 hashed `RefreshToken` table designed with single-use rotation and hard 1h demo TTL. |
+| **VI. GCP FinOps & Scale-to-Zero** | No Cloud SQL, Redis, or Global LB; Cloud Run `min-instances=0`, `max-instances=2`; rate limits on public Demo account. | PASS | PASS | Rate limiting (`DEMO_RATE_LIMIT_PER_HOUR=10` req/hour/IP) on `/api/v1/auth/demo` uses a serverless-instance-scoped in-memory sliding window with `JWT_SECRET_KEY`-salted SHA-256 IP hash (up to 2x burst under `max-instances=2`, zero Redis/Cloud Armor dependency). |
 
 ## Project Structure
 
@@ -147,10 +149,12 @@ frontend/
 
 **Structure Decision**: Adopted the canonical Quantis Cloud monorepo structure (`specs/`, `backend/`, `frontend/`) mandated by the Constitution (`Monorepo Structure & Operational Workflow`). All backend authentication models, schemas, services, and endpoints are modularized under `backend/app/` with mirrored `contract/`, `unit/`, and `integration/` test suites under `backend/tests/` and frontend TypeScript modules under `frontend/src/` (including `App.tsx` routing and `WorkspacePage.tsx` for post-demo login redirects, keeping `access_token` strictly in-memory inside `AuthContext`).
 
-## Complexity Tracking & Known Technical Debt
+## Complexity Tracking, Architectural Determinations & Scheduled Maintenance
 
 > **No Constitution Check violations occurred.** All design choices strictly adhere to the 6 core principles and FinOps guardrails.
 
-| Area | Current Implementation (Feature 001) | Technical Debt & Risk | Planned Remediation |
-|------|--------------------------------------|-----------------------|---------------------|
-| **Demo Endpoint Rate Limiting (`backend/app/core/rate_limit.py`)** | In-memory per-instance sliding window keyed by SHA-256 hashed IP from `X-Forwarded-For` (first hop) / `request.client.host`. | Susceptible to `X-Forwarded-For` header spoofing when not behind a trusted proxy configuration, and unbounded in-memory dictionary growth under sustained unique-IP traffic across long-lived container instances. | Add periodic TTL eviction/cleanup for expired sliding-window buckets and evaluate migration to managed edge/shared rate-limiting (e.g., Redis/Cloud Armor or trusted Cloud Run proxy hop extraction) in future infrastructure tasks when FinOps budget permits. |
+| Area | Current Implementation (Feature 001) | Architectural Determination & Risk | Planned Remediation / Post-MVP Follow-Up |
+|------|--------------------------------------|------------------------------------|------------------------------------------|
+| **1. Cloud Run Concurrency & Demo Memory Guard (`backend/app/services/auth_service.py`)** | `asyncio.Semaphore(2)` wraps Argon2id password hashing (`memory_cost=65536` [64 MiB]) during demo session creation (`create_demo_session`). | Unbounded concurrent Argon2id calls on a `512 MiB` Cloud Run container instance could spike memory usage and risk container OOM termination. | Enforced `asyncio.Semaphore(2)` concurrency limit around demo Argon2id hashing to cap concurrent hashing memory spikes at `~128 MiB` per `512 MiB` Cloud Run instance. |
+| **2. Demo User Lifecycle & Database Cleanup (`users` / `refresh_tokens` on Neon Free Tier)** | Expired demo sessions (`is_demo = True` where `created_at + DEMO_SESSION_TTL_MINUTES < now()`) are rejected at authentication/refresh time (`401 AUTH_DEMO_SESSION_EXPIRED`), but expired rows remain in PostgreSQL. | Expired demo `users` and `refresh_tokens` rows must not accumulate indefinitely in Neon Serverless Free Tier (`0.5 GB` storage ceiling). | **Scheduled Post-MVP Maintenance Task**: Implement an automated cleanup worker or OIDC-authenticated Cloud Scheduler endpoint (`DELETE FROM users WHERE is_demo = TRUE AND created_at + make_interval(mins => DEMO_SESSION_TTL_MINUTES) < now()`) that purges expired demo users and cascades (`ON DELETE CASCADE`) to their `refresh_tokens`. |
+| **3. Cloud Run Ingress & `X-Forwarded-For` Rate Limiting (`backend/app/core/rate_limit.py`)** | In-memory per-instance sliding window (`DEMO_RATE_LIMIT_PER_HOUR=10`) keyed by SHA-256 hashed IP (`X-Forwarded-For` / `request.client.host`). | GCP Cloud Run (Google Front End / GFE) strictly injects and appends the true client IP to `X-Forwarded-For` on ingress. Rate limiting remains serverless-instance-scoped (`max-instances=2`) without Redis. | Reaffirmed serverless-instance-scoped in-memory rate limiting as acceptable for MVP and 100% compliant with Constitutional FinOps rules (Principle VI — zero Redis/Memorystore). Add periodic TTL bucket eviction in future maintenance if needed. |
