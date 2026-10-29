@@ -8,21 +8,31 @@ connections) and an outer transaction that is always rolled back, so service cod
 """
 
 import asyncio
+import os
 import secrets
 from collections.abc import AsyncIterator, Iterator
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 from app.models import Base
+from tests.utils import build_app
 
 ADMIN_DATABASE_URL = "postgresql+asyncpg://quantis:quantis@localhost:5432/postgres"
 TEST_DATABASE_NAME = "quantis_test"
 TEST_DATABASE_URL = f"postgresql+asyncpg://quantis:quantis@localhost:5432/{TEST_DATABASE_NAME}"
 TEST_JWT_SECRET = secrets.token_urlsafe(48)
+
+# `app.main` builds its module-level `app` at import time, which needs valid settings.
+# Test modules import it during collection, before any fixture runs.
+os.environ["ENV"] = "local"
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["JWT_SECRET_KEY"] = TEST_JWT_SECRET
 
 
 async def _recreate_test_database() -> None:
@@ -83,3 +93,15 @@ async def db_session(test_database: str) -> AsyncIterator[AsyncSession]:
             await session.close()
             await transaction.rollback()
     await engine.dispose()
+
+
+@pytest.fixture
+def app(db_session: AsyncSession) -> FastAPI:
+    return build_app(db_session)
+
+
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http_client:
+        yield http_client

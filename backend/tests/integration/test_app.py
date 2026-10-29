@@ -1,0 +1,164 @@
+from typing import Annotated
+
+import httpx
+import pytest
+from fastapi import Depends, FastAPI
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_user
+from app.api.v1.router import api_router
+from app.core.config import get_settings
+from app.core.exceptions import AuthError
+from app.core.security import create_access_token
+from app.main import app as module_level_app
+from app.models import User
+from app.schemas.auth import ErrorCode
+from app.schemas.user import UserResponse
+from tests.utils import build_app
+
+
+class _Payload(BaseModel):
+    count: int
+
+
+def _add_probe_routes(app: FastAPI) -> FastAPI:
+    """Probe routes exercise the real handlers and dependencies through the ASGI stack."""
+
+    @app.get("/_probe/denied")
+    async def denied() -> None:
+        raise AuthError(
+            ErrorCode.AUTH_DEMO_RATE_LIMITED,
+            "Too many demo sessions.",
+            status_code=429,
+            headers={"Retry-After": "3600"},
+        )
+
+    @app.get("/_probe/me", response_model=UserResponse)
+    async def me(user: Annotated[User, Depends(get_current_user)]) -> User:
+        return user
+
+    @app.post("/_probe/validate")
+    async def validate(payload: _Payload) -> dict[str, int]:
+        return {"count": payload.count}
+
+    return app
+
+
+@pytest.fixture
+def probe_app(app: FastAPI) -> FastAPI:
+    return _add_probe_routes(app)
+
+
+def test_module_level_app_is_a_fastapi_instance() -> None:
+    assert isinstance(module_level_app, FastAPI)
+    assert module_level_app.title == "Quantis Cloud API"
+
+
+def test_v1_router_is_prefixed() -> None:
+    assert api_router.prefix == "/api/v1"
+
+
+async def test_auth_error_is_rendered_as_error_response(
+    probe_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get("/_probe/denied")
+
+    assert response.status_code == 429
+    assert response.json() == {
+        "detail": "Too many demo sessions.",
+        "error_code": "AUTH_DEMO_RATE_LIMITED",
+    }
+    assert response.headers["Retry-After"] == "3600"
+
+
+async def test_missing_bearer_token_yields_401_error_response(
+    probe_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get("/_probe/me")
+
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+    assert set(response.json()) == {"detail", "error_code"}
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+async def test_valid_bearer_token_reaches_the_endpoint(
+    probe_app: FastAPI, client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    user = User(email="http@quantis.io", hashed_password="$argon2id$placeholder")
+    db_session.add(user)
+    await db_session.commit()
+    token = create_access_token(user_id=user.id, email=user.email, is_demo=False)
+
+    response = await client.get("/_probe/me", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+    assert response.json()["email"] == "http@quantis.io"
+    assert "hashed_password" not in response.json()
+
+
+async def test_request_validation_keeps_fastapis_native_422_shape(
+    probe_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post("/_probe/validate", json={"count": "many"})
+
+    assert response.status_code == 422
+    body = response.json()
+    assert set(body) == {"detail"}
+    assert isinstance(body["detail"], list)
+    assert {"loc", "msg", "type"} <= body["detail"][0].keys()
+
+
+async def test_cors_allows_the_default_frontend_origin(
+    probe_app: FastAPI,
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.options(
+        "/_probe/me",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "authorization",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert "authorization" in response.headers["access-control-allow-headers"].lower()
+
+
+async def test_cors_rejects_unlisted_origins(probe_app: FastAPI, client: httpx.AsyncClient) -> None:
+    response = await client.options(
+        "/_probe/me",
+        headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "GET"},
+    )
+
+    assert "access-control-allow-origin" not in response.headers
+
+
+async def test_cors_origins_come_from_settings(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CORS_ORIGINS", '["https://app.quantis.example"]')
+    get_settings.cache_clear()
+    transport = httpx.ASGITransport(app=_add_probe_routes(build_app(db_session)))
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        allowed = await client.options(
+            "/_probe/me",
+            headers={
+                "Origin": "https://app.quantis.example",
+                "Access-Control-Request-Method": "GET",
+            },
+        )
+        default_now_blocked = await client.options(
+            "/_probe/me",
+            headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
+        )
+
+    assert allowed.headers["access-control-allow-origin"] == "https://app.quantis.example"
+    assert "access-control-allow-origin" not in default_now_blocked.headers
