@@ -99,7 +99,7 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 - [x] T035 [US2] Implement `register_user` and `authenticate_user` service methods (enforcing email normalization, uniqueness check raising `409 AUTH_EMAIL_ALREADY_EXISTS`, Argon2id hashing, demo account login isolation, and 7-day `RefreshToken` creation) in `backend/app/services/auth_service.py`
 - [x] T036 [US2] Implement `POST /api/v1/auth/register` (`201 Created`) and `POST /api/v1/auth/login` (`200 OK`) endpoints in `backend/app/api/v1/endpoints/auth.py`
 - [x] T037 [P] [US2] Implement `registerUser` and `loginUser` API client methods in `frontend/src/services/authApi.ts`
-- [ ] T038 [US2] Implement standard email/password login form in `frontend/src/pages/LoginPage.tsx` and user registration page with client-side validation and error handling in `frontend/src/pages/RegisterPage.tsx`
+- [x] T038 [US2] Implement standard email/password login form in `frontend/src/pages/LoginPage.tsx` and user registration page with client-side validation and error handling in `frontend/src/pages/RegisterPage.tsx`
 - [x] T039 [US2] Write frontend component tests for user registration and standard email/password sign-in flows in `frontend/tests/AuthFlow.test.tsx`
 
 **Checkpoint**: User Stories 1 AND 2 both work independently — evaluators can use 1-Click Demo and analysts can register and sign in with persistent accounts.

@@ -22,13 +22,17 @@ export function WorkspacePage() {
             onClick={endSession}
             className="text-sm underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
           >
-            End demo session
+            {session.user.is_demo ? "End demo session" : "Sign out"}
           </button>
         </div>
-        <h1 className="mt-12 font-display text-3xl font-semibold">Sample audit workspace</h1>
+        <h1 className="mt-12 font-display text-3xl font-semibold">
+          {session.user.is_demo ? "Sample audit workspace" : "Your workspace"}
+        </h1>
         <p className="mt-4 max-w-[60ch] leading-relaxed">
-          Signed in as <span className="font-medium break-all">{session.user.email}</span>. The
-          preloaded sample audits will open here once audit jobs are available.
+          Signed in as <span className="font-medium break-all">{session.user.email}</span>.{" "}
+          {session.user.is_demo
+            ? "The preloaded sample audits will open here once audit jobs are available."
+            : "Your audits will appear here once audit jobs are available."}
         </p>
       </main>
     </>
