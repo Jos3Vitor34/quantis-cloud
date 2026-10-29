@@ -64,18 +64,18 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 ### Tests for User Story 1 (Red Phase - Write First & Verify Fail) ⚠️
 
 - [ ] T021 [P] [US1] Write contract tests validating `POST /api/v1/auth/demo` and `GET /api/v1/auth/me` request/response schemas and status codes (`200`, `401`, `429`) against `specs/openapi.yaml` in `backend/tests/contract/test_auth_openapi.py`
-- [ ] T022 [P] [US1] Write unit tests for demo user provisioning (`email = demo-<uuid>@demo.quantis.local`, locked Argon2id hash, `is_demo = True`, `refresh_token.expires_at = user.created_at + 1 hour`) and sliding-window IP rate limiter (`10 requests/hour/IP`) in `backend/tests/unit/test_auth_service.py`
-- [ ] T023 [P] [US1] Write integration tests for `POST /api/v1/auth/demo` (`< 3s` execution, `is_demo = true` claim, 11th request `429 Too Many Requests` with `Retry-After` header) and `GET /api/v1/auth/me` (valid token `200 OK`, expired demo 1h TTL `401 AUTH_DEMO_SESSION_EXPIRED`) in `backend/tests/integration/test_auth_endpoints.py`
+- [x] T022 [P] [US1] Write unit tests for demo user provisioning (`email = demo-<uuid>@demo.quantis.local`, locked Argon2id hash, `is_demo = True`, `refresh_token.expires_at = user.created_at + 1 hour`) and sliding-window IP rate limiter (`10 requests/hour/IP`) in `backend/tests/unit/test_auth_service.py`
+- [x] T023 [P] [US1] Write integration tests for `POST /api/v1/auth/demo` (`< 3s` execution, `is_demo = true` claim, 11th request `429 Too Many Requests` with `Retry-After` header) and `GET /api/v1/auth/me` (valid token `200 OK`, expired demo 1h TTL `401 AUTH_DEMO_SESSION_EXPIRED`) in `backend/tests/integration/test_auth_endpoints.py`
 
 ### Implementation for User Story 1 (Green & Refactor Phase)
 
-- [ ] T024 [P] [US1] Implement serverless-compatible sliding-window rate limiter dependency (`10 requests / hour / SHA-256 hashed client IP`, returning `429 Too Many Requests` with `Retry-After` header and `error_code="AUTH_DEMO_RATE_LIMITED"`) in `backend/app/core/rate_limit.py`
-- [ ] T025 [US1] Implement `create_demo_session` service method (provisions isolated `User` with `email=f"demo-{uuid4()}@demo.quantis.local"`, locked random Argon2id password hash, `is_demo=True`, issues 15m JWT `access_token` with `is_demo=True` claim and SHA-256 hashed `RefreshToken` capped at `user.created_at + timedelta(hours=1)`) in `backend/app/services/auth_service.py`
-- [ ] T026 [US1] Implement `POST /api/v1/auth/demo` and `GET /api/v1/auth/me` endpoints in `backend/app/api/v1/endpoints/auth.py`
-- [ ] T027 [P] [US1] Implement `createDemoSession` and `getCurrentUser` API client methods in `frontend/src/services/authApi.ts`
-- [ ] T028 [US1] Implement `AuthContext` demo session state and `DemoSessionBanner` component displaying `is_demo = true` evaluation mode and 1-hour TTL notice in `frontend/src/context/AuthContext.tsx` and `frontend/src/components/DemoSessionBanner.tsx`
-- [ ] T029 [US1] Implement `LoginPage` featuring the prominent 1-Click Recruiter Demo Login button and instant redirect to the preloaded sample audit workspace in `frontend/src/pages/LoginPage.tsx`
-- [ ] T030 [US1] Write frontend component test verifying 1-Click Recruiter Demo button triggers `createDemoSession` and establishes an active demo session in `frontend/tests/AuthFlow.test.tsx`
+- [x] T024 [P] [US1] Implement serverless-compatible sliding-window rate limiter dependency (`10 requests / hour / SHA-256 hashed client IP`, returning `429 Too Many Requests` with `Retry-After` header and `error_code="AUTH_DEMO_RATE_LIMITED"`) in `backend/app/core/rate_limit.py`
+- [x] T025 [US1] Implement `create_demo_session` service method (provisions isolated `User` with `email=f"demo-{uuid4()}@demo.quantis.local"`, locked random Argon2id password hash, `is_demo=True`, issues 15m JWT `access_token` with `is_demo=True` claim and SHA-256 hashed `RefreshToken` capped at `user.created_at + timedelta(hours=1)`) in `backend/app/services/auth_service.py`
+- [x] T026 [US1] Implement `POST /api/v1/auth/demo` and `GET /api/v1/auth/me` endpoints in `backend/app/api/v1/endpoints/auth.py`
+- [x] T027 [P] [US1] Implement `createDemoSession` and `getCurrentUser` API client methods in `frontend/src/services/authApi.ts`
+- [x] T028 [US1] Implement `AuthContext` demo session state and `DemoSessionBanner` component displaying `is_demo = true` evaluation mode and 1-hour TTL notice in `frontend/src/context/AuthContext.tsx` and `frontend/src/components/DemoSessionBanner.tsx`
+- [x] T029 [US1] Implement `LoginPage` featuring the prominent 1-Click Recruiter Demo Login button and instant redirect to the preloaded sample audit workspace in `frontend/src/pages/LoginPage.tsx`
+- [x] T030 [US1] Write frontend component test verifying 1-Click Recruiter Demo button triggers `createDemoSession` and establishes an active demo session in `frontend/tests/AuthFlow.test.tsx`
 
 **Checkpoint**: User Story 1 (MVP) is complete and independently testable — evaluators can launch a rate-limited, 1-hour time-boxed demo session in 1 click.
 
