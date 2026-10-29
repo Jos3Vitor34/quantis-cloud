@@ -49,7 +49,7 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 - [x] T017 Implement `get_current_user` FastAPI Bearer JWT dependency (verifies JWT signature, expiration, `type == "access"`, database user existence, and enforces `if user.is_demo and now_utc >= user.created_at + timedelta(hours=1): raise 401 AUTH_DEMO_SESSION_EXPIRED`) in `backend/app/api/deps.py`
 - [x] T018 Setup FastAPI application factory, standardized `ErrorResponse` exception handlers, CORS middleware, and API v1 router registration in `backend/app/api/v1/router.py` and `backend/app/main.py`
 - [x] T019 [P] Configure async `pytest` fixtures (`AsyncSession` test isolation and `httpx.AsyncClient` ASGI test client) in `backend/tests/conftest.py`
-- [ ] T020 [P] Create mirrored TypeScript authentication interfaces (`UserResponse`, `TokenResponse`, `UserRegisterRequest`, `UserLoginRequest`, `RefreshRequest`, `LogoutRequest`, `ErrorResponse`) matching `specs/openapi.yaml` in `frontend/src/types/auth.ts`
+- [x] T020 [P] Create mirrored TypeScript authentication interfaces (`UserResponse`, `TokenResponse`, `UserRegisterRequest`, `UserLoginRequest`, `RefreshRequest`, `LogoutRequest`, `ErrorResponse`) matching `specs/openapi.yaml` in `frontend/src/types/auth.ts`
 
 **Checkpoint**: Foundation ready — database models, security primitives, base schemas, and test harness are in place. User Story phases can now proceed.
 
