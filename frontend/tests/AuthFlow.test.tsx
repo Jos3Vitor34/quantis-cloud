@@ -151,8 +151,8 @@ describe("1-click recruiter demo flow", () => {
     await userEvent.click(screen.getByRole("button", { name: DEMO_BUTTON }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/too many demo sessions/i);
-    expect(alert).toHaveTextContent(/60 minutes/i);
+    // The server's own "Try again later." must not be followed by a second retry sentence.
+    expect(alert.textContent).toBe("Too many demo sessions requested. Try again in about 60 minutes.");
     expect(screen.getByRole("button", { name: DEMO_BUTTON })).toBeEnabled();
     expect(screen.queryByRole("heading", { name: /sample audit workspace/i })).toBeNull();
   });
