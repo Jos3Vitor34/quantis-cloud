@@ -88,6 +88,10 @@ async def create_demo_session(
         user=UserResponse.model_validate(user),
     )
 
-    session.add_all([user, refresh_row])
+    # The models declare no relationship(), so the unit of work cannot infer the FK order:
+    # flush the user explicitly before its refresh token.
+    session.add(user)
+    await session.flush()
+    session.add(refresh_row)
     await session.commit()
     return response
