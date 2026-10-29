@@ -1,5 +1,12 @@
 import { API_BASE_URL } from "../types/auth";
-import type { ErrorCode, ErrorResponse, TokenResponse, UserResponse } from "../types/auth";
+import type {
+  ErrorCode,
+  ErrorResponse,
+  TokenResponse,
+  UserLoginRequest,
+  UserRegisterRequest,
+  UserResponse,
+} from "../types/auth";
 
 const AUTH_URL = `${API_BASE_URL}/api/v1/auth`;
 
@@ -93,6 +100,23 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
 
 export function createDemoSession(): Promise<TokenResponse> {
   return request<TokenResponse>("/demo", { method: "POST" });
+}
+
+function postJson<T>(path: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+/** Creates a standard account. The response carries no tokens: the user signs in afterwards. */
+export function registerUser(credentials: UserRegisterRequest): Promise<UserResponse> {
+  return postJson<UserResponse>("/register", credentials);
+}
+
+export function loginUser(credentials: UserLoginRequest): Promise<TokenResponse> {
+  return postJson<TokenResponse>("/login", credentials);
 }
 
 export function getCurrentUser(accessToken: string): Promise<UserResponse> {

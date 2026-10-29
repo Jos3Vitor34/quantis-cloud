@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, createDemoSession, getCurrentUser } from "../src/services/authApi";
+import {
+  ApiError,
+  createDemoSession,
+  getCurrentUser,
+  loginUser,
+  registerUser,
+} from "../src/services/authApi";
 import { API_BASE_URL } from "../src/types/auth";
 import type { ErrorResponse, TokenResponse, UserResponse } from "../src/types/auth";
 
@@ -26,6 +32,15 @@ function json(body: TokenResponse | UserResponse | ErrorResponse, init: Response
     headers: { "Content-Type": "application/json" },
     ...init,
   });
+}
+
+/** The JSON body of a recorded fetch call; fails if the body is not a JSON string. */
+function sentJson(init: RequestInit | undefined): unknown {
+  const body = init?.body;
+  if (typeof body !== "string") {
+    throw new Error("expected a JSON string body");
+  }
+  return JSON.parse(body);
 }
 
 async function rejectionOf(promise: Promise<unknown>): Promise<ApiError> {
@@ -184,6 +199,102 @@ describe("authApi", () => {
 
       expect(error.status).toBe(401);
       expect(error.errorCode).toBe("AUTH_DEMO_SESSION_EXPIRED");
+    });
+  });
+
+  describe("registerUser", () => {
+    const registered: UserResponse = { ...user, email: "analyst@quantis.io", is_demo: false };
+    const credentials = { email: "analyst@quantis.io", password: "Passw0rd1" };
+
+    it("POSTs the credentials as JSON to /api/v1/auth/register without authorization", async () => {
+      fetchMock.mockResolvedValue(json(registered, { status: 201 }));
+
+      await registerUser(credentials);
+
+      const [url, init] = fetchMock.mock.calls[0] ?? [];
+      expect(url).toBe(`${API_BASE_URL}/api/v1/auth/register`);
+      expect(init?.method).toBe("POST");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Content-Type")).toBe("application/json");
+      expect(headers.has("Authorization")).toBe(false);
+      expect(sentJson(init)).toEqual(credentials);
+    });
+
+    it("returns the created user profile", async () => {
+      fetchMock.mockResolvedValue(json(registered, { status: 201 }));
+
+      await expect(registerUser(credentials)).resolves.toEqual(registered);
+    });
+
+    it("surfaces a duplicate e-mail as a 409 with its error code", async () => {
+      fetchMock.mockResolvedValue(
+        json(
+          {
+            detail: "An account with this email already exists.",
+            error_code: "AUTH_EMAIL_ALREADY_EXISTS",
+          },
+          { status: 409 },
+        ),
+      );
+
+      const error = await rejectionOf(registerUser(credentials));
+
+      expect(error.status).toBe(409);
+      expect(error.errorCode).toBe("AUTH_EMAIL_ALREADY_EXISTS");
+    });
+
+    it("surfaces a 422 with the server's field details", async () => {
+      fetchMock.mockResolvedValue(
+        json(
+          { detail: "body.password: String should have at least 8 characters", error_code: "VALIDATION_ERROR" },
+          { status: 422 },
+        ),
+      );
+
+      const error = await rejectionOf(registerUser(credentials));
+
+      expect(error.status).toBe(422);
+      expect(error.errorCode).toBe("VALIDATION_ERROR");
+      expect(error.message).toContain("body.password");
+    });
+  });
+
+  describe("loginUser", () => {
+    const credentials = { email: "analyst@quantis.io", password: "Passw0rd1" };
+
+    it("POSTs the credentials as JSON to /api/v1/auth/login without authorization", async () => {
+      fetchMock.mockResolvedValue(json(tokenResponse));
+
+      await loginUser(credentials);
+
+      const [url, init] = fetchMock.mock.calls[0] ?? [];
+      expect(url).toBe(`${API_BASE_URL}/api/v1/auth/login`);
+      expect(init?.method).toBe("POST");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Content-Type")).toBe("application/json");
+      expect(headers.has("Authorization")).toBe(false);
+      expect(sentJson(init)).toEqual(credentials);
+    });
+
+    it("returns the parsed TokenResponse", async () => {
+      fetchMock.mockResolvedValue(json(tokenResponse));
+
+      await expect(loginUser(credentials)).resolves.toEqual(tokenResponse);
+    });
+
+    it("surfaces invalid credentials as a 401 with its error code", async () => {
+      fetchMock.mockResolvedValue(
+        json(
+          { detail: "Invalid email or password.", error_code: "AUTH_INVALID_CREDENTIALS" },
+          { status: 401 },
+        ),
+      );
+
+      const error = await rejectionOf(loginUser(credentials));
+
+      expect(error.status).toBe(401);
+      expect(error.errorCode).toBe("AUTH_INVALID_CREDENTIALS");
+      expect(error.message).toBe("Invalid email or password.");
     });
   });
 });
