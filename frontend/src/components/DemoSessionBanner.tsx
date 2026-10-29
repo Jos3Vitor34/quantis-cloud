@@ -23,19 +23,24 @@ export function DemoSessionBanner({ startedAt }: { startedAt: string }) {
 
   const minutes = minutesRemaining(startedAt, now);
 
+  // role="status" is a polite live region, so it holds only the notice that changes once
+  // (when the session ends). The per-minute countdown is a role="timer", which is not announced.
   return (
-    <div role="status" className="border-b border-ink/25 bg-flag px-4 py-2 text-sm text-ink">
+    <div className="border-b border-ink/25 bg-flag px-4 py-2 text-sm text-ink">
       <p className="mx-auto max-w-5xl">
-        <span className="font-semibold">Evaluation mode.</span>{" "}
-        {minutes > 0 ? (
+        <span role="status">
+          <span className="font-semibold">Evaluation mode.</span>{" "}
+          {minutes > 0
+            ? "This demo session ends 1 hour after it started."
+            : "This demo session has ended. Start a new one from the login page."}
+        </span>
+        {minutes > 0 && (
           <>
-            This demo session ends 1 hour after it started.{" "}
-            <span className="font-medium tabular-nums">
+            {" "}
+            <span role="timer" className="font-medium tabular-nums">
               {minutes} {minutes === 1 ? "minute" : "minutes"} remaining.
             </span>
           </>
-        ) : (
-          "This demo session has ended. Start a new one from the login page."
         )}
       </p>
     </div>

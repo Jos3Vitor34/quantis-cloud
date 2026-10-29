@@ -100,7 +100,7 @@ describe("1-click recruiter demo flow", () => {
 
     await userEvent.click(screen.getByRole("button", { name: DEMO_BUTTON }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent(/40 minutes remaining/i);
+    expect(await screen.findByRole("timer")).toHaveTextContent(/40 minutes remaining/i);
   });
 
   it("keeps focus on the button and ignores repeat clicks while the session is created", async () => {
