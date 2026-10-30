@@ -23,6 +23,8 @@ DEMO_PATH = "/api/v1/auth/demo"
 ME_PATH = "/api/v1/auth/me"
 REGISTER_PATH = "/api/v1/auth/register"
 LOGIN_PATH = "/api/v1/auth/login"
+REFRESH_PATH = "/api/v1/auth/refresh"
+LOGOUT_PATH = "/api/v1/auth/logout"
 
 EXAMPLE_EMAIL = "analyst@quantis.io"
 EXAMPLE_PASSWORD = "StrongAuditPass2026!"
@@ -322,3 +324,103 @@ def test_the_spec_declares_the_lenient_login_email_without_an_email_format() -> 
     assert schema["pattern"] == r"^[^@\s]{1,64}@[^@\s]+$"
     assert schema["maxLength"] == 255
     assert "format" not in schema
+
+
+# --- US3: POST /api/v1/auth/refresh and POST /api/v1/auth/logout (T040) -----------------------
+
+
+async def sign_in(client: httpx.AsyncClient) -> dict[str, Any]:
+    credentials = {"email": EXAMPLE_EMAIL, "password": EXAMPLE_PASSWORD}
+    await client.post(REGISTER_PATH, json=credentials)
+    body: dict[str, Any] = (await client.post(LOGIN_PATH, json=credentials)).json()
+    return body
+
+
+async def test_refresh_conforms_to_token_response(client: httpx.AsyncClient) -> None:
+    session = await sign_in(client)
+    payload = {"refresh_token": session["refresh_token"]}
+    request_validator(REFRESH_PATH, "post").validate(payload)
+
+    response = await client.post(REFRESH_PATH, json=payload)
+
+    assert response.status_code == 200
+    assert_conforms(response, REFRESH_PATH, "post")
+    assert response.json()["refresh_token"] != session["refresh_token"]
+
+
+async def test_refresh_replay_conforms_to_error_response(client: httpx.AsyncClient) -> None:
+    session = await sign_in(client)
+    payload = {"refresh_token": session["refresh_token"]}
+    await client.post(REFRESH_PATH, json=payload)
+
+    response = await client.post(REFRESH_PATH, json=payload)
+
+    assert response.status_code == 401
+    assert_conforms(response, REFRESH_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_TOKEN_REVOKED"
+
+
+async def test_refresh_with_an_unknown_token_conforms_to_error_response(
+    client: httpx.AsyncClient,
+) -> None:
+    payload = {"refresh_token": "u" * 64}
+    request_validator(REFRESH_PATH, "post").validate(payload)
+
+    response = await client.post(REFRESH_PATH, json=payload)
+
+    assert response.status_code == 401
+    assert_conforms(response, REFRESH_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+
+
+@pytest.mark.parametrize("path", [REFRESH_PATH, LOGOUT_PATH])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({}, id="missing-token"),
+        pytest.param({"refresh_token": "short"}, id="under-16-chars"),
+        pytest.param({"refresh_token": "r" * 257}, id="over-256-chars"),
+        pytest.param({"refresh_token": "r" * 64, "extra": 1}, id="unknown-field"),
+    ],
+)
+async def test_token_requests_the_spec_rejects_get_a_422_error_response(
+    path: str, payload: dict[str, Any], client: httpx.AsyncClient
+) -> None:
+    assert not request_validator(path, "post").is_valid(payload)
+
+    response = await client.post(path, json=payload)
+
+    assert response.status_code == 422
+    assert_conforms(response, path, "post")
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize("length", [16, 256])
+async def test_refresh_token_bounds_match_the_spec(length: int, client: httpx.AsyncClient) -> None:
+    payload = {"refresh_token": "r" * length}
+    assert request_validator(REFRESH_PATH, "post").is_valid(payload)
+
+    response = await client.post(REFRESH_PATH, json=payload)
+
+    assert response.status_code == 401  # well-formed, so it reaches the lookup and is unknown
+
+
+async def test_logout_conforms_to_message_response(client: httpx.AsyncClient) -> None:
+    session = await sign_in(client)
+    payload = {"refresh_token": session["refresh_token"]}
+    request_validator(LOGOUT_PATH, "post").validate(payload)
+
+    response = await client.post(LOGOUT_PATH, json=payload)
+
+    assert response.status_code == 200
+    assert_conforms(response, LOGOUT_PATH, "post")
+
+
+async def test_logout_with_an_unknown_token_conforms_to_error_response(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post(LOGOUT_PATH, json={"refresh_token": "u" * 64})
+
+    assert response.status_code == 401
+    assert_conforms(response, LOGOUT_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
