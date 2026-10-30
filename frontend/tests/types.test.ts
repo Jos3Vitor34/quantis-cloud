@@ -49,6 +49,7 @@ describe("auth types mirror specs/openapi.yaml", () => {
       | "AUTH_TOKEN_REVOKED"
       | "AUTH_DEMO_SESSION_EXPIRED"
       | "AUTH_DEMO_RATE_LIMITED"
+      | "AUTH_RATE_LIMITED"
       | "VALIDATION_ERROR"
     >();
     expectTypeOf<ErrorResponse>().toEqualTypeOf<{ detail: string; error_code: ErrorCode }>();

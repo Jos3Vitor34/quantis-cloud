@@ -1,5 +1,7 @@
 """Contract tests: live responses must conform to `specs/openapi.yaml` (the canonical spec)."""
 
+import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.services import auth_service
 from tests.utils import build_app
 
 SPEC_PATH = Path(__file__).resolve().parents[3] / "specs" / "openapi.yaml"
@@ -210,3 +213,112 @@ async def test_login_validation_error_conforms_to_error_response(
 
     assert response.status_code == 422
     assert_conforms(response, LOGIN_PATH, "post")
+
+
+# --- T039a: rate limiting and the lenient login e-mail ----------------------------------------
+
+
+async def test_register_rate_limit_conforms_to_error_response_with_retry_after(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REGISTER_RATE_LIMIT_PER_HOUR", "1")
+    get_settings.cache_clear()
+    payload = {"email": EXAMPLE_EMAIL, "password": EXAMPLE_PASSWORD}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=build_app(db_session)), base_url="http://test"
+    ) as client:
+        assert (await client.post(REGISTER_PATH, json=payload)).status_code == 201
+        response = await client.post(REGISTER_PATH, json=payload)
+
+    assert response.status_code == 429
+    assert_conforms(response, REGISTER_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_RATE_LIMITED"
+
+
+async def test_login_rate_limit_conforms_to_error_response_with_retry_after(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOGIN_RATE_LIMIT_PER_MINUTE", "1")
+    get_settings.cache_clear()
+    payload = {"email": EXAMPLE_EMAIL, "password": EXAMPLE_PASSWORD}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=build_app(db_session)), base_url="http://test"
+    ) as client:
+        assert (await client.post(LOGIN_PATH, json=payload)).status_code == 401
+        response = await client.post(LOGIN_PATH, json=payload)
+
+    assert response.status_code == 429
+    assert_conforms(response, LOGIN_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_RATE_LIMITED"
+
+
+@pytest.mark.parametrize("path", [REGISTER_PATH, LOGIN_PATH])
+async def test_saturated_password_pool_429_conforms_to_the_spec(
+    path: str, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PASSWORD_OP_TIMEOUT_SECONDS", "0.1")
+    get_settings.cache_clear()
+    release = threading.Event()
+
+    def blocked_verify(password: str, hashed_password: str) -> bool:
+        release.wait(timeout=10)
+        return False
+
+    monkeypatch.setattr(auth_service, "verify_password", blocked_verify)
+    holders = [
+        asyncio.create_task(auth_service.verify_credentials(None, EXAMPLE_PASSWORD))
+        for _ in range(2)
+    ]
+    await asyncio.sleep(0.05)  # both Argon2id slots are now taken
+
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=build_app(db_session)), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                path, json={"email": EXAMPLE_EMAIL, "password": EXAMPLE_PASSWORD}
+            )
+    finally:
+        release.set()
+        await asyncio.gather(*holders, return_exceptions=True)
+
+    assert response.status_code == 429
+    assert_conforms(response, path, "post")
+    assert response.headers["Retry-After"] == "5"
+    assert response.json()["error_code"] == "AUTH_RATE_LIMITED"
+
+
+# The API must accept exactly the login e-mails the spec's `pattern`/`maxLength` accept; every
+# accepted one reaches credential verification (401 for an unknown account), every other is a 422.
+LOGIN_EMAIL_CASES = [
+    pytest.param("demo-1234@demo.quantis.local", id="demo-local-domain"),
+    pytest.param("a@b", id="dotless-domain"),
+    pytest.param("x" * 64 + "@quantis.io", id="64-char-local-part"),
+    pytest.param("x" * 65 + "@quantis.io", id="65-char-local-part"),
+    pytest.param("a" * 64 + "@" + "b" * 187 + ".io", id="255-chars"),
+    pytest.param("a" * 64 + "@" + "b" * 188 + ".io", id="256-chars"),
+    pytest.param("two@@quantis.io", id="two-at-signs"),
+    pytest.param("no-at-sign", id="no-at-sign"),
+    pytest.param("a b@quantis.io", id="space-in-local-part"),
+    pytest.param("a@quantis io", id="space-in-domain"),
+]
+
+
+@pytest.mark.parametrize("email", LOGIN_EMAIL_CASES)
+async def test_login_email_rules_match_the_spec(email: str, client: httpx.AsyncClient) -> None:
+    payload = {"email": email, "password": EXAMPLE_PASSWORD}
+    spec_accepts = request_validator(LOGIN_PATH, "post").is_valid(payload)
+
+    response = await client.post(LOGIN_PATH, json=payload)
+
+    assert response.status_code == (401 if spec_accepts else 422)
+
+
+def test_the_spec_declares_the_lenient_login_email_without_an_email_format() -> None:
+    schema = SPEC["components"]["schemas"]["UserLoginRequest"]["properties"]["email"]
+
+    assert schema["pattern"] == r"^[^@\s]{1,64}@[^@\s]+$"
+    assert schema["maxLength"] == 255
+    assert "format" not in schema

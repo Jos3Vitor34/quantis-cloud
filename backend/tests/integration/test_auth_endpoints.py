@@ -1,7 +1,10 @@
 """Integration tests for the demo session endpoints (`POST /auth/demo`, `GET /auth/me`)."""
 
+import asyncio
+import contextlib
 import hashlib
 import re
+import threading
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -10,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +26,7 @@ from app.core.security import (
     verify_password,
 )
 from app.models import RefreshToken, User
+from app.services import auth_service
 from tests.utils import build_app
 
 DEMO_PATH = "/api/v1/auth/demo"
@@ -489,3 +494,241 @@ async def test_login_rejects_invalid_requests_with_422(
     assert response.status_code == 422
     assert response.json()["error_code"] == "VALIDATION_ERROR"
     assert field in response.json()["detail"]
+
+
+# --- T039a: rate limiting, password-pool saturation and sanitized validation errors -----------
+
+
+def configure(monkeypatch: pytest.MonkeyPatch, **settings: str) -> None:
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+
+
+def client_for(db_session: AsyncSession, app: FastAPI | None = None) -> httpx.AsyncClient:
+    """A client on a fresh app, so settings changed by the test are the ones it is built with."""
+    transport = httpx.ASGITransport(app=app or build_app(db_session))
+    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
+async def attempt_login(
+    client: httpx.AsyncClient, email: str = EMAIL, password: str = PASSWORD, **headers: str
+) -> httpx.Response:
+    return await client.post(
+        LOGIN_PATH, json={"email": email, "password": password}, headers=headers
+    )
+
+
+async def test_the_registration_budget_is_per_client_and_hour(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, REGISTER_RATE_LIMIT_PER_HOUR="2")
+
+    async with client_for(db_session) as client:
+        first = await register(client, "one@quantis.io")
+        second = await register(client, "two@quantis.io")
+        third = await register(client, "three@quantis.io")
+
+    assert (first.status_code, second.status_code, third.status_code) == (201, 201, 429)
+    assert third.json() == {
+        "detail": "Too many registration attempts. Try again later.",
+        "error_code": "AUTH_RATE_LIMITED",
+    }
+    assert 0 < int(third.headers["Retry-After"]) <= 3600
+    assert await count_rows(db_session, User) == 2  # the rejected request created nothing
+
+
+async def test_the_login_budget_counts_every_attempt_and_lasts_one_minute(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, LOGIN_RATE_LIMIT_PER_MINUTE="3")
+
+    async with client_for(db_session) as client:
+        await register(client)
+        wrong = await attempt_login(client, password="Wr0ngPassword")
+        unknown = await attempt_login(client, email="ghost@quantis.io")
+        right = await attempt_login(client)
+        # Even the correct password is refused once the budget is spent: no guessing oracle.
+        limited = await attempt_login(client)
+
+    assert [r.status_code for r in (wrong, unknown, right, limited)] == [401, 401, 200, 429]
+    assert limited.json() == {
+        "detail": "Too many sign-in attempts. Try again later.",
+        "error_code": "AUTH_RATE_LIMITED",
+    }
+    assert 0 < int(limited.headers["Retry-After"]) <= 60
+
+
+async def test_each_endpoint_has_its_own_budget(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, LOGIN_RATE_LIMIT_PER_MINUTE="1", REGISTER_RATE_LIMIT_PER_HOUR="1")
+
+    async with client_for(db_session) as client:
+        logins = [(await attempt_login(client)).status_code for _ in range(2)]
+        registered = await register(client)
+        demo = await client.post(DEMO_PATH)
+
+    assert logins == [401, 429]
+    assert registered.status_code == 201
+    assert demo.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("path", "setting"),
+    [
+        pytest.param(REGISTER_PATH, "REGISTER_RATE_LIMIT_PER_HOUR", id="register"),
+        pytest.param(LOGIN_PATH, "LOGIN_RATE_LIMIT_PER_MINUTE", id="login"),
+    ],
+)
+async def test_budgets_are_per_client_ip_behind_cloud_run(
+    path: str, setting: str, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging", **{setting: "1"})
+    payload = {"email": EMAIL, "password": PASSWORD}
+
+    async with client_for(db_session) as client:
+        first = await client.post(path, json=payload, headers={"X-Forwarded-For": "198.51.100.1"})
+        again = await client.post(
+            path, json=payload, headers={"X-Forwarded-For": "198.51.100.1, 10.0.0.1"}
+        )
+        other = await client.post(path, json=payload, headers={"X-Forwarded-For": "198.51.100.2"})
+
+    assert first.status_code != 429
+    assert again.status_code == 429
+    assert other.status_code != 429
+
+
+async def test_malformed_login_requests_still_spend_the_budget(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The limiter runs before body validation, so garbage floods are throttled too.
+    configure(monkeypatch, LOGIN_RATE_LIMIT_PER_MINUTE="1")
+
+    async with client_for(db_session) as client:
+        malformed = await client.post(LOGIN_PATH, json={"email": "nope", "password": PASSWORD})
+        next_attempt = await attempt_login(client)
+
+    assert (malformed.status_code, next_attempt.status_code) == (422, 429)
+
+
+async def test_rate_limited_logins_never_open_a_database_session(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, LOGIN_RATE_LIMIT_PER_MINUTE="1")
+    app = build_app(db_session)
+    sessions_opened = 0
+
+    async def counting_session() -> AsyncIterator[AsyncSession]:
+        nonlocal sessions_opened
+        sessions_opened += 1
+        yield db_session
+
+    app.dependency_overrides[get_db_session] = counting_session
+
+    async with client_for(db_session, app) as client:
+        statuses = [(await attempt_login(client)).status_code for _ in range(3)]
+
+    assert statuses == [401, 429, 429]
+    assert sessions_opened == 1
+
+
+@contextlib.asynccontextmanager
+async def saturated_password_pool(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    """Both Argon2id slots are held by operations that block until the context exits."""
+    release = threading.Event()
+
+    def blocked_verify(password: str, hashed_password: str) -> bool:
+        release.wait(timeout=10)
+        return False
+
+    monkeypatch.setattr(auth_service, "verify_password", blocked_verify)
+    holders = [
+        asyncio.create_task(auth_service.verify_credentials(None, PASSWORD)) for _ in range(2)
+    ]
+    await asyncio.sleep(0.05)  # both are now inside their worker threads
+    try:
+        yield
+    finally:
+        release.set()
+        await asyncio.gather(*holders, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("path", "payload"),
+    [
+        pytest.param(REGISTER_PATH, {"email": EMAIL, "password": PASSWORD}, id="register"),
+        pytest.param(LOGIN_PATH, {"email": EMAIL, "password": PASSWORD}, id="login"),
+        pytest.param(DEMO_PATH, None, id="demo"),
+    ],
+)
+async def test_a_saturated_password_pool_answers_429_with_a_five_second_retry(
+    path: str,
+    payload: dict[str, str] | None,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configure(monkeypatch, PASSWORD_OP_TIMEOUT_SECONDS="0.1")
+
+    async with client_for(db_session) as client, saturated_password_pool(monkeypatch):
+        response = await client.post(path, json=payload)
+
+    assert response.status_code == 429
+    assert response.headers["Retry-After"] == "5"
+    assert response.json() == {
+        "detail": "The server is busy. Try again later.",
+        "error_code": "AUTH_RATE_LIMITED",
+    }
+    assert await count_rows(db_session, User) == 0
+    assert await count_rows(db_session, RefreshToken) == 0
+
+
+# --- T039a: 422 details never echo the validation regex ---------------------------------------
+
+
+LETTER_AND_NUMBER_RULE = "body.password: Must contain at least one letter and one number."
+
+
+@pytest.mark.parametrize(
+    ("password", "expected_detail"),
+    [
+        pytest.param("hunter-secret", LETTER_AND_NUMBER_RULE, id="no-digit"),
+        pytest.param("12345678", LETTER_AND_NUMBER_RULE, id="no-letter"),
+        # Pydantic stops at the first failing constraint, so the length rule wins here.
+        pytest.param(
+            "short", "body.password: String should have at least 8 characters", id="too-short"
+        ),
+    ],
+)
+async def test_a_weak_password_422_explains_the_rule_without_the_regex(
+    password: str, expected_detail: str, client: httpx.AsyncClient
+) -> None:
+    response = await client.post(REGISTER_PATH, json={"email": EMAIL, "password": password})
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": expected_detail, "error_code": "VALIDATION_ERROR"}
+    assert "(?=" not in response.text
+    assert password not in response.text
+
+
+async def test_a_malformed_login_email_422_says_so_without_the_regex(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post(LOGIN_PATH, json={"email": "nope", "password": PASSWORD})
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "body.email: Enter a valid email address.",
+        "error_code": "VALIDATION_ERROR",
+    }
+
+
+async def test_a_demo_address_with_the_wrong_password_reaches_credential_verification(
+    client: httpx.AsyncClient,
+) -> None:
+    demo = (await client.post(DEMO_PATH)).json()["user"]
+
+    response = await attempt_login(client, email=demo["email"], password="Wr0ngPassword")
+
+    assert response.status_code == 401
+    assert response.json() == INVALID_CREDENTIALS

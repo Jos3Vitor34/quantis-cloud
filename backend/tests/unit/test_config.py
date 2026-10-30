@@ -16,6 +16,9 @@ SETTINGS_ENV_VARS = (
     "REFRESH_TOKEN_EXPIRE_DAYS",
     "DEMO_SESSION_TTL_MINUTES",
     "DEMO_RATE_LIMIT_PER_HOUR",
+    "REGISTER_RATE_LIMIT_PER_HOUR",
+    "LOGIN_RATE_LIMIT_PER_MINUTE",
+    "PASSWORD_OP_TIMEOUT_SECONDS",
     "CORS_ORIGINS",
     "K_SERVICE",
 )
@@ -44,6 +47,9 @@ def test_defaults_match_spec() -> None:
     assert settings.REFRESH_TOKEN_EXPIRE_DAYS == 7
     assert settings.DEMO_SESSION_TTL_MINUTES == 60
     assert settings.DEMO_RATE_LIMIT_PER_HOUR == 10
+    assert settings.REGISTER_RATE_LIMIT_PER_HOUR == 10
+    assert settings.LOGIN_RATE_LIMIT_PER_MINUTE == 10
+    assert settings.PASSWORD_OP_TIMEOUT_SECONDS == 2.0
     assert settings.CORS_ORIGINS == ["http://localhost:5173"]
 
 
@@ -57,6 +63,20 @@ def test_values_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert settings.ACCESS_TOKEN_EXPIRE_MINUTES == 5
     assert settings.CORS_ORIGINS == ["https://app.example.com", "http://localhost:5173"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "REGISTER_RATE_LIMIT_PER_HOUR",
+        "LOGIN_RATE_LIMIT_PER_MINUTE",
+        "PASSWORD_OP_TIMEOUT_SECONDS",
+    ],
+)
+@pytest.mark.parametrize("value", [0, -1])
+def test_rate_limits_and_password_timeout_must_be_positive(name: str, value: int) -> None:
+    with pytest.raises(ValidationError, match=name):
+        make_settings(**{name: value})
 
 
 def test_jwt_secret_key_is_required() -> None:

@@ -20,6 +20,7 @@ from app.core.config import get_settings
 from app.core.exceptions import AuthError
 from app.core.rate_limit import SlidingWindowRateLimiter, hash_client_ip, resolve_client_ip
 from app.core.security import hash_password, hash_refresh_token, verify_password
+from app.main import summarize_validation_errors
 from app.models import User
 from app.schemas import auth as auth_schemas
 from app.schemas.auth import ErrorCode
@@ -534,3 +535,224 @@ async def test_concurrent_password_verification_is_bounded_to_two_at_a_time(
     await asyncio.gather(*(auth_service.verify_credentials(user, VALID_PASSWORD) for _ in range(8)))
 
     assert peak == 2
+
+
+# --- T039a: bounded rate-limiter memory -------------------------------------------------------
+
+
+def make_capped_limiter(max_keys: int) -> SlidingWindowRateLimiter:
+    return SlidingWindowRateLimiter(
+        limit=1, window_seconds=3600, clock=FakeClock(), max_keys=max_keys
+    )
+
+
+def test_the_limiter_forgets_the_oldest_key_when_the_cap_is_reached() -> None:
+    limiter = make_capped_limiter(max_keys=3)
+    for key in ("a", "b", "c"):
+        assert limiter.hit(key) is None
+
+    assert limiter.hit("d") is None  # evicts "a", the oldest key
+
+    assert limiter.tracked_keys == 3
+    assert limiter.hit("c") is not None  # still tracked, still over budget
+    assert limiter.hit("a") is None  # was evicted, so it starts over
+
+
+def test_hitting_an_already_tracked_key_at_the_cap_evicts_nothing() -> None:
+    limiter = make_capped_limiter(max_keys=2)
+    limiter.hit("a")
+    limiter.hit("b")
+
+    assert limiter.hit("a") is not None
+
+    assert limiter.tracked_keys == 2
+    assert limiter.hit("b") is not None  # "b" survived
+
+
+def test_the_default_cap_is_ten_thousand_keys_so_spoofed_ips_cannot_grow_memory() -> None:
+    limiter = SlidingWindowRateLimiter(limit=1, window_seconds=3600, clock=FakeClock())
+
+    for index in range(10_005):
+        limiter.hit(f"spoofed-{index}")
+
+    assert limiter.tracked_keys == 10_000
+
+
+# --- T039a: password pool saturation ----------------------------------------------------------
+
+
+def slow_verify(password: str, hashed_password: str) -> bool:
+    time.sleep(0.4)
+    return True
+
+
+def set_password_op_timeout(monkeypatch: pytest.MonkeyPatch, seconds: str) -> None:
+    monkeypatch.setenv("PASSWORD_OP_TIMEOUT_SECONDS", seconds)
+    get_settings.cache_clear()
+
+
+async def occupy_both_password_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list["asyncio.Task[User]"]:
+    monkeypatch.setattr(auth_service, "verify_password", slow_verify)
+    holders = [
+        asyncio.create_task(auth_service.verify_credentials(make_user(LOCKED_HASH), VALID_PASSWORD))
+        for _ in range(2)
+    ]
+    await asyncio.sleep(0.05)  # both are now inside their worker threads
+    return holders
+
+
+@pytest.mark.parametrize("operation", ["verify", "hash"])
+async def test_a_saturated_password_pool_answers_429_instead_of_queueing(
+    operation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_password_op_timeout(monkeypatch, "0.1")
+    holders = await occupy_both_password_slots(monkeypatch)
+
+    started = time.perf_counter()
+    with pytest.raises(AuthError) as exc_info:
+        if operation == "verify":
+            await auth_service.verify_credentials(make_user(LOCKED_HASH), VALID_PASSWORD)
+        else:
+            await auth_service.create_locked_password_hash()
+    elapsed = time.perf_counter() - started
+
+    assert exc_info.value.error_code == ErrorCode.AUTH_RATE_LIMITED
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.headers == {"Retry-After": "5"}
+    # It gave up at the timeout rather than waiting for the 0.4s holders to finish.
+    assert 0.09 <= elapsed < 0.3
+    assert len(await asyncio.gather(*holders)) == 2  # the running operations are unaffected
+
+
+async def test_a_timed_out_waiter_does_not_leak_a_password_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_password_op_timeout(monkeypatch, "0.1")
+    holders = await occupy_both_password_slots(monkeypatch)
+    with pytest.raises(AuthError):
+        await auth_service.verify_credentials(make_user(LOCKED_HASH), VALID_PASSWORD)
+    await asyncio.gather(*holders)
+
+    set_password_op_timeout(monkeypatch, "2.0")
+    lock = threading.Lock()
+    running = 0
+    peak = 0
+
+    def tracked_verify(password: str, hashed_password: str) -> bool:
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return True
+
+    monkeypatch.setattr(auth_service, "verify_password", tracked_verify)
+    user = make_user(LOCKED_HASH)
+    await asyncio.gather(*(auth_service.verify_credentials(user, VALID_PASSWORD) for _ in range(4)))
+
+    assert peak == 2  # both slots are usable again
+
+
+async def test_the_timeout_bounds_the_wait_for_a_slot_not_the_hash_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_password_op_timeout(monkeypatch, "0.1")
+    monkeypatch.setattr(auth_service, "verify_password", slow_verify)  # takes 0.4s > 0.1s
+    user = make_user(LOCKED_HASH)
+
+    assert await auth_service.verify_credentials(user, VALID_PASSWORD) is user
+
+
+# --- T039a: login e-mail schema parity --------------------------------------------------------
+
+LOGIN_EMAIL_PATTERN = r"^[^@\s]{1,64}@[^@\s]+$"
+
+
+def email_schema(model_name: str) -> dict[str, object]:
+    properties: dict[str, dict[str, object]] = getattr(
+        auth_schemas, model_name
+    ).model_json_schema()["properties"]
+    return properties["email"]
+
+
+def test_the_login_email_schema_is_the_lenient_pattern_without_an_email_format() -> None:
+    schema = email_schema("UserLoginRequest")
+
+    assert schema["pattern"] == LOGIN_EMAIL_PATTERN
+    assert schema["maxLength"] == 255
+    assert "format" not in schema
+
+
+def test_the_register_email_schema_stays_a_strict_email_format() -> None:
+    assert email_schema("UserRegisterRequest")["format"] == "email"
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        pytest.param("demo-1234@demo.quantis.local", id="demo-local-domain"),
+        pytest.param("a@b", id="dotless-domain"),
+        pytest.param("x" * 64 + "@quantis.io", id="64-char-local-part"),
+    ],
+)
+def test_login_accepts_addresses_that_reach_credential_verification(email: str) -> None:
+    assert build_request("UserLoginRequest", email=email).email == email  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        pytest.param("x" * 65 + "@quantis.io", id="65-char-local-part"),
+        pytest.param("a b@quantis.io", id="space-in-local-part"),
+        pytest.param("a@quantis io", id="space-in-domain"),
+        pytest.param("@quantis.io", id="empty-local-part"),
+        pytest.param("analyst@", id="empty-domain"),
+    ],
+)
+def test_login_rejects_addresses_the_lenient_pattern_rejects(email: str) -> None:
+    with pytest.raises(ValidationError):
+        build_request("UserLoginRequest", email=email)
+
+
+def test_registration_still_rejects_the_reserved_demo_domain() -> None:
+    with pytest.raises(ValidationError):
+        build_request("UserRegisterRequest", email="demo-1234@demo.quantis.local")
+
+
+# --- T039a: 422 detail sanitization -----------------------------------------------------------
+
+PASSWORD_REGEX = r"^(?=.*[A-Za-z])(?=.*\d).{8,128}$"
+
+
+def pattern_mismatch(*loc: str) -> dict[str, object]:
+    return {
+        "type": "string_pattern_mismatch",
+        "loc": loc,
+        "msg": f"String should match pattern '{PASSWORD_REGEX}'",
+        "input": "hunter-secret",
+        "ctx": {"pattern": PASSWORD_REGEX},
+    }
+
+
+def test_a_password_pattern_mismatch_is_summarized_without_the_regex() -> None:
+    detail = summarize_validation_errors([pattern_mismatch("body", "password")])
+
+    assert detail == "body.password: Must contain at least one letter and one number."
+
+
+def test_an_email_pattern_mismatch_is_summarized_without_the_regex() -> None:
+    detail = summarize_validation_errors([pattern_mismatch("body", "email")])
+
+    assert detail == "body.email: Enter a valid email address."
+
+
+def test_any_other_pattern_mismatch_gets_a_generic_message() -> None:
+    detail = summarize_validation_errors([pattern_mismatch("body", "nickname")])
+
+    assert detail == "body.nickname: Invalid format."
+    assert "^" not in detail
+    assert "(?=" not in detail
