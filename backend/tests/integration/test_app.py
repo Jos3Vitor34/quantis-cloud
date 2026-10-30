@@ -277,5 +277,8 @@ def test_openapi_documents_422_as_error_response() -> None:
     assert "HTTPValidationError" not in schema["components"]["schemas"]
     for path, operations in schema["paths"].items():
         for method, operation in operations.items():
+            # Bodyless operations (/demo, /me) declare no 422 in openapi.yaml.
+            if "422" not in operation["responses"]:
+                continue
             reference = operation["responses"]["422"]["content"]["application/json"]["schema"]
             assert reference == {"$ref": "#/components/schemas/ErrorResponse"}, (path, method)

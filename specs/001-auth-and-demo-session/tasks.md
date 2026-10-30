@@ -139,10 +139,10 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 
 **Purpose**: Enforce Constitution Principle I, II, III, and V quality gates across the full stack and verify end-to-end compliance with `quickstart.md` and `specs/openapi.yaml`.
 
-- [ ] T048 [P] Verify 100% OpenAPI schema parity between FastAPI generated `/openapi.json`, `specs/001-auth-and-demo-session/contracts/openapi.yaml`, and canonical `specs/openapi.yaml` (confirming `422` responses map to `ErrorResponse` with `VALIDATION_ERROR` and zero raw FastAPI `HTTPValidationError` schemas remain) in `backend/tests/contract/test_auth_openapi.py`
-- [ ] T049 [P] Execute backend static analysis and formatting gates (`ruff check .`, `ruff format --check .`, `mypy app tests`) and resolve any findings across `backend/app/` and `backend/tests/`
-- [ ] T050 [P] Execute frontend static analysis and test gates (`npm run lint`, `npx tsc --noEmit`, `npx vitest run`) and resolve any findings across `frontend/src/` and `frontend/tests/`
-- [ ] T051 Execute full `pytest` suite (`unit`, `contract`, `integration`) and validate all end-to-end scenarios documented in `specs/001-auth-and-demo-session/quickstart.md`
+- [x] T048 [P] Verify 100% OpenAPI schema parity between FastAPI generated `/openapi.json`, `specs/001-auth-and-demo-session/contracts/openapi.yaml`, and canonical `specs/openapi.yaml` (confirming `422` responses map to `ErrorResponse` with `VALIDATION_ERROR` and zero raw FastAPI `HTTPValidationError` schemas remain) in `backend/tests/contract/test_auth_openapi.py`
+- [x] T049 [P] Execute backend static analysis and formatting gates (`ruff check .`, `ruff format --check .`, `mypy app tests`) and resolve any findings across `backend/app/` and `backend/tests/`
+- [x] T050 [P] Execute frontend static analysis and test gates (`npm run lint`, `npx tsc --noEmit`, `npx vitest run`) and resolve any findings across `frontend/src/` and `frontend/tests/`
+- [x] T051 Execute full `pytest` suite (`unit`, `contract`, `integration`) and validate all end-to-end scenarios documented in `specs/001-auth-and-demo-session/quickstart.md`
 
 ---
 

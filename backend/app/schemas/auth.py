@@ -73,6 +73,9 @@ class LogoutRequest(_StrictModel):
 
 
 class TokenResponse(_StrictModel):
+    # openapi.yaml lists `token_type` as required in the response, even though it has a default.
+    model_config = ConfigDict(extra="forbid", json_schema_serialization_defaults_required=True)
+
     access_token: str
     refresh_token: str
     token_type: Literal["bearer"] = "bearer"  # noqa: S105 - scheme name, not a credential

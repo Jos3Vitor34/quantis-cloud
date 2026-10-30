@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,12 +23,13 @@ from app.schemas.auth import (
 from app.schemas.user import UserResponse
 from app.services import auth_service
 
-router = APIRouter(
-    prefix="/auth",
-    tags=["auth"],
-    # Validation failures are rendered as ErrorResponse (see the handler in app.main).
-    responses={422: {"model": ErrorResponse, "description": "Request validation error."}},
-)
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+# Validation failures are rendered as ErrorResponse (see the handler in app.main). Only routes
+# that take a request body declare it: openapi.yaml lists no 422 for /demo and /me.
+VALIDATION_ERROR_RESPONSE: dict[int | str, dict[str, Any]] = {
+    422: {"model": ErrorResponse, "description": "Request validation error."}
+}
 
 
 @router.post(
@@ -40,6 +41,7 @@ router = APIRouter(
     # Route dependencies run before the DB session and body validation (see rate_limit.py).
     dependencies=[Depends(enforce_register_rate_limit)],
     responses={
+        **VALIDATION_ERROR_RESPONSE,
         409: {"model": ErrorResponse, "description": "Email address is already registered."},
         429: {
             "model": ErrorResponse,
@@ -61,6 +63,7 @@ async def register_user(
     response_model=TokenResponse,
     dependencies=[Depends(enforce_login_rate_limit)],
     responses={
+        **VALIDATION_ERROR_RESPONSE,
         401: {"model": ErrorResponse, "description": "Invalid credentials."},
         429: {
             "model": ErrorResponse,
@@ -96,10 +99,11 @@ async def create_demo_session(
     summary="Rotate session credentials using a valid refresh token",
     response_model=TokenResponse,
     responses={
+        **VALIDATION_ERROR_RESPONSE,
         401: {
             "model": ErrorResponse,
             "description": "Refresh token is invalid, expired, revoked, or the demo hour is over.",
-        }
+        },
     },
 )
 async def refresh_session(
@@ -114,7 +118,10 @@ async def refresh_session(
     operation_id="logoutSession",
     summary="Revoke an active refresh token to terminate the session",
     response_model=MessageResponse,
-    responses={401: {"model": ErrorResponse, "description": "Refresh token is unrecognized."}},
+    responses={
+        **VALIDATION_ERROR_RESPONSE,
+        401: {"model": ErrorResponse, "description": "Refresh token is unrecognized."},
+    },
 )
 async def logout_session(
     payload: LogoutRequest,

@@ -424,3 +424,127 @@ async def test_logout_with_an_unknown_token_conforms_to_error_response(
     assert response.status_code == 401
     assert_conforms(response, LOGOUT_PATH, "post")
     assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+
+
+# --- T048: the generated /openapi.json must match the canonical spec ----------------------------
+
+CONTRACT_COPY_PATH = (
+    Path(__file__).resolve().parents[3]
+    / "specs"
+    / "001-auth-and-demo-session"
+    / "contracts"
+    / "openapi.yaml"
+)
+HTTP_METHODS = ("get", "post", "put", "patch", "delete")
+# Documentation-only keys: FastAPI/Pydantic and the hand-written spec word these differently.
+PROSE_KEYS = frozenset({"title", "description", "example", "examples"})
+
+
+def generated_spec() -> dict[str, Any]:
+    from app.main import create_app
+
+    return create_app().openapi()
+
+
+def operations(spec: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    return {
+        (path, method): operation
+        for path, item in spec["paths"].items()
+        for method, operation in item.items()
+        if method in HTTP_METHODS
+    }
+
+
+def normalize_schema(node: Any, components: dict[str, Any]) -> Any:
+    """Inline `$ref`s and drop prose so only structural constraints are compared."""
+    if isinstance(node, list):
+        return [normalize_schema(item, components) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node:
+        name = node["$ref"].rsplit("/", 1)[-1]
+        return (
+            {"$ref": name}
+            if name != "ErrorCode"
+            else normalize_schema(components[name], components)
+        )
+    normalized = {
+        key: normalize_schema(value, components)
+        for key, value in node.items()
+        if key not in PROSE_KEYS or key == "properties"
+    }
+    if "const" in normalized:  # Pydantic's spelling of a one-value enum
+        normalized["enum"] = [normalized.pop("const")]
+    if "required" in normalized:
+        normalized["required"] = sorted(normalized["required"])
+    return normalized
+
+
+def test_the_contract_copy_is_byte_identical_to_the_canonical_spec() -> None:
+    assert CONTRACT_COPY_PATH.read_bytes() == SPEC_PATH.read_bytes()
+
+
+def test_generated_openapi_declares_the_same_operations_as_the_spec() -> None:
+    generated = operations(generated_spec())
+    documented = operations(SPEC)
+
+    assert set(generated) == set(documented)
+    for key, operation in documented.items():
+        assert generated[key]["operationId"] == operation["operationId"], key
+
+
+def test_generated_openapi_documents_the_same_status_codes_as_the_spec() -> None:
+    generated = operations(generated_spec())
+
+    for key, operation in operations(SPEC).items():
+        assert set(generated[key]["responses"]) == set(operation["responses"]), key
+
+
+def test_generated_responses_and_requests_use_the_same_schemas_as_the_spec() -> None:
+    generated = generated_spec()
+    generated_ops = operations(generated)
+
+    def schema_of(content_holder: dict[str, Any]) -> Any:
+        return content_holder["content"]["application/json"]["schema"]
+
+    for key, operation in operations(SPEC).items():
+        for status_code, response in operation["responses"].items():
+            if "content" not in response:
+                continue
+            actual = schema_of(generated_ops[key]["responses"][status_code])
+            assert actual == schema_of(response), (key, status_code)
+        if "requestBody" in operation:
+            actual = schema_of(generated_ops[key]["requestBody"])
+            assert actual == schema_of(operation["requestBody"]), key
+
+
+def test_generated_component_schemas_match_the_spec_structurally() -> None:
+    generated = generated_spec()["components"]["schemas"]
+    documented = SPEC["components"]["schemas"]
+
+    assert set(documented) <= set(generated)
+    assert set(generated) - set(documented) <= {"ErrorCode"}
+    for name, schema in documented.items():
+        assert normalize_schema(generated[name], generated) == normalize_schema(
+            schema, documented
+        ), name
+
+
+def test_422_maps_to_error_response_and_no_raw_fastapi_validation_schema_remains() -> None:
+    generated = generated_spec()
+    serialized = yaml.safe_dump(generated)
+
+    assert "HTTPValidationError" not in serialized
+    assert "ValidationError" not in generated["components"]["schemas"]
+    for key, operation in operations(generated).items():
+        if "422" in operation["responses"]:
+            schema = operation["responses"]["422"]["content"]["application/json"]["schema"]
+            assert schema == {"$ref": "#/components/schemas/ErrorResponse"}, key
+
+
+def test_generated_security_scheme_matches_the_spec() -> None:
+    generated = generated_spec()["components"].get("securitySchemes", {})
+
+    assert set(generated) == set(SPEC["components"]["securitySchemes"])
+    for key, operation in operations(SPEC).items():
+        assert operations(generated_spec())[key].get("security") == operation.get("security"), key

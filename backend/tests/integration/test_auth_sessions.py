@@ -370,6 +370,24 @@ async def test_concurrent_refreshes_of_one_token_succeed_exactly_once(
     assert sum(row.revoked_at is None for row in rows) == 1
 
 
+@pytest.mark.parametrize("racers", [2, 8])
+async def test_simultaneous_logouts_of_one_token_all_succeed_and_revoke_it_once(
+    racers: int, committed_db: CommittedDb
+) -> None:
+    user = standard_user()
+    token = await committed_db.add_user_with_token(user)
+    start = datetime.now(UTC)
+    times = [start + timedelta(seconds=n) for n in range(racers)]
+
+    outcomes = await asyncio.gather(
+        *(attempt(committed_db, token, "logout", now=at) for at in times)
+    )
+
+    assert outcomes == [None] * racers  # idempotent: no racer sees an error
+    (row,) = await tokens_of(committed_db, user)
+    assert row.revoked_at in times  # exactly one racer's timestamp won and was kept
+
+
 async def test_a_refresh_racing_a_logout_of_the_same_token_is_serialized(
     committed_db: CommittedDb,
 ) -> None:
