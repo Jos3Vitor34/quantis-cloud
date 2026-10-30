@@ -1,7 +1,7 @@
 # Quantis Cloud — Canonical Domain Specification (`specs/domain.md`)
 
 **Status**: Active | **Single Source of Truth**: Domain Entities & Business Invariants  
-**Last Updated**: 2026-10-24 (Feature `001-auth-and-demo-session`)
+**Last Updated**: 2026-10-30 (Feature `002-spreadsheet-audit-engine`)
 
 ---
 
@@ -18,7 +18,7 @@ Quantis Cloud is a serverless SaaS platform on Google Cloud Platform (GCP) for d
 Represents an authenticated actor in Quantis Cloud—either a persistent registered financial analyst (`is_demo = false`) or a temporary 1-Click Recruiter Demo evaluator (`is_demo = true`).
 
 | Attribute | Domain Type | Persistence Type | Required | Default | Description |
-|-----------|-------------|------------------|----------|---------|-------------|
+|----------|-------------|------------------|----------|---------|-------------|
 | `id` | `UUID` | `UUID` (PK) | Yes | `uuid4()` | Globally unique identifier for the user. |
 | `email` | `EmailAddress` | `VARCHAR(255)` (`UNIQUE`, `INDEX`) | Yes | — | Normalized (trimmed, lowercased) email address. Demo sessions generate `demo-<uuid>@demo.quantis.local`. |
 | `hashed_password` | `Argon2idHash` | `VARCHAR(255)` | Yes | — | Non-reversible Argon2id password hash (`$argon2id$...`). Never exposed in API responses or logs. |
@@ -42,7 +42,7 @@ Represents an authenticated actor in Quantis Cloud—either a persistent registe
 Represents a revocable long-lived session credential linked to a `User` to support single-use token rotation and explicit logout.
 
 | Attribute | Domain Type | Persistence Type | Required | Default | Description |
-|-----------|-------------|------------------|----------|---------|-------------|
+|----------|-------------|------------------|----------|---------|-------------|
 | `id` | `UUID` | `UUID` (PK) | Yes | `uuid4()` | Unique identifier for the refresh session record. |
 | `user_id` | `UUID` | `UUID` (FK -> `users.id`, `ON DELETE CASCADE`, `INDEX`) | Yes | — | Reference to the owning `User`. |
 | `token_hash` | `SHA256Hex` | `VARCHAR(64)` (`UNIQUE`, `INDEX`) | Yes | — | Hex-encoded SHA-256 digest of the opaque refresh token (`secrets.token_urlsafe(48)`). |
@@ -57,8 +57,73 @@ Represents a revocable long-lived session credential linked to a `User` to suppo
 
 ---
 
-### 2.3 Downstream Entities (Reserved for Subsequent Features)
+### 2.3 `AuditJob` (`audit_jobs`)
 
-- **`AuditJob`**: Represents an asynchronous spreadsheet audit job (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`) linked to `User`, including preloaded read-only sample jobs visible when `user.is_demo == true`.
-- **`Anomaly`**: Represents a deterministic statistical or structural anomaly detected in a spreadsheet (`DUPLICATE`, `MISSING_VALUE`, `OUTLIER_ZSCORE`, `OUTLIER_IQR`, `FORMULA_INJECTION`).
+Represents an asynchronous spreadsheet ingestion and deterministic statistical auditing task linked to an owning `User` (or flagged as a preloaded read-only sample job visible to `is_demo = true` sessions).
+
+| Attribute | Domain Type | Persistence Type | Required | Default | Description |
+|----------|-------------|------------------|----------|---------|-------------|
+| `id` | `UUID` | `UUID` (PK) | Yes | `uuid4()` | Globally unique identifier for the audit job. |
+| `user_id` | `UUID?` | `UUID` (Nullable FK -> `users.id`, `ON DELETE CASCADE`, `INDEX`) | No | `NULL` | Reference to the owning `User` (`NULL` only for shared demo sample jobs where `is_sample = true`). |
+| `is_sample` | `Boolean` | `BOOLEAN` (`INDEX`) | Yes | `false` | `true` for preloaded read-only recruiter demo sample jobs; `false` for user-uploaded jobs. |
+| `filename` | `String` | `VARCHAR(255)` | Yes | — | Sanitized display filename (`basename`, max 255 characters). |
+| `file_format` | `AuditFileFormat` | `VARCHAR(16)` | Yes | — | Validated container format (`CSV` or `XLSX`). |
+| `file_size_bytes` | `Integer` | `BIGINT` | Yes | — | Uploaded spreadsheet size in bytes (`1..26,214,400` standard; `1..5,242,880` demo). |
+| `status` | `AuditJobStatus` | `VARCHAR(32)` (`INDEX`) | Yes | `'PENDING'` | Lifecycle state (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`). |
+| `row_count` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | Total data rows parsed from the spreadsheet (set upon `COMPLETED`). |
+| `column_count` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | Total columns parsed from the spreadsheet (set upon `COMPLETED`). |
+| `anomaly_count` | `Integer` | `INTEGER` | Yes | `0` | Total number of anomalies detected across the dataset. |
+| `metadata_summary` | `AuditMetadataSummary?` | `JSONB` (Nullable) | No | `NULL` | Structured column profiles, Benford's Law Chi-square distributions, key columns used, and exact aggregate anomaly counts by type and severity. |
+| `error_message` | `String?` | `TEXT` (Nullable) | No | `NULL` | User-safe diagnostic failure reason populated only when `status = 'FAILED'`. |
+| `created_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | Creation timestamp in UTC. |
+| `updated_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | Last modification timestamp in UTC. |
+| `completed_at` | `TimestampUTC?` | `TIMESTAMPTZ` (Nullable) | No | `NULL` | UTC timestamp when processing finished (`COMPLETED` or `FAILED`). |
+
+#### `AuditJob` Business Invariants
+1. **Tiered Upload Size & Row Guardrails**:
+   - Standard users (`is_demo = false`) may upload `.csv` or `.xlsx` files up to **25 MB** (`26,214,400` bytes) and **100,000** data rows.
+   - Demo users (`is_demo = true`) may upload `.csv` or `.xlsx` files up to **5 MB** (`5,242,880` bytes) and **25,000** data rows.
+   - Uploads exceeding the size limit MUST be rejected synchronously with `413 Content Too Large` (`AUDIT_FILE_TOO_LARGE`).
+2. **Magic-Byte & Container Verification**:
+   - File format MUST be verified via binary magic bytes (`UTF-8`/`latin-1` printable text stream without NUL/binary signatures for `.csv`; `PK\x03\x04` ZIP signature containing valid OOXML `[Content_Types].xml` and `xl/worksheets/sheet*.xml` with uncompressed size $\le 250\text{ MiB}$ for `.xlsx`).
+3. **Header Sanitization & Formula Neutralization**:
+   - Column headers MUST be trimmed, stripped of control characters, assigned fallback names (`column_{i}`) when blank, and deterministically disambiguated (`_2`, `_3`) when duplicated.
+   - Cells or headers starting with spreadsheet formula triggers (`=`, `+`, `-`, `@`, excluding valid signed numeric/currency literals) MUST be recorded as `FORMULA_INJECTION` anomalies and neutralized by prefixing `'`.
+4. **Tenant Isolation & Demo Sample Visibility**:
+   - Standard users (`is_demo = false`) MUST only list, poll, or retrieve `AuditJob` records where `audit_job.user_id == current_user.id`.
+   - Demo users (`is_demo = true`) MAY access `AuditJob` records where `audit_job.user_id == current_user.id OR audit_job.is_sample == true`.
+   - Any unauthorized or unrecognized job lookup MUST return `404 Not Found` (`AUDIT_JOB_NOT_FOUND`).
+
+---
+
+### 2.4 `Anomaly` (`anomalies`)
+
+Represents a single deterministic statistical or structural anomaly detected within an `AuditJob`.
+
+| Attribute | Domain Type | Persistence Type | Required | Default | Description |
+|----------|-------------|------------------|----------|---------|-------------|
+| `id` | `UUID` | `UUID` (PK) | Yes | `uuid4()` | Unique identifier for the anomaly record. |
+| `audit_job_id` | `UUID` | `UUID` (FK -> `audit_jobs.id`, `ON DELETE CASCADE`, `INDEX`) | Yes | — | Reference to the parent `AuditJob`. |
+| `anomaly_type` | `AnomalyType` | `VARCHAR(32)` (`INDEX`) | Yes | — | `BENFORD_VIOLATION`, `OUTLIER_IQR`, `OUTLIER_MODIFIED_ZSCORE`, `DUPLICATE_EXACT`, `DUPLICATE_PARTIAL`, `FORMULA_INJECTION`, `MISSING_VALUE`. |
+| `severity` | `AnomalySeverity` | `VARCHAR(16)` (`INDEX`) | Yes | — | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. |
+| `row_index` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | 1-based data row index (`NULL` for column-wide findings such as `BENFORD_VIOLATION`). |
+| `column_name` | `String?` | `VARCHAR(255)` (Nullable) | No | `NULL` | Sanitized column name (`NULL` for full-row `DUPLICATE_EXACT` findings). |
+| `observed_value` | `String` | `TEXT` | Yes | — | Formula-neutralized string representation of the observed cell, key tuple, or distribution summary. |
+| `expected_or_threshold` | `String` | `TEXT` | Yes | — | Expected reference, fence bound, critical value, or first-seen row reference. |
+| `details` | `Dict?` | `JSONB` (Nullable) | No | `NULL` | Structured mathematical context (`chi_square`, `p_value`, `modified_z_score`, `iqr_lower`, `iqr_upper`, `duplicate_row_indices`). |
+| `created_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | Creation timestamp in UTC. |
+
+#### `Anomaly` Business Invariants
+1. **Deterministic Statistical Thresholds**:
+   - `BENFORD_VIOLATION`: Evaluated on numeric columns with $\ge 30$ positive finite values ($x > 0$) across leading digits `1`–`9` ($df = 8$); flagged when $\chi^2 > 15.507313$ ($p < 0.05$).
+   - `OUTLIER_IQR`: Evaluated on numeric columns with $\ge 4$ non-null values when $\text{IQR} > 0$; flagged when $x_i < Q_1 - 1.5 \times \text{IQR}$ or $x_i > Q_3 + 1.5 \times \text{IQR}$.
+   - `OUTLIER_MODIFIED_ZSCORE`: Flagged when MAD-based $|M_i| = |0.6745 \times (x_i - \text{median}) / \text{MAD}| > 3.5$ (or standard $|Z_i| > 3.0$ fallback when $\text{MAD} == 0$ and $\sigma > 0$).
+   - `DUPLICATE_EXACT` & `DUPLICATE_PARTIAL`: Exact full-row duplicates and partial composite-key duplicates (using optional user-supplied `key_columns` or deterministic identifier-column heuristic fallback).
+2. **Capped Relational Storage (`1,000` rows/job)**:
+   - At most `1,000` `Anomaly` rows are persisted per `AuditJob` (ordered deterministically by severity descending, `row_index` ascending, `column_name` ascending, `anomaly_type` ascending), while exact aggregate totals are always stored in `AuditJob.metadata_summary`.
+
+---
+
+### 2.5 Downstream Entities (Reserved for Subsequent Features)
+
 - **`WebhookLog`**: Represents outbound `httpx` webhook delivery attempts and status records upon audit completion.

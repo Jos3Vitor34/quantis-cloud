@@ -5,7 +5,8 @@ info:
   description: >-
     Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing
     and AI financial reports. Feature 001 defines Authentication, Users & 1-Click
-    Recruiter Demo Sessions.
+    Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the
+    Deterministic Statistical Auditing Engine.
   contact:
     name: José Vitor Ferreira (Jos3Vitor34)
 servers:
@@ -17,6 +18,8 @@ servers:
 tags:
   - name: auth
     description: User registration, JWT authentication, refresh rotation, logout, and 1-Click Recruiter Demo sessions.
+  - name: audits
+    description: Tiered spreadsheet ingestion, asynchronous statistical auditing, status polling, and tenant-isolated audit reports.
 
 paths:
   /api/v1/auth/register:
@@ -246,6 +249,221 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/v1/audits:
+    post:
+      tags:
+        - audits
+      summary: Upload a spreadsheet and initiate an asynchronous statistical audit
+      description: >-
+        Accepts a `.csv` or `.xlsx` spreadsheet via `multipart/form-data`, enforces
+        tiered size limits (25 MB for standard users, 5 MB for demo sessions),
+        synchronously validates binary magic bytes and ZIP container safety, stores
+        the file via the environment storage provider, creates an `AuditJob` record,
+        and dispatches asynchronous statistical auditing.
+      operationId: createAuditJob
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/Body_createAuditJob"
+      responses:
+        "202":
+          description: Spreadsheet accepted and asynchronous audit job queued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditJobResponse"
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Uploaded spreadsheet exceeds the maximum file size for the user's tier (25 MB standard / 5 MB demo).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Invalid file format, magic-byte mismatch, empty file, decompression bomb, or request validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Upload rate limit exceeded or worker concurrency slots saturated.
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 60
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    get:
+      tags:
+        - audits
+      summary: List audit jobs visible to the current authenticated user
+      description: >-
+        Returns the authenticated user's uploaded audit jobs ordered newest first.
+        For 1-Click Recruiter Demo users (`is_demo = true`), also includes the
+        preloaded read-only sample audit jobs (`is_sample = true`).
+      operationId: listAuditJobs
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: List of tenant-scoped (and demo sample) audit jobs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditJobListResponse"
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/audits/{job_id}:
+    get:
+      tags:
+        - audits
+      summary: Poll the status and summary of a specific audit job
+      description: >-
+        Fast polling endpoint returning the lifecycle status (`PENDING`, `PROCESSING`,
+        `COMPLETED`, `FAILED`) and high-level counts of an `AuditJob` owned by the
+        authenticated user (or a preloaded sample job when `is_demo = true`).
+      operationId: getAuditJobStatus
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Current audit job status and summary.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditJobResponse"
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Audit job not found or belongs to another tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Path parameter validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/audits/{job_id}/report:
+    get:
+      tags:
+        - audits
+      summary: Retrieve the full deterministic statistical report and anomalies for an audit job
+      description: >-
+        Returns the `AuditJob` summary, complete `metadata_summary` (column profiles,
+        Benford's Law Chi-square distributions, and aggregate anomaly counts), and
+        paginated/filtered relational `Anomaly` records. Enforces strict tenant isolation.
+      operationId: getAuditJobReport
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: anomaly_type
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                enum:
+                  - BENFORD_VIOLATION
+                  - OUTLIER_IQR
+                  - OUTLIER_MODIFIED_ZSCORE
+                  - DUPLICATE_EXACT
+                  - DUPLICATE_PARTIAL
+                  - FORMULA_INJECTION
+                  - MISSING_VALUE
+              - type: "null"
+        - name: severity
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                enum:
+                  - LOW
+                  - MEDIUM
+                  - HIGH
+                  - CRITICAL
+              - type: "null"
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Complete statistical audit report and filtered/paginated anomalies.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditReportResponse"
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Audit job not found or belongs to another tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Query or path parameter validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
 components:
   securitySchemes:
     BearerAuth:
@@ -395,6 +613,391 @@ components:
           type: string
           example: Session terminated successfully.
 
+    Body_createAuditJob:
+      type: object
+      required:
+        - file
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: Spreadsheet file (.csv or .xlsx) up to 25 MB for standard users or 5 MB for demo sessions.
+        key_columns:
+          anyOf:
+            - type: string
+              maxLength: 1000
+            - type: "null"
+          description: Optional comma-separated list of column names to use for partial duplicate detection.
+
+    AuditJobResponse:
+      type: object
+      required:
+        - id
+        - user_id
+        - is_sample
+        - filename
+        - file_format
+        - file_size_bytes
+        - status
+        - row_count
+        - column_count
+        - anomaly_count
+        - error_message
+        - created_at
+        - updated_at
+        - completed_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique identifier for the audit job.
+        user_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+          description: Owning user UUID (null for shared preloaded demo sample jobs).
+        is_sample:
+          type: boolean
+          description: True if this is a preloaded read-only sample job visible to demo sessions.
+        filename:
+          type: string
+          description: Sanitized display filename.
+        file_format:
+          type: string
+          enum:
+            - CSV
+            - XLSX
+          description: Validated spreadsheet file format.
+        file_size_bytes:
+          type: integer
+          description: File size in bytes.
+        status:
+          type: string
+          enum:
+            - PENDING
+            - PROCESSING
+            - COMPLETED
+            - FAILED
+          description: Current lifecycle state of the audit job.
+        row_count:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: Total data rows parsed (populated when COMPLETED).
+        column_count:
+          anyOf:
+            - type: integer
+            - type: "null"
+          description: Total columns parsed (populated when COMPLETED).
+        anomaly_count:
+          type: integer
+          description: Total number of anomalies detected across the dataset.
+        error_message:
+          anyOf:
+            - type: string
+            - type: "null"
+          description: User-safe diagnostic failure message when status is FAILED.
+        created_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the audit job was created.
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the audit job was last updated.
+        completed_at:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: "null"
+          description: UTC timestamp when processing finished (COMPLETED or FAILED).
+
+    AuditJobListResponse:
+      type: object
+      required:
+        - items
+        - total
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditJobResponse"
+        total:
+          type: integer
+
+    ColumnProfile:
+      type: object
+      required:
+        - name
+        - raw_name
+        - inferred_type
+        - non_null_count
+        - missing_count
+        - missing_ratio
+        - unique_count
+        - mean
+        - median
+        - std_dev
+        - min_value
+        - max_value
+        - iqr
+        - mad
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          description: Sanitized, deduplicated column identifier.
+        raw_name:
+          type: string
+          description: Original header text before sanitization.
+        inferred_type:
+          type: string
+          enum:
+            - NUMERIC
+            - CATEGORICAL
+            - DATETIME
+            - BOOLEAN
+            - EMPTY
+        non_null_count:
+          type: integer
+        missing_count:
+          type: integer
+        missing_ratio:
+          type: number
+        unique_count:
+          type: integer
+        mean:
+          anyOf:
+            - type: number
+            - type: "null"
+        median:
+          anyOf:
+            - type: number
+            - type: "null"
+        std_dev:
+          anyOf:
+            - type: number
+            - type: "null"
+        min_value:
+          anyOf:
+            - type: number
+            - type: "null"
+        max_value:
+          anyOf:
+            - type: number
+            - type: "null"
+        iqr:
+          anyOf:
+            - type: number
+            - type: "null"
+        mad:
+          anyOf:
+            - type: number
+            - type: "null"
+
+    BenfordDigitStat:
+      type: object
+      required:
+        - digit
+        - observed_count
+        - observed_ratio
+        - expected_ratio
+        - expected_count
+      additionalProperties: false
+      properties:
+        digit:
+          type: integer
+        observed_count:
+          type: integer
+        observed_ratio:
+          type: number
+        expected_ratio:
+          type: number
+        expected_count:
+          type: number
+
+    BenfordColumnAnalysis:
+      type: object
+      required:
+        - column_name
+        - eligible
+        - sample_size
+        - chi_square
+        - p_value
+        - critical_value
+        - conforms
+        - status
+        - digit_distribution
+      additionalProperties: false
+      properties:
+        column_name:
+          type: string
+        eligible:
+          type: boolean
+        sample_size:
+          type: integer
+        chi_square:
+          anyOf:
+            - type: number
+            - type: "null"
+        p_value:
+          anyOf:
+            - type: number
+            - type: "null"
+        critical_value:
+          type: number
+        conforms:
+          anyOf:
+            - type: boolean
+            - type: "null"
+        status:
+          type: string
+          enum:
+            - CONFORMS
+            - VIOLATION
+            - INSUFFICIENT_SAMPLE_SIZE
+        digit_distribution:
+          type: array
+          items:
+            $ref: "#/components/schemas/BenfordDigitStat"
+
+    AuditMetadataSummary:
+      type: object
+      required:
+        - sheet_name
+        - sanitized_headers
+        - key_columns_used
+        - total_detected_anomalies
+        - persisted_anomaly_count
+        - anomaly_counts_by_type
+        - anomaly_counts_by_severity
+        - columns
+        - benford_analyses
+      additionalProperties: false
+      properties:
+        sheet_name:
+          anyOf:
+            - type: string
+            - type: "null"
+        sanitized_headers:
+          type: array
+          items:
+            type: string
+        key_columns_used:
+          type: array
+          items:
+            type: string
+        total_detected_anomalies:
+          type: integer
+        persisted_anomaly_count:
+          type: integer
+        anomaly_counts_by_type:
+          type: object
+          additionalProperties:
+            type: integer
+        anomaly_counts_by_severity:
+          type: object
+          additionalProperties:
+            type: integer
+        columns:
+          type: array
+          items:
+            $ref: "#/components/schemas/ColumnProfile"
+        benford_analyses:
+          type: array
+          items:
+            $ref: "#/components/schemas/BenfordColumnAnalysis"
+
+    AnomalyResponse:
+      type: object
+      required:
+        - id
+        - audit_job_id
+        - anomaly_type
+        - severity
+        - row_index
+        - column_name
+        - observed_value
+        - expected_or_threshold
+        - details
+        - created_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        audit_job_id:
+          type: string
+          format: uuid
+        anomaly_type:
+          type: string
+          enum:
+            - BENFORD_VIOLATION
+            - OUTLIER_IQR
+            - OUTLIER_MODIFIED_ZSCORE
+            - DUPLICATE_EXACT
+            - DUPLICATE_PARTIAL
+            - FORMULA_INJECTION
+            - MISSING_VALUE
+        severity:
+          type: string
+          enum:
+            - LOW
+            - MEDIUM
+            - HIGH
+            - CRITICAL
+        row_index:
+          anyOf:
+            - type: integer
+            - type: "null"
+        column_name:
+          anyOf:
+            - type: string
+            - type: "null"
+        observed_value:
+          type: string
+        expected_or_threshold:
+          type: string
+        details:
+          anyOf:
+            - type: object
+              additionalProperties: true
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+
+    AuditReportResponse:
+      type: object
+      required:
+        - job
+        - metadata_summary
+        - anomalies
+        - total_anomalies
+        - limit
+        - offset
+      additionalProperties: false
+      properties:
+        job:
+          $ref: "#/components/schemas/AuditJobResponse"
+        metadata_summary:
+          anyOf:
+            - $ref: "#/components/schemas/AuditMetadataSummary"
+            - type: "null"
+        anomalies:
+          type: array
+          items:
+            $ref: "#/components/schemas/AnomalyResponse"
+        total_anomalies:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+
     ErrorResponse:
       type: object
       required:
@@ -418,6 +1021,9 @@ components:
             - AUTH_DEMO_SESSION_EXPIRED
             - AUTH_DEMO_RATE_LIMITED
             - AUTH_RATE_LIMITED
+            - AUDIT_FILE_TOO_LARGE
+            - AUDIT_FILE_INVALID
+            - AUDIT_JOB_NOT_FOUND
+            - AUDIT_RATE_LIMITED
             - VALIDATION_ERROR
           example: AUTH_INVALID_CREDENTIALS
-
