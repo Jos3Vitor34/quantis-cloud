@@ -4,6 +4,7 @@ import type {
   ErrorCode,
   ErrorResponse,
   LogoutRequest,
+  MessageResponse,
   RefreshRequest,
   TokenResponse,
   UserLoginRequest,
@@ -38,6 +39,10 @@ describe("auth types mirror specs/openapi.yaml", () => {
     expectTypeOf<UserLoginRequest>().toEqualTypeOf<{ email: string; password: string }>();
     expectTypeOf<RefreshRequest>().toEqualTypeOf<{ refresh_token: string }>();
     expectTypeOf<LogoutRequest>().toEqualTypeOf<{ refresh_token: string }>();
+  });
+
+  it("MessageResponse is a single human-readable message", () => {
+    expectTypeOf<MessageResponse>().toEqualTypeOf<{ message: string }>();
   });
 
   it("ErrorResponse carries a closed set of machine-readable codes", () => {

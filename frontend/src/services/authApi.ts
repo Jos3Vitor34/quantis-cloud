@@ -2,6 +2,9 @@ import { API_BASE_URL } from "../types/auth";
 import type {
   ErrorCode,
   ErrorResponse,
+  LogoutRequest,
+  MessageResponse,
+  RefreshRequest,
   TokenResponse,
   UserLoginRequest,
   UserRegisterRequest,
@@ -118,6 +121,18 @@ export function registerUser(credentials: UserRegisterRequest): Promise<UserResp
 
 export function loginUser(credentials: UserLoginRequest): Promise<TokenResponse> {
   return postJson<TokenResponse>("/login", credentials);
+}
+
+/** Trades a refresh token for a new token pair. The old token is revoked: it works only once. */
+export function refreshSession(refreshToken: string): Promise<TokenResponse> {
+  const body: RefreshRequest = { refresh_token: refreshToken };
+  return postJson<TokenResponse>("/refresh", body);
+}
+
+/** Revokes the refresh token server-side so the session cannot be renewed any more. */
+export function logoutSession(refreshToken: string): Promise<MessageResponse> {
+  const body: LogoutRequest = { refresh_token: refreshToken };
+  return postJson<MessageResponse>("/logout", body);
 }
 
 export function getCurrentUser(accessToken: string): Promise<UserResponse> {

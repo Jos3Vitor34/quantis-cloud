@@ -5,10 +5,17 @@ import {
   createDemoSession,
   getCurrentUser,
   loginUser,
+  logoutSession,
+  refreshSession,
   registerUser,
 } from "../src/services/authApi";
 import { API_BASE_URL } from "../src/types/auth";
-import type { ErrorResponse, TokenResponse, UserResponse } from "../src/types/auth";
+import type {
+  ErrorResponse,
+  MessageResponse,
+  TokenResponse,
+  UserResponse,
+} from "../src/types/auth";
 
 const user: UserResponse = {
   id: "5f0c1d6e-0b0e-4a43-9c53-8a5d3a3b8f11",
@@ -26,7 +33,10 @@ const tokenResponse: TokenResponse = {
   user,
 };
 
-function json(body: TokenResponse | UserResponse | ErrorResponse, init: ResponseInit = {}): Response {
+function json(
+  body: TokenResponse | UserResponse | ErrorResponse | MessageResponse,
+  init: ResponseInit = {},
+): Response {
   return new Response(JSON.stringify(body), {
     status: 200,
     headers: { "Content-Type": "application/json" },
@@ -295,6 +305,78 @@ describe("authApi", () => {
       expect(error.status).toBe(401);
       expect(error.errorCode).toBe("AUTH_INVALID_CREDENTIALS");
       expect(error.message).toBe("Invalid email or password.");
+    });
+  });
+
+  describe("refreshSession", () => {
+    it("POSTs the refresh token as JSON to /api/v1/auth/refresh without authorization", async () => {
+      fetchMock.mockResolvedValue(json(tokenResponse));
+
+      await refreshSession("old-refresh-token");
+
+      const [url, init] = fetchMock.mock.calls[0] ?? [];
+      expect(url).toBe(`${API_BASE_URL}/api/v1/auth/refresh`);
+      expect(init?.method).toBe("POST");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Content-Type")).toBe("application/json");
+      expect(headers.has("Authorization")).toBe(false);
+      expect(sentJson(init)).toEqual({ refresh_token: "old-refresh-token" });
+    });
+
+    it("returns the rotated TokenResponse", async () => {
+      fetchMock.mockResolvedValue(json(tokenResponse));
+
+      await expect(refreshSession("old-refresh-token")).resolves.toEqual(tokenResponse);
+    });
+
+    it("surfaces a replayed token as a 401 with its error code", async () => {
+      fetchMock.mockResolvedValue(
+        json(
+          { detail: "Refresh token has been revoked.", error_code: "AUTH_TOKEN_REVOKED" },
+          { status: 401 },
+        ),
+      );
+
+      const error = await rejectionOf(refreshSession("old-refresh-token"));
+
+      expect(error.status).toBe(401);
+      expect(error.errorCode).toBe("AUTH_TOKEN_REVOKED");
+    });
+  });
+
+  describe("logoutSession", () => {
+    it("POSTs the refresh token as JSON to /api/v1/auth/logout without authorization", async () => {
+      fetchMock.mockResolvedValue(json({ message: "Session terminated successfully." }));
+
+      await logoutSession("live-refresh-token");
+
+      const [url, init] = fetchMock.mock.calls[0] ?? [];
+      expect(url).toBe(`${API_BASE_URL}/api/v1/auth/logout`);
+      expect(init?.method).toBe("POST");
+      expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+      expect(sentJson(init)).toEqual({ refresh_token: "live-refresh-token" });
+    });
+
+    it("returns the confirmation message", async () => {
+      fetchMock.mockResolvedValue(json({ message: "Session terminated successfully." }));
+
+      await expect(logoutSession("live-refresh-token")).resolves.toEqual({
+        message: "Session terminated successfully.",
+      });
+    });
+
+    it("surfaces an unrecognized token as a 401", async () => {
+      fetchMock.mockResolvedValue(
+        json(
+          { detail: "Refresh token is invalid.", error_code: "AUTH_TOKEN_INVALID" },
+          { status: 401 },
+        ),
+      );
+
+      const error = await rejectionOf(logoutSession("unknown-refresh-token"));
+
+      expect(error.status).toBe(401);
+      expect(error.errorCode).toBe("AUTH_TOKEN_INVALID");
     });
   });
 });

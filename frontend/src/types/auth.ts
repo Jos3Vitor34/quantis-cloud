@@ -38,6 +38,10 @@ export interface LogoutRequest {
   refresh_token: string;
 }
 
+export interface MessageResponse {
+  message: string;
+}
+
 export type ErrorCode =
   | "AUTH_EMAIL_ALREADY_EXISTS"
   | "AUTH_INVALID_CREDENTIALS"
