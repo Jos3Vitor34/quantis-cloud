@@ -52,6 +52,11 @@
 
 Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `alembic upgrade head` and `uvicorn app.main:app --reload --port 8000` from `backend/`. Backend tooling runs from the repo-root `.venv` (Python 3.12; installed with `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`). Install the git hook once per clone with `uvx pre-commit install`. End-to-end scenarios live in `quickstart.md`.
 
+### End-to-End & Browser Verification (Playwright MCP)
+- With the local stack running (`docker compose up -d postgres`, `uvicorn` on `:8000`, and Vite `npm run dev` on `:5173`):
+  - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
+  - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
+
 ## 6. Current Project State (as of 2026-10-29)
 
 **Phase: Phase 4 (US2) complete — 41 / 53 tasks done (T001–T039b).** The checkpoint passed: quickstart Scenario 2 run by hand against Compose Postgres + `uvicorn` (register 201 with the normalized e-mail and no tokens, duplicate 409 `AUTH_EMAIL_ALREADY_EXISTS`, login 200 with `expires_in: 900` and `is_demo: false`; wrong password, unknown e-mail and demo account all return the identical 401), and the `/` and `/register` flows were exercised in Edge via Playwright (validation, 409/401 handling, focus, keyboard-only submit, CORS preflight, no horizontal scroll at 390px). Phase 4 review was a self-review by the builder, not a separate reviewer subagent. `POST /auth/register`, `POST /auth/login`, `POST /auth/demo` and `GET /auth/me` work end to end. The UI has a sign-in form on `/` and a `/register` page; a standard user lands on `/workspace` ("Your workspace", "Sign out"). The post-Phase 4 hardening (T039a–T039b) is in: `/register` (10/hr/IP) and `/login` (10/min/IP) are rate limited (`429 AUTH_RATE_LIMITED` + `Retry-After`), waiting for an Argon2id slot times out after 2.0s (`429`, `Retry-After: 5`), `SlidingWindowRateLimiter` is capped at `max_keys=10_000`, `UserLoginRequest.email` matches the spec pattern, and 422 details never echo a regex (verified: 294 backend tests, 63 frontend tests, and a Playwright flood of the sign-in form that stopped exactly at the 10th attempt). Refresh and logout do not exist yet, and `sample_data/` does not exist.
@@ -149,6 +154,10 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
      - `test-driven-development`: Mandatory for executing any implementation task (`T007`–`T047`).
      - `systematic-debugging`: Trigger whenever a test fails unexpectedly or a type-check error arises.
      - `requesting-code-review`: Trigger before declaring a phase milestone complete (Phase 1–6 gates).
+   - **Playwright MCP (`@playwright/mcp`)**:
+     - Use the Playwright MCP server for accessibility tree inspection, real browser navigation, and end-to-end frontend flow validation (`frontend/src/pages/*`).
+     - Mandatory to trigger for phase checkpoint validations involving user interaction (e.g., login/registration forms, 401/409/429 error feedback, session banners, and mobile responsiveness).
+     - Prioritize assertions and interactions driven by the accessibility tree (roles, accessible names) rather than fragile CSS selectors or raw visual snapshots.
 3. **Before every commit**: Run the §5 gates for the area touched; never commit `.env` or secrets; do not bypass pre-commit hooks once T006 lands. Commit messages in English; reference task IDs (e.g. `feat(auth): [T014] implement security primitives`).
 4. **Don't start the next phase** until the current phase's checkpoint passes. US1 (MVP) is validated by Scenario 1 in `quickstart.md`.
 5. **Keep this file current**: After each phase completes, update §6 (progress table, next action) and remove resolved items from §8.
