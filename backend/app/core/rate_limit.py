@@ -7,8 +7,7 @@ from collections.abc import Callable
 from fastapi import Request
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError
-from app.schemas.auth import ErrorCode
+from app.core.exceptions import AuthError, ErrorCode
 
 DEMO_RATE_LIMIT_WINDOW_SECONDS = 3600
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600

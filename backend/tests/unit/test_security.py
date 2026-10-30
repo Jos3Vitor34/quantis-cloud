@@ -222,3 +222,27 @@ def test_access_token_refuses_a_non_positive_lifetime(lifetime: timedelta) -> No
     # A zero clamp must never silently fall back to the full 15-minute default.
     with pytest.raises(ValueError, match="expires_in"):
         _token(expires_in=lifetime)
+
+
+# --- Clock-skew leeway ----------------------------------------------------------------------
+
+
+def test_decode_tolerates_a_token_issued_a_few_seconds_in_the_future() -> None:
+    # Two Cloud Run instances can disagree on the clock by a moment.
+    skewed = _forge(_valid_payload(iat=datetime.now(UTC) + timedelta(seconds=3)))
+
+    assert decode_access_token(skewed).sub == USER_ID
+
+
+def test_decode_rejects_a_token_issued_far_in_the_future() -> None:
+    future = _forge(_valid_payload(iat=datetime.now(UTC) + timedelta(minutes=5)))
+
+    with pytest.raises(TokenInvalidError):
+        decode_access_token(future)
+
+
+def test_decode_leeway_does_not_extend_expiry_beyond_five_seconds() -> None:
+    just_expired = _forge(_valid_payload(exp=datetime.now(UTC) - timedelta(seconds=30)))
+
+    with pytest.raises(TokenExpiredError):
+        decode_access_token(just_expired)

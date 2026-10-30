@@ -22,8 +22,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
     ENV: Literal["local", "staging", "production"] = "local"
-    DATABASE_URL: str
-    JWT_SECRET_KEY: str
+    DATABASE_URL: str = Field(repr=False)
+    JWT_SECRET_KEY: str = Field(repr=False)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, gt=0)
     # Capped at 60: the demo hard TTL of created_at + 1h is a domain invariant.

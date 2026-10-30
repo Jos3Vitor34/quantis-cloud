@@ -1,4 +1,5 @@
 import secrets
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -195,3 +196,32 @@ def test_demo_session_ttl_cannot_exceed_the_one_hour_invariant() -> None:
 
     with pytest.raises(ValidationError, match="DEMO_SESSION_TTL_MINUTES"):
         make_settings(DEMO_SESSION_TTL_MINUTES=61)
+
+
+# --- Audit hardening: secrets stay out of repr, .env.example stays complete -----------------
+
+
+def test_repr_never_leaks_the_database_url_or_signing_key() -> None:
+    settings = make_settings(DATABASE_URL="postgresql+asyncpg://u:hunter2@db/quantis")
+
+    rendered = f"{settings!r} {settings}"
+
+    assert "hunter2" not in rendered
+    assert STRONG_SECRET not in rendered
+
+
+def test_env_example_documents_every_setting() -> None:
+    example = Path(__file__).resolve().parents[3] / ".env.example"
+    documented = {
+        line.split("=", 1)[0].strip()
+        for line in example.read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.lstrip().startswith("#")
+    }
+
+    assert set(Settings.model_fields) <= documented
+
+
+def test_env_example_lists_staging_as_an_allowed_env() -> None:
+    example = Path(__file__).resolve().parents[3] / ".env.example"
+
+    assert "local | staging | production" in example.read_text(encoding="utf-8")

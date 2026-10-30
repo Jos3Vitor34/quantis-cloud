@@ -1,4 +1,5 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request, status
@@ -8,14 +9,15 @@ from fastapi.responses import JSONResponse
 
 from app.api.v1.router import api_router
 from app.core.config import get_settings
-from app.core.exceptions import AuthError
+from app.core.database import get_engine
+from app.core.exceptions import AuthError, ErrorCode
 from app.core.rate_limit import (
     DEMO_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
 )
-from app.schemas.auth import ErrorCode, ErrorResponse
+from app.schemas.auth import ErrorResponse
 
 # Pydantic error types whose `msg` is fixed text. Anything else (UUID, e-mail, URL, custom
 # validators, ...) can quote fragments of the submitted value, so it gets a generic message.
@@ -77,9 +79,16 @@ def summarize_validation_errors(errors: Sequence[Mapping[str, Any]]) -> str:
     return detail
 
 
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    # Return pooled connections on shutdown (the engine is created lazily on first use).
+    await get_engine().dispose()
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="Quantis Cloud API", version="0.1.0")
+    app = FastAPI(title="Quantis Cloud API", version="0.1.0", lifespan=_lifespan)
     # Per-app (not module-level) state, so every app instance and every test owns its budget.
     app.state.demo_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.DEMO_RATE_LIMIT_PER_HOUR,

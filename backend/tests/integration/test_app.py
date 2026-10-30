@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import uuid
 from typing import Annotated
 
@@ -231,3 +233,49 @@ async def test_cors_exposes_retry_after_to_browsers(
     assert response.status_code == 429
     exposed = response.headers["access-control-expose-headers"].lower()
     assert "retry-after" in exposed
+
+
+async def test_shutdown_disposes_the_database_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.main import create_app
+
+    disposed: list[bool] = []
+
+    class _FakeEngine:
+        async def dispose(self) -> None:
+            disposed.append(True)
+
+    monkeypatch.setattr("app.main.get_engine", _FakeEngine)
+    app = create_app()
+
+    async with app.router.lifespan_context(app):
+        assert disposed == []
+
+    assert disposed == [True]
+
+
+def test_error_code_lives_in_core_without_importing_schemas() -> None:
+    # `core` must not depend on `schemas` (Clean Architecture): check in a clean interpreter.
+    program = (
+        "import sys; import app.core.exceptions, app.core.rate_limit; "
+        "sys.exit(1 if 'app.schemas.auth' in sys.modules else 0)"
+    )
+
+    result = subprocess.run([sys.executable, "-c", program], check=False)  # noqa: S603 - fixed argv
+    assert result.returncode == 0
+
+
+def test_error_code_is_still_re_exported_from_schemas() -> None:
+    from app.core import exceptions
+    from app.schemas import auth
+
+    assert auth.ErrorCode is exceptions.ErrorCode
+
+
+def test_openapi_documents_422_as_error_response() -> None:
+    schema = module_level_app.openapi()
+
+    assert "HTTPValidationError" not in schema["components"]["schemas"]
+    for path, operations in schema["paths"].items():
+        for method, operation in operations.items():
+            reference = operation["responses"]["422"]["content"]["application/json"]["schema"]
+            assert reference == {"$ref": "#/components/schemas/ErrorResponse"}, (path, method)

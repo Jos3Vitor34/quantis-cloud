@@ -15,7 +15,12 @@ from app.schemas.auth import ErrorResponse, TokenResponse, UserLoginRequest, Use
 from app.schemas.user import UserResponse
 from app.services import auth_service
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter(
+    prefix="/auth",
+    tags=["auth"],
+    # Validation failures are rendered as ErrorResponse (see the handler in app.main).
+    responses={422: {"model": ErrorResponse, "description": "Request validation error."}},
+)
 
 
 @router.post(
