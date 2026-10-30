@@ -11,7 +11,15 @@ from app.core.rate_limit import (
     enforce_register_rate_limit,
 )
 from app.models import User
-from app.schemas.auth import ErrorResponse, TokenResponse, UserLoginRequest, UserRegisterRequest
+from app.schemas.auth import (
+    ErrorResponse,
+    LogoutRequest,
+    MessageResponse,
+    RefreshRequest,
+    TokenResponse,
+    UserLoginRequest,
+    UserRegisterRequest,
+)
 from app.schemas.user import UserResponse
 from app.services import auth_service
 
@@ -80,6 +88,40 @@ async def create_demo_session(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> TokenResponse:
     return await auth_service.create_demo_session(session)
+
+
+@router.post(
+    "/refresh",
+    operation_id="refreshSession",
+    summary="Rotate session credentials using a valid refresh token",
+    response_model=TokenResponse,
+    responses={
+        401: {
+            "model": ErrorResponse,
+            "description": "Refresh token is invalid, expired, revoked, or the demo hour is over.",
+        }
+    },
+)
+async def refresh_session(
+    payload: RefreshRequest,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> TokenResponse:
+    return await auth_service.refresh_session(session, payload)
+
+
+@router.post(
+    "/logout",
+    operation_id="logoutSession",
+    summary="Revoke an active refresh token to terminate the session",
+    response_model=MessageResponse,
+    responses={401: {"model": ErrorResponse, "description": "Refresh token is unrecognized."}},
+)
+async def logout_session(
+    payload: LogoutRequest,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> MessageResponse:
+    await auth_service.logout_session(session, payload)
+    return MessageResponse(message="Session terminated successfully.")
 
 
 @router.get(

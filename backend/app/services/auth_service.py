@@ -19,7 +19,14 @@ from app.core.security import (
     verify_password,
 )
 from app.models import RefreshToken, User
-from app.schemas.auth import ErrorCode, TokenResponse, UserLoginRequest, UserRegisterRequest
+from app.schemas.auth import (
+    ErrorCode,
+    LogoutRequest,
+    RefreshRequest,
+    TokenResponse,
+    UserLoginRequest,
+    UserRegisterRequest,
+)
 from app.schemas.user import UserResponse
 
 DEMO_EMAIL_DOMAIN = "demo.quantis.local"
@@ -209,17 +216,94 @@ async def authenticate_user(
     user = await session.scalar(select(User).where(User.email == payload.email))
     user = await verify_credentials(user, payload.password)
 
-    issued_at = now or datetime.now(UTC)
-    access_token = create_access_token(
-        user_id=user.id, email=user.email, is_demo=False, now=issued_at
-    )
-    refresh_token, refresh_row = new_refresh_token(user, now=issued_at)
-    response = TokenResponse(
-        access_token=access_token,
-        refresh_token=refresh_token,
-        expires_in=get_settings().ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        user=UserResponse.model_validate(user),
-    )
+    response, refresh_row = issue_token_pair(user, now=now or datetime.now(UTC))
     session.add(refresh_row)
     await session.commit()
     return response
+
+
+# --- session renewal (refresh / logout) --------------------------------------------------------
+
+
+def issue_token_pair(user: User, *, now: datetime) -> tuple[TokenResponse, RefreshToken]:
+    """A new access JWT plus refresh token for `user`; the caller persists the returned row.
+
+    Demo users get both clamped to their 1h session and are refused once it is over.
+    """
+    if user.is_demo:
+        lifetime = demo_access_lifetime(user, now=now)
+    else:
+        lifetime = timedelta(minutes=get_settings().ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        user_id=user.id, email=user.email, is_demo=user.is_demo, expires_in=lifetime, now=now
+    )
+    raw_refresh_token, refresh_row = new_refresh_token(user, now=now)
+    response = TokenResponse(
+        access_token=access_token,
+        refresh_token=raw_refresh_token,
+        expires_in=int(lifetime.total_seconds()),
+        user=UserResponse.model_validate(user),
+    )
+    return response, refresh_row
+
+
+def _refresh_token_invalid() -> AuthError:
+    return AuthError(ErrorCode.AUTH_TOKEN_INVALID, "Refresh token is invalid.")
+
+
+async def _lock_refresh_token(session: AsyncSession, raw_token: str) -> RefreshToken | None:
+    """Load the row for `raw_token` under `SELECT ... FOR UPDATE`.
+
+    Concurrent requests presenting the same token queue on the row lock. The loser then reads
+    the winner's committed `revoked_at`, so a token is spent exactly once even under a race.
+    `populate_existing` makes sure a row already held by this session is re-read, not reused.
+    """
+    result = await session.execute(
+        select(RefreshToken)
+        .where(RefreshToken.token_hash == hash_refresh_token(raw_token))
+        .with_for_update(),
+        execution_options={"populate_existing": True},
+    )
+    return result.scalar_one_or_none()
+
+
+async def refresh_session(
+    session: AsyncSession, payload: RefreshRequest, *, now: datetime | None = None
+) -> TokenResponse:
+    """Rotate: revoke the presented refresh token and issue a new pair, in one transaction."""
+    issued_at = now or datetime.now(UTC)
+    row = await _lock_refresh_token(session, payload.refresh_token)
+    if row is None:
+        raise _refresh_token_invalid()
+    if row.revoked_at is not None:
+        raise AuthError(ErrorCode.AUTH_TOKEN_REVOKED, "Refresh token has been revoked.")
+
+    user = await session.get(User, row.user_id)
+    if user is None:
+        raise _refresh_token_invalid()
+    if user.is_demo:
+        # Checked before the row's own expiry so a finished demo reports its specific error
+        # (raises AUTH_DEMO_SESSION_EXPIRED once `created_at + 1h` has passed).
+        _remaining_demo_time(user, now=issued_at)
+    if issued_at >= row.expires_at:
+        raise AuthError(ErrorCode.AUTH_TOKEN_EXPIRED, "Refresh token has expired.")
+
+    # Everything that can fail has run: mutate only now, so an error never leaves a
+    # half-applied revocation in a session that is reused.
+    response, new_row = issue_token_pair(user, now=issued_at)
+    row.revoked_at = issued_at
+    session.add(new_row)
+    await session.commit()
+    return response
+
+
+async def logout_session(
+    session: AsyncSession, payload: LogoutRequest, *, now: datetime | None = None
+) -> None:
+    """Revoke the presented refresh token. Idempotent: a token revoked earlier keeps its time."""
+    row = await _lock_refresh_token(session, payload.refresh_token)
+    if row is None:
+        raise _refresh_token_invalid()
+    if row.revoked_at is None:
+        row.revoked_at = now or datetime.now(UTC)
+        await session.commit()

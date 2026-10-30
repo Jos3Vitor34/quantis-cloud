@@ -57,6 +57,21 @@ class UserLoginRequest(_StrictModel):
     password: str = Field(min_length=1, max_length=PASSWORD_MAX_LENGTH)
 
 
+REFRESH_TOKEN_MIN_LENGTH = 16
+REFRESH_TOKEN_MAX_LENGTH = 256
+RefreshTokenValue = Annotated[
+    str, Field(min_length=REFRESH_TOKEN_MIN_LENGTH, max_length=REFRESH_TOKEN_MAX_LENGTH)
+]
+
+
+class RefreshRequest(_StrictModel):
+    refresh_token: RefreshTokenValue
+
+
+class LogoutRequest(_StrictModel):
+    refresh_token: RefreshTokenValue
+
+
 class TokenResponse(_StrictModel):
     access_token: str
     refresh_token: str
