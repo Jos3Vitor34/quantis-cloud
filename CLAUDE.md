@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-10-29 (commit `0ddeffb`, end of Phase 4; checkpoint signed off). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-10-29 (commit `f9f35a4`, end of Phase 4 incl. T039a–T039b hardening; checkpoint signed off). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -54,7 +54,7 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-10-29)
 
-**Phase: Phase 4 (US2) complete — 39 / 51 tasks done (T001–T039).** The checkpoint passed: quickstart Scenario 2 run by hand against Compose Postgres + `uvicorn` (register 201 with the normalized e-mail and no tokens, duplicate 409 `AUTH_EMAIL_ALREADY_EXISTS`, login 200 with `expires_in: 900` and `is_demo: false`; wrong password, unknown e-mail and demo account all return the identical 401), and the `/` and `/register` flows were exercised in Edge via Playwright (validation, 409/401 handling, focus, keyboard-only submit, CORS preflight, no horizontal scroll at 390px). Phase 4 review was a self-review by the builder, not a separate reviewer subagent. `POST /auth/register`, `POST /auth/login`, `POST /auth/demo` and `GET /auth/me` work end to end. The UI has a sign-in form on `/` and a `/register` page; a standard user lands on `/workspace` ("Your workspace", "Sign out"). Refresh and logout do not exist yet, and `sample_data/` does not exist.
+**Phase: Phase 4 (US2) complete — 41 / 53 tasks done (T001–T039b).** The checkpoint passed: quickstart Scenario 2 run by hand against Compose Postgres + `uvicorn` (register 201 with the normalized e-mail and no tokens, duplicate 409 `AUTH_EMAIL_ALREADY_EXISTS`, login 200 with `expires_in: 900` and `is_demo: false`; wrong password, unknown e-mail and demo account all return the identical 401), and the `/` and `/register` flows were exercised in Edge via Playwright (validation, 409/401 handling, focus, keyboard-only submit, CORS preflight, no horizontal scroll at 390px). Phase 4 review was a self-review by the builder, not a separate reviewer subagent. `POST /auth/register`, `POST /auth/login`, `POST /auth/demo` and `GET /auth/me` work end to end. The UI has a sign-in form on `/` and a `/register` page; a standard user lands on `/workspace` ("Your workspace", "Sign out"). The post-Phase 4 hardening (T039a–T039b) is in: `/register` (10/hr/IP) and `/login` (10/min/IP) are rate limited (`429 AUTH_RATE_LIMITED` + `Retry-After`), waiting for an Argon2id slot times out after 2.0s (`429`, `Retry-After: 5`), `SlidingWindowRateLimiter` is capped at `max_keys=10_000`, `UserLoginRequest.email` matches the spec pattern, and 422 details never echo a regex (verified: 294 backend tests, 63 frontend tests, and a Playwright flood of the sign-in form that stopped exactly at the 10th attempt). Refresh and logout do not exist yet, and `sample_data/` does not exist.
 
 ### Repository contents
 | Path | What it is |
@@ -69,7 +69,7 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 | `.env.example`, `docker-compose.yml`, `.pre-commit-config.yaml` | Env template; Compose with `postgres:16-alpine`, `quantis-api` (:8000), `quantis-web` (:5173); gitleaks `v8.30.1` + ruff `v0.17.3` hooks (ruff scoped to `backend/`). |
 | `.venv/` | Git-ignored; **Python 3.12.15** with `backend[dev]` installed (editable). |
 
-Git history on `main`: governance/tooling, the six Phase 1 setup commits (`a012b76`..`32b7acc`), and the Phase 2 commits (`419581c`..`1a5beca`), the Phase 2 review fixes, two pre-flight commits (422 `ErrorResponse` envelope, `K_SERVICE` guard + `staging` ENV), the Phase 3 commits (T021–T030), the `[Review]` fix commits, and the Phase 4 commits (T031–T039; `3d93623`..`0ddeffb`). Working tree was clean at last sync.
+Git history on `main`: governance/tooling, the six Phase 1 setup commits (`a012b76`..`32b7acc`), and the Phase 2 commits (`419581c`..`1a5beca`), the Phase 2 review fixes, two pre-flight commits (422 `ErrorResponse` envelope, `K_SERVICE` guard + `staging` ENV), the Phase 3 commits (T021–T030), the `[Review]` fix commits, and the Phase 4 commits (T031–T039b; `3d93623`..`f9f35a4`, with `agy`'s spec commit `56fdc36` between T039 and T039a). Working tree was clean at last sync.
 
 ### Feature `001-auth-and-demo-session` — design status
 Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, research, plan (Constitution check all PASS), data model, quickstart and the 51-task list are all done. Spec status header still says "Draft", though the requirements checklist is fully ticked.
@@ -79,11 +79,11 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 | 1 Setup | T001–T006 | 6 ✅ | Scaffold `backend/` + `frontend/`, `pyproject.toml`, `package.json`, `.env.example`, Docker/Compose, pre-commit |
 | 2 Foundational | T007–T020 | 14 ✅ | config, DB session, `User`/`RefreshToken` models, Alembic `0001`, `security.py` (tests T013 first), schemas, `get_current_user`, app factory, `conftest.py`, TS types |
 | 3 US1 (P1, MVP) | T021–T030 | 10 ✅ | Demo login: Red tests → rate limiter → `create_demo_session` → `/demo` + `/me` → Demo UI |
-| 4 US2 (P2) | T031–T039 + T039a–T039b | 9 / 11 | Register + login complete (`T031`–`T039` ✅); Post-Phase 4 Hardening (`T039a`–`T039b`) pending |
+| 4 US2 (P2) | T031–T039 + T039a–T039b | 11 / 11 ✅ | Register + login (`T031`–`T039`) and post-Phase 4 hardening (`T039a` Red tests → `T039b` Green: rate limits, Argon2id timeout, 422 sanitization) |
 | 5 US3 (P3) | T040–T047 | 0 | Refresh rotation + logout: tests → schemas → service → endpoints → 401 interceptor |
 | 6 Polish | T048–T051 | 0 | OpenAPI parity test, ruff/mypy/eslint/tsc/pytest/vitest gates, quickstart validation |
 
-**Next action**: Execute Post-Phase 4 Hardening (`T039a` Red tests → `T039b` Green implementation) before starting Phase 5 (`T040`–`T047`). The frontend task T046 (401 interceptor) touches `frontend/src/` and requires the `frontend-design` skill per §9.
+**Next action**: Phase 5 (US3), Red tests `T040`–`T042` first, then `T043` onward. The frontend task T046 (401 interceptor) touches `frontend/src/` and requires the `frontend-design` skill per §9.
 
 ## 7. Contract Digest (verify against `specs/` before coding)
 
@@ -108,6 +108,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 **Environment**
 - Python 3.12 `.venv` is in place (recreated by `agy`). Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
 - No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@localhost:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` has migration `0001` applied; demo rows from manual runs are harmless).
+- Stop dev servers by PID (`Get-CimInstance Win32_Process | Where CommandLine -match 'uvicorn app.main|vite'` then `Stop-Process`). `Get-NetTCPConnection` returns nothing in this environment, so a port check can wrongly look free while a stale `uvicorn` keeps serving old code on :8000.
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
 **Test harness (Phase 2)**
@@ -126,9 +127,9 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
-- *T039a–T039b (signed off by `agy`)*: Implement `/register` (`10/hr/IP`) and `/login` (`10/min/IP`) sliding-window rate limiters (`429 AUTH_RATE_LIMITED` + `Retry-After`), `max_keys=10_000` oldest-key eviction in `SlidingWindowRateLimiter`, `2.0s` semaphore acquisition timeout in `_run_password_op` (`429 AUTH_RATE_LIMITED` + `Retry-After: 5`), `Field(max_length=255, pattern=r"^[^@\s]{1,64}@[^@\s]+$")` on `LoginEmail` (matching `specs/openapi.yaml`), and human-readable `string_pattern_mismatch` sanitization in `summarize_validation_errors`.
 - *T044 (demo clamps on `/refresh`)*: T025 added `demo_access_lifetime` and `new_demo_refresh_token` in `auth_service.py`, which clamp to `created_at + DEMO_SESSION_TTL_MINUTES` and raise `AUTH_DEMO_SESSION_EXPIRED` instead of issuing a zero or negative lifetime. Reuse them in `/refresh`.
-- *Minor (polish)*: `frontend/index.html` declares no favicon (the browser's `/favicon.ico` request 404s). The registered e-mail handed to `/` lives in router history state, so it re-appears (with the "Account created" notice) after a reload.
+- *Pydantic gotcha*: in `Annotated[str, ...]` put `Field(pattern=..., max_length=...)` before a `BeforeValidator`; after it, Pydantic still enforces `pattern` but drops it from the generated JSON schema (breaks T048 parity). See `LoginEmail` in `schemas/auth.py`.
+- *Minor (polish)*: `describeError` rounds `Retry-After` up to whole minutes, so the 5-second pool-busy 429 reads "Try again in about 1 minute". `frontend/index.html` declares no favicon (the browser's `/favicon.ico` request 404s). The registered e-mail handed to `/` lives in router history state, so it re-appears (with the "Account created" notice) after a reload.
 - *For `agy`*: `ENV` still defaults to `local`, but `Settings` now fails fast when `K_SERVICE` (set by Cloud Run) is present with `ENV=local`, so a deploy that forgets `ENV` cannot start. Still set `ENV` explicitly in the Cloud Run spec.
 - *404/405 `error_code` parity*: FastAPI's default 404/405 bodies are `{"detail": ...}` with no `error_code`. Add handlers for Starlette's `HTTPException` so every error is an `ErrorResponse` (before T048 parity).
 - *Phase 5 (T043 / T046) session exit*: the workspace's "End demo session" and "Sign out" buttons only clear client state; the refresh token stays valid server-side (until the 1h demo cutoff, or 7 days for standard users). Wire both to `POST /logout`. A reload also loses the in-memory session (accepted, see `plan.md` debt). Standard-user refresh tokens are issued on every login and never deleted.
