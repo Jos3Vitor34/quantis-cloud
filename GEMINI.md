@@ -29,7 +29,7 @@ All specifications, architectural plans, and code contributions MUST strictly ad
 
 1. **Strict English Policy & Code Quality (Principle I)**:
    - 100% of repository artifacts (code, identifiers, DB schemas, OpenAPI specs, commit messages, comments, tests, UI text, and documentation) MUST be written in English.
-   -Note: [`.agents/rules`](.agents/rules) and [`.gitignore`](.gitignore) currently contain Portuguese comments that should be normalized to English when touched.
+   - Note: [`.agents/rules`](.agents/rules) and [`.gitignore`](.gitignore) currently contain Portuguese comments that should be normalized to English when touched.
    - **Backend Gates**: `ruff check .`, `ruff format --check .`, `mypy app tests`, and strict Pydantic v2 (`.model_dump()`, never deprecated v1 `.dict()`).
    - **Frontend Gates**: `npm run lint` (`eslint`) and `npx tsc --noEmit`.
 2. **Contract-First Spec-Driven Development (Principle II)**:
@@ -38,8 +38,8 @@ All specifications, architectural plans, and code contributions MUST strictly ad
 3. **Test-First Red-Green-Refactor TDD (Principle III — NON-NEGOTIABLE)**:
    - Contract, unit, and integration tests (`pytest` / `vitest`) MUST be written and verified to fail (**Red**) before implementing business or endpoint logic (**Green**), followed by cleanup (**Refactor**).
 4. **AI Role Separation & Execution Boundaries (Principle IV)**:
-   - **Antigravity Gemini (`agy` - Architect & Planner)**: Operates with **GitHub Spec Kit** (`.specify/`). Exclusively owns specifications (`specs/`), data domain models (`specs/domain.md`), OpenAPI schemas (`specs/openapi.yaml`), task generation (`tasks.md`), GCP IAM/infrastructure policies, and architectural/contract audit reviews. Never writes application code in `backend/` or `frontend/`.
-   - **Claude Code (`claude` - Builder & Executor)**: Operates with the **Superpowers framework** following strict Red-Green-Refactor TDD. Consumes specs in read-only mode from `specs/` and `.specify/`. Exclusively owns terminal workflows, test implementations (`tests/`), FastAPI/React business logic, and code review/quality verification passes. Never modifies specifications or constitutional files directly.
+   - **Antigravity Gemini (`agy` Architect & Planner)**: Operates with **GitHub Spec Kit** (`.specify/`) and leverages configured **Global Agent Skills** (`~/.gemini/antigravity-cli/skills/`). Exclusively owns specifications (`specs/`), data domain models (`specs/domain.md`), OpenAPI schemas (`specs/openapi.yaml`), task generation (`tasks.md`), GCP IAM/infrastructure policies, and architectural/contract audit reviews. Never writes application code in `backend/` or `frontend/`.
+   - **Claude Code (`claude` Builder & Executor)**: Operates with the **Superpowers framework** following strict Red-Green-Refactor TDD. Consumes specs in read-only mode from `specs/` and `.specify/`. Exclusively owns terminal workflows, test implementations (`tests/`), FastAPI/React business logic, and code review/quality verification passes. Never modifies specifications or constitutional files directly.
 5. **Security by Design (Principle V — NON-NEGOTIABLE)**:
    - **Zero Hardcoded Secrets**: Local `.env` is git-ignored; `.env.example` is versioned; production secrets are injected from GCP Secret Manager via `pydantic-settings`.
    - **Authentication & Cryptography**: Passwords hashed exclusively with Argon2id (`pwdlib[argon2]`, `time_cost=3`, `memory_cost=65536`, `parallelism=4`). Short-lived `HS256` JWT access tokens (15m default) paired with opaque 384-bit refresh tokens (`secrets.token_urlsafe(48)`) persisted only as SHA-256 hex digests (`token_hash`) with single-use rotation (`revoked_at`).
@@ -52,7 +52,25 @@ All specifications, architectural plans, and code contributions MUST strictly ad
 
 ---
 
-## 3. Canonical Monorepo Structure
+## 3. Global Agent Skills & Tooling Infrastructure
+
+Antigravity operates with centralized **Global Skills** installed at `~/.gemini/antigravity-cli/skills/` (and mirrored in `~/.gemini/config/skills/`). Gemini MUST proactively invoke or reference these standardized skills for specialized architectural design, security audits, and code verification:
+
+| Skill Identifier | Scope / Directory | Primary Responsibility & Trigger Scenarios |
+| :--- | :--- | :--- |
+| **`fastapi-async-review`** | Global (`~/.gemini/antigravity-cli/skills/fastapi-async-review/`) | Dedicated FastAPI, SQLAlchemy 2.0 Async, and Pydantic v2 review. Enforces non-blocking event loop discipline, prevents `MissingGreenlet` via eager loading (`selectinload`/`joinedload`), and validates `model_config = ConfigDict(from_attributes=True)`. |
+| **`security-audit`** / **`security-audit-reviewer`** | Global (`~/.gemini/antigravity-cli/skills/security-audit/`) | Deep OWASP API Top 10 auditing, taint analysis, secret detection, broken object level authorization (BOLA/IDOR), and tenant boundary isolation. |
+| **`code-review`** | Global (`~/.gemini/antigravity-cli/skills/code-review/`) | General pull request and `git diff` review. Categorizes findings into `[BLOCKER]`, `[WARNING]`, and `[NIT]` with concrete replacement code blocks. |
+| **`data-model-architect`** | Global (`~/.gemini/antigravity-cli/skills/data-model-architect/`) | Relational domain modeling, PostgreSQL index strategies, Alembic migration compatibility, and state transition validation. |
+| **`gcp-infra-iam-spec`** | Global (`~/.gemini/antigravity-cli/skills/gcp-infra-iam-spec/`) | Least-privilege IAM binding specs, Cloud Run service account permissions, GCS signed URL v4 policies, and GCP FinOps compliance. |
+| **`spec-feature-architect`** | Global (`~/.gemini/antigravity-cli/skills/spec-feature-architect/`) | Spec-Driven Development (SDD) orchestration. Drafts and refines `spec.md`, `plan.md`, `research.md`, and `data-model.md` before executor handoff. |
+| **`vertex-prompt-engineer`** | Global (`~/.gemini/antigravity-cli/skills/vertex-prompt-engineer/`) | Designs deterministic Vertex AI system prompts, few-shot examples, and Pydantic Structured Output schemas for the AI Advisor layer. |
+
+> **Note on Project Skills**: The workspace directory `.agents/skills/` may hold project-specific Spec Kit workflows (e.g., `speckit-*`, `spec-verifier`), while reusable cross-cutting skills are executed globally.
+
+---
+
+## 4. Canonical Monorepo Structure
 
 ```text
 quantis-cloud/
@@ -62,7 +80,7 @@ quantis-cloud/
 │   └── skills/                # Spec Kit agent skills configured for Claude Code
 ├── .agents/
 │   ├── rules                  # Context7 MCP lookup enforcement rules
-│   └── skills/                # Spec Kit & custom architectural skills (data-model-architect, gcp-infra-iam-spec, security-audit-reviewer, spec-feature-architect, spec-verifier, vertex-prompt-engineer)
+│   └── skills/                # Project-specific Spec Kit & workflow skills
 ├── .specify/                  # Spec Kit configuration, scripts, templates, and constitution.md
 ├── specs/                     # Single Source of Truth
 │   ├── domain.md              # Canonical domain entities & invariants (User, RefreshToken, etc.)
@@ -73,13 +91,13 @@ quantis-cloud/
 │       ├── research.md        # Phase 0 architectural & security decisions
 │       ├── data-model.md      # ERD, table definitions, state machines, & validation rules
 │       ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
-│       ├── tasks.md           # 51 dependency-ordered TDD implementation tasks (T001–T051)
+│       ├── tasks.md           # 53 dependency-ordered TDD implementation tasks (T001–T051 + T039a–b)
 │       ├── checklists/
 │       │   └── requirements.md
 │       └── contracts/
 │           └── openapi.yaml   # Feature 001 OpenAPI 3.1 contract (mirrored in specs/openapi.yaml)
-├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Phases 1–3 complete)
-├── frontend/                  # React + TypeScript + Vite + Tailwind (Phases 1–3 complete)
+├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Phases 1–4 complete)
+├── frontend/                  # React + TypeScript + Vite + Tailwind (Phases 1–4 complete)
 ├── sample_data/               # (Planned) Datasets with intentional anomalies for demo/tests
 ├── .env.example               # Environment variables template
 ├── .pre-commit-config.yaml    # Gitleaks & Ruff hooks
@@ -88,13 +106,13 @@ quantis-cloud/
 
 ---
 
-## 4. Current Project State & Progress Summary
+## 5. Current Project State & Progress Summary
 
 ### Completed Milestones (Spec Kit Design & Implementation Phases 1–4 for Feature `001-auth-and-demo-session`)
 - **Git Repository & Dual-Agent Tooling Initialized**:
   - Git repository initialized on `main` tracking governance, specifications, and multi-agent configuration.
   - Spec Kit (`v1.2.3`) initialized for both Antigravity (`agy`) under [`.agents/skills/`](.agents/skills/) and Claude Code (`claude`) under [`.claude/skills/`](.claude/skills/), with PowerShell helper scripts in [`.specify/scripts/powershell/`](.specify/scripts/powershell/).
-  - Custom Antigravity architectural & review skills provisioned in [`.agents/skills/`](.agents/skills/): `data-model-architect`, `gcp-infra-iam-spec`, `security-audit-reviewer`, `spec-feature-architect`, `spec-verifier`, and `vertex-prompt-engineer`.
+  - Centralized skills promoted to **Global Skills** under `~/.gemini/antigravity-cli/skills/` (`fastapi-async-review`, `security-audit`, `code-review`, `data-model-architect`, `gcp-infra-iam-spec`, `spec-feature-architect`, `vertex-prompt-engineer`).
   - Builder execution protocol established in [`CLAUDE.md`](CLAUDE.md), documenting role boundaries, contract digests, and pre-implementation environment checks.
   - Project Constitution (`v1.0.0`) ratified in [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
 - **Canonical Root Contracts Synchronized**:
@@ -120,17 +138,25 @@ quantis-cloud/
 
 ---
 
-## 5. Operational Guidelines for Future Sessions
+## 6. Operational Guidelines for Future Sessions
 
-1. **Mandatory Context7 Documentation Lookup ([`.agents/rules`](.agents/rules))**:
+1. **Mandatory Global Skills Orchestration**:
+   - For backend route reviews and async validation: invoke `fastapi-async-review`.
+   - For defensive security verification and authentication checks: invoke `security-audit` or `security-audit-reviewer`.
+   - For code diffs and PR quality assessments: invoke `code-review`.
+   - For domain schema updates or migrations: invoke `data-model-architect`.
+   - For Cloud Run, GCS, Secret Manager, or IAM policy updates: invoke `gcp-infra-iam-spec`.
+   - For new feature technical planning: invoke `spec-feature-architect`.
+   - For analytical executive reporting prompts: invoke `vertex-prompt-engineer`.
+2. **Mandatory Context7 Documentation Lookup ([`.agents/rules`](.agents/rules))**:
    - Whenever implementing or refactoring code involving **FastAPI**, **Pydantic v2**, **SQLAlchemy 2.0** (2.0 syntax, `select()`, `AsyncSession`, `Mapped`), **React / TypeScript / Tailwind CSS**, or **Google Cloud Run / Cloud Storage**, ALWAYS query the **Context7 MCP server** (`resolve-library-id` -> `query-docs`) first to verify up-to-date syntax and avoid deprecated patterns.
-2. **Spec Kit Workflow Discipline**:
+3. **Spec Kit Workflow Discipline**:
    - Use the Spec Kit skills (`speckit-specify`, `speckit-clarify`, `speckit-plan`, `speckit-tasks`, `speckit-analyze`, `speckit-implement`, `speckit-converge`, `speckit-checklist`) to manage feature lifecycles.
    - Before writing or modifying any application code, verify that [`specs/domain.md`](specs/domain.md) and [`specs/openapi.yaml`](specs/openapi.yaml) reflect the target behavior.
-3. **Strict Red-Green-Refactor Execution**:
+4. **Strict Red-Green-Refactor Execution**:
    - Never implement a service method or API endpoint before its corresponding contract, unit, and integration tests are written and confirmed to fail.
    - Mark tasks `[x]` in [`specs/001-auth-and-demo-session/tasks.md`](specs/001-auth-and-demo-session/tasks.md) immediately as each task is completed and verified.
-4. **Quality & Security Verification Commands**:
+5. **Quality & Security Verification Commands**:
    - **Backend**:
      ```powershell
      cd backend
@@ -146,5 +172,5 @@ quantis-cloud/
      npx tsc --noEmit
      npx vitest run
      ```
-5. **Language Policy Maintenance**:
+6. **Language Policy Maintenance**:
    - Keep all new and modified files 100% in English per Constitution Principle I.
