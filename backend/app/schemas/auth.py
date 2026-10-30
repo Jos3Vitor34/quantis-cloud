@@ -1,22 +1,14 @@
-import re
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import (
-    AfterValidator,
-    BaseModel,
-    BeforeValidator,
-    ConfigDict,
-    EmailStr,
-    Field,
-)
+from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field
 
 from app.schemas.user import UserResponse
 
 EMAIL_MAX_LENGTH = 255
 PASSWORD_MAX_LENGTH = 128
 # One "@", a non-empty local part (RFC 5321 caps it at 64) and a non-empty domain, no whitespace.
-_LENIENT_EMAIL = re.compile(r"[^@\s]{1,64}@[^@\s]+")
+LENIENT_EMAIL_PATTERN = r"^[^@\s]{1,64}@[^@\s]+$"
 
 
 class ErrorCode(StrEnum):
@@ -27,6 +19,7 @@ class ErrorCode(StrEnum):
     AUTH_TOKEN_REVOKED = "AUTH_TOKEN_REVOKED"  # noqa: S105
     AUTH_DEMO_SESSION_EXPIRED = "AUTH_DEMO_SESSION_EXPIRED"
     AUTH_DEMO_RATE_LIMITED = "AUTH_DEMO_RATE_LIMITED"
+    AUTH_RATE_LIMITED = "AUTH_RATE_LIMITED"
     VALIDATION_ERROR = "VALIDATION_ERROR"
 
 
@@ -39,12 +32,6 @@ def _normalize_email(value: object) -> object:
     return value.strip().lower() if isinstance(value, str) else value
 
 
-def _check_lenient_email(value: str) -> str:
-    if len(value) > EMAIL_MAX_LENGTH or _LENIENT_EMAIL.fullmatch(value) is None:
-        raise ValueError("value is not a valid email address")
-    return value
-
-
 # Registration is strict (no reserved domains such as `.local`). Login is lenient so that a
 # demo address (`@demo.quantis.local`) reaches credential verification and gets the same
 # 401 AUTH_INVALID_CREDENTIALS as any other failure instead of a revealing 422.
@@ -53,9 +40,10 @@ RegisterEmail = Annotated[
 ]
 LoginEmail = Annotated[
     str,
+    # The constraints must come before the BeforeValidator: after it, Pydantic still enforces
+    # `pattern` but leaves it out of the generated JSON schema, which has to match openapi.yaml.
+    Field(max_length=EMAIL_MAX_LENGTH, pattern=LENIENT_EMAIL_PATTERN),
     BeforeValidator(_normalize_email),
-    AfterValidator(_check_lenient_email),
-    Field(max_length=EMAIL_MAX_LENGTH),
 ]
 
 

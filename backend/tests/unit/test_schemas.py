@@ -88,6 +88,7 @@ def test_error_codes_match_openapi_enum() -> None:
         "AUTH_TOKEN_REVOKED",
         "AUTH_DEMO_SESSION_EXPIRED",
         "AUTH_DEMO_RATE_LIMITED",
+        "AUTH_RATE_LIMITED",
         "VALIDATION_ERROR",
     }
 

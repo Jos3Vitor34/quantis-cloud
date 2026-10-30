@@ -5,7 +5,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.core.database import get_db_session
-from app.core.rate_limit import enforce_demo_rate_limit
+from app.core.rate_limit import (
+    enforce_demo_rate_limit,
+    enforce_login_rate_limit,
+    enforce_register_rate_limit,
+)
 from app.models import User
 from app.schemas.auth import ErrorResponse, TokenResponse, UserLoginRequest, UserRegisterRequest
 from app.schemas.user import UserResponse
@@ -20,8 +24,14 @@ router = APIRouter(prefix="/auth", tags=["auth"])
     summary="Register a standard user account",
     status_code=status.HTTP_201_CREATED,
     response_model=UserResponse,
+    # Route dependencies run before the DB session and body validation (see rate_limit.py).
+    dependencies=[Depends(enforce_register_rate_limit)],
     responses={
-        409: {"model": ErrorResponse, "description": "Email address is already registered."}
+        409: {"model": ErrorResponse, "description": "Email address is already registered."},
+        429: {
+            "model": ErrorResponse,
+            "description": "Registration rate limit exceeded, or password hashing is saturated.",
+        },
     },
 )
 async def register_user(
@@ -36,7 +46,14 @@ async def register_user(
     operation_id="loginUser",
     summary="Authenticate a standard user with email and password",
     response_model=TokenResponse,
-    responses={401: {"model": ErrorResponse, "description": "Invalid credentials."}},
+    dependencies=[Depends(enforce_login_rate_limit)],
+    responses={
+        401: {"model": ErrorResponse, "description": "Invalid credentials."},
+        429: {
+            "model": ErrorResponse,
+            "description": "Login rate limit exceeded, or password hashing is saturated.",
+        },
+    },
 )
 async def login_user(
     payload: UserLoginRequest,

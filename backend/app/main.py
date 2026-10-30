@@ -9,11 +9,17 @@ from fastapi.responses import JSONResponse
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.exceptions import AuthError
-from app.core.rate_limit import DEMO_RATE_LIMIT_WINDOW_SECONDS, SlidingWindowRateLimiter
+from app.core.rate_limit import (
+    DEMO_RATE_LIMIT_WINDOW_SECONDS,
+    LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    REGISTER_RATE_LIMIT_WINDOW_SECONDS,
+    SlidingWindowRateLimiter,
+)
 from app.schemas.auth import ErrorCode, ErrorResponse
 
 # Pydantic error types whose `msg` is fixed text. Anything else (UUID, e-mail, URL, custom
 # validators, ...) can quote fragments of the submitted value, so it gets a generic message.
+# `string_pattern_mismatch` is deliberately absent: its `msg` embeds the raw regex.
 REFLECTION_SAFE_ERROR_TYPES = frozenset(
     {
         "missing",
@@ -22,7 +28,6 @@ REFLECTION_SAFE_ERROR_TYPES = frozenset(
         "string_type",
         "string_too_short",
         "string_too_long",
-        "string_pattern_mismatch",
         "int_type",
         "int_parsing",
         "float_type",
@@ -42,7 +47,22 @@ REFLECTION_SAFE_ERROR_TYPES = frozenset(
     }
 )
 GENERIC_INVALID_MESSAGE = "Invalid value."
+# What a failed `pattern` means to a person, by field name (the last `loc` segment).
+PATTERN_MISMATCH_MESSAGES = {
+    "password": "Must contain at least one letter and one number.",
+    "email": "Enter a valid email address.",
+}
+GENERIC_PATTERN_MISMATCH_MESSAGE = "Invalid format."
 MAX_VALIDATION_DETAIL_LENGTH = 500
+
+
+def _safe_message(error: Mapping[str, Any]) -> str:
+    if error["type"] == "string_pattern_mismatch":
+        field = str(error["loc"][-1]) if error["loc"] else ""
+        return PATTERN_MISMATCH_MESSAGES.get(field, GENERIC_PATTERN_MISMATCH_MESSAGE)
+    if error["type"] in REFLECTION_SAFE_ERROR_TYPES and error["msg"]:
+        return str(error["msg"])
+    return GENERIC_INVALID_MESSAGE
 
 
 def summarize_validation_errors(errors: Sequence[Mapping[str, Any]]) -> str:
@@ -50,8 +70,7 @@ def summarize_validation_errors(errors: Sequence[Mapping[str, Any]]) -> str:
     entries = []
     for error in errors:
         location = ".".join(str(part) for part in error["loc"])
-        message = error["msg"] if error["type"] in REFLECTION_SAFE_ERROR_TYPES else None
-        entries.append(f"{location}: {message or GENERIC_INVALID_MESSAGE}")
+        entries.append(f"{location}: {_safe_message(error)}")
     detail = "; ".join(entries)
     if len(detail) > MAX_VALIDATION_DETAIL_LENGTH:
         return detail[: MAX_VALIDATION_DETAIL_LENGTH - 1] + "…"
@@ -65,6 +84,14 @@ def create_app() -> FastAPI:
     app.state.demo_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.DEMO_RATE_LIMIT_PER_HOUR,
         window_seconds=DEMO_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    app.state.register_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.REGISTER_RATE_LIMIT_PER_HOUR,
+        window_seconds=REGISTER_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    app.state.login_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.LOGIN_RATE_LIMIT_PER_MINUTE,
+        window_seconds=LOGIN_RATE_LIMIT_WINDOW_SECONDS,
     )
 
     # Tokens travel in the Authorization header / JSON bodies, never cookies,

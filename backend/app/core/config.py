@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     # Capped at 60: the demo hard TTL of created_at + 1h is a domain invariant.
     DEMO_SESSION_TTL_MINUTES: int = Field(default=60, gt=0, le=60)
     DEMO_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
+    REGISTER_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
+    LOGIN_RATE_LIMIT_PER_MINUTE: int = Field(default=10, gt=0)
+    # How long a request may wait for one of the two Argon2id slots before it gets a 429.
+    PASSWORD_OP_TIMEOUT_SECONDS: float = Field(default=2.0, gt=0)
     CORS_ORIGINS: list[str] = ["http://localhost:5173"]
 
     @model_validator(mode="after")

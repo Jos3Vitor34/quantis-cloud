@@ -26,6 +26,7 @@ DEMO_EMAIL_DOMAIN = "demo.quantis.local"
 # Each Argon2id hash or verification allocates 64 MiB; two at a time keeps a 512 MiB Cloud Run
 # instance safe. Hashing (demo, register) and verifying (login) share the same slots.
 MAX_CONCURRENT_PASSWORD_OPS = 2
+PASSWORD_BUSY_RETRY_AFTER_SECONDS = 5
 # Argon2id hash of a random, discarded secret with the same parameters as `hash_password`.
 # Login verifies against it for unknown e-mails and demo accounts so every attempt costs the
 # same. A guard test pins its parameters to the real hasher's.
@@ -41,11 +42,28 @@ _password_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Se
 
 
 async def _run_password_op[**P, R](func: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
-    """Run a CPU-heavy Argon2id call off the event loop, at most two in flight."""
+    """Run a CPU-heavy Argon2id call off the event loop, at most two in flight.
+
+    Waiting for a slot is bounded by `PASSWORD_OP_TIMEOUT_SECONDS`: when a flood keeps both
+    slots busy the request fails fast with a 429 instead of queueing without limit. The timeout
+    covers the wait only, never the hash itself.
+    """
     loop = asyncio.get_running_loop()
     slots = _password_slots.setdefault(loop, asyncio.Semaphore(MAX_CONCURRENT_PASSWORD_OPS))
-    async with slots:
+    try:
+        async with asyncio.timeout(get_settings().PASSWORD_OP_TIMEOUT_SECONDS):
+            await slots.acquire()
+    except TimeoutError as exc:
+        raise AuthError(
+            ErrorCode.AUTH_RATE_LIMITED,
+            "The server is busy. Try again later.",
+            status_code=429,
+            headers={"Retry-After": str(PASSWORD_BUSY_RETRY_AFTER_SECONDS)},
+        ) from exc
+    try:
         return await asyncio.to_thread(func, *args, **kwargs)
+    finally:
+        slots.release()
 
 
 def generate_locked_password_hash() -> str:

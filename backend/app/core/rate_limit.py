@@ -11,6 +11,10 @@ from app.core.exceptions import AuthError
 from app.schemas.auth import ErrorCode
 
 DEMO_RATE_LIMIT_WINDOW_SECONDS = 3600
+REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600
+LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60
+# Bounds memory against rotating (spoofed) client IPs: each key is a 64-char digest plus a deque.
+DEFAULT_MAX_KEYS = 10_000
 UNKNOWN_CLIENT = "unknown"
 
 
@@ -19,6 +23,10 @@ class SlidingWindowRateLimiter:
 
     State is not shared between Cloud Run instances, so the effective budget can reach
     `limit * max-instances`. `hit` never awaits, so it is atomic on the event loop.
+
+    At most `max_keys` clients are tracked: a new client arriving at the cap evicts the
+    oldest-tracked one, which then starts over with a fresh budget. That trades a bypass for
+    an attacker who already holds thousands of distinct keys for a hard memory ceiling.
     """
 
     def __init__(
@@ -27,10 +35,12 @@ class SlidingWindowRateLimiter:
         limit: int,
         window_seconds: int,
         clock: Callable[[], float] = time.monotonic,
+        max_keys: int = DEFAULT_MAX_KEYS,
     ) -> None:
         self._limit = limit
         self._window = window_seconds
         self._clock = clock
+        self._max_keys = max_keys
         self._hits: dict[str, deque[float]] = {}
         self._last_sweep = clock()
 
@@ -42,7 +52,11 @@ class SlidingWindowRateLimiter:
         """Record a request. Returns None if allowed, else whole seconds until a slot frees."""
         now = self._clock()
         self._sweep(now)
-        hits = self._hits.setdefault(key, deque())
+        hits = self._hits.get(key)
+        if hits is None:
+            if len(self._hits) >= self._max_keys:
+                del self._hits[next(iter(self._hits))]  # dicts iterate in insertion order
+            hits = self._hits[key] = deque()
         self._expire(hits, now)
         if len(hits) >= self._limit:
             # Rejected attempts are not recorded, so hammering cannot extend the lockout.
@@ -80,15 +94,50 @@ def resolve_client_ip(request: Request) -> str:
     return request.client.host if request.client else UNKNOWN_CLIENT
 
 
-def enforce_demo_rate_limit(request: Request) -> None:
-    """Dependency for `POST /auth/demo`: 429 + `Retry-After` once the client's budget is spent."""
-    limiter: SlidingWindowRateLimiter = request.app.state.demo_rate_limiter
+def _enforce(
+    request: Request, limiter: SlidingWindowRateLimiter, *, error_code: ErrorCode, detail: str
+) -> None:
+    """429 + `Retry-After` once the client's budget on `limiter` is spent."""
     key = hash_client_ip(resolve_client_ip(request), secret=get_settings().JWT_SECRET_KEY)
     retry_after = limiter.hit(key)
     if retry_after is not None:
         raise AuthError(
-            ErrorCode.AUTH_DEMO_RATE_LIMITED,
-            "Too many demo sessions requested. Try again later.",
+            error_code,
+            detail,
             status_code=429,
             headers={"Retry-After": str(retry_after)},
         )
+
+
+# These are route dependencies (not parameters), so they run before the DB session is opened
+# and before the body is validated: rejected and malformed requests cost no connection or hash.
+
+
+def enforce_demo_rate_limit(request: Request) -> None:
+    """Dependency for `POST /auth/demo`."""
+    _enforce(
+        request,
+        request.app.state.demo_rate_limiter,
+        error_code=ErrorCode.AUTH_DEMO_RATE_LIMITED,
+        detail="Too many demo sessions requested. Try again later.",
+    )
+
+
+def enforce_register_rate_limit(request: Request) -> None:
+    """Dependency for `POST /auth/register`."""
+    _enforce(
+        request,
+        request.app.state.register_rate_limiter,
+        error_code=ErrorCode.AUTH_RATE_LIMITED,
+        detail="Too many registration attempts. Try again later.",
+    )
+
+
+def enforce_login_rate_limit(request: Request) -> None:
+    """Dependency for `POST /auth/login`; every attempt counts, successful or not."""
+    _enforce(
+        request,
+        request.app.state.login_rate_limiter,
+        error_code=ErrorCode.AUTH_RATE_LIMITED,
+        detail="Too many sign-in attempts. Try again later.",
+    )

@@ -19,6 +19,7 @@ const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
   AUTH_TOKEN_REVOKED: true,
   AUTH_DEMO_SESSION_EXPIRED: true,
   AUTH_DEMO_RATE_LIMITED: true,
+  AUTH_RATE_LIMITED: true,
   VALIDATION_ERROR: true,
 };
 
