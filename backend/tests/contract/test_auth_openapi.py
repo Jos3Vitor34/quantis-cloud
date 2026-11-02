@@ -1,4 +1,9 @@
-"""Contract tests: live responses must conform to `specs/openapi.yaml` (the canonical spec)."""
+"""Contract tests for the feature 001 slice of the API (`/api/v1/auth/*`).
+
+Live responses must conform to `specs/001-auth-and-demo-session/contracts/openapi.yaml`, which
+must be the exact `/api/v1/auth/*` subset of the canonical `specs/openapi.yaml`. Later features'
+operations (`/api/v1/audits*`) are checked in their own contract modules.
+"""
 
 import asyncio
 import threading
@@ -16,8 +21,13 @@ from app.core.config import get_settings
 from app.services import auth_service
 from tests.utils import build_app
 
-SPEC_PATH = Path(__file__).resolve().parents[3] / "specs" / "openapi.yaml"
+SPECS_DIR = Path(__file__).resolve().parents[3] / "specs"
+CANONICAL_SPEC_PATH = SPECS_DIR / "openapi.yaml"
+CANONICAL_SPEC: dict[str, Any] = yaml.safe_load(CANONICAL_SPEC_PATH.read_text(encoding="utf-8"))
+SPEC_PATH = SPECS_DIR / "001-auth-and-demo-session" / "contracts" / "openapi.yaml"
+# The feature 001 contract; every test in this module is scoped to it.
 SPEC: dict[str, Any] = yaml.safe_load(SPEC_PATH.read_text(encoding="utf-8"))
+AUTH_PATH_PREFIX = "/api/v1/auth/"
 
 DEMO_PATH = "/api/v1/auth/demo"
 ME_PATH = "/api/v1/auth/me"
@@ -426,15 +436,8 @@ async def test_logout_with_an_unknown_token_conforms_to_error_response(
     assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
 
 
-# --- T048: the generated /openapi.json must match the canonical spec ----------------------------
+# --- T048 / feature 002 T006: the generated /openapi.json must match the auth slice -------------
 
-CONTRACT_COPY_PATH = (
-    Path(__file__).resolve().parents[3]
-    / "specs"
-    / "001-auth-and-demo-session"
-    / "contracts"
-    / "openapi.yaml"
-)
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
 # Documentation-only keys: FastAPI/Pydantic and the hand-written spec word these differently.
 PROSE_KEYS = frozenset({"title", "description", "example", "examples"})
@@ -453,6 +456,32 @@ def operations(spec: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
         for method, operation in item.items()
         if method in HTTP_METHODS
     }
+
+
+def auth_operations(spec: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    return {key: op for key, op in operations(spec).items() if key[0].startswith(AUTH_PATH_PREFIX)}
+
+
+def referenced_schemas(node: Any, components: dict[str, Any], found: set[str]) -> set[str]:
+    """Names of every component schema reachable from `node` through `$ref`s."""
+    if isinstance(node, list):
+        for item in node:
+            referenced_schemas(item, components, found)
+    elif isinstance(node, dict):
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
+            name = ref.rsplit("/", 1)[-1]
+            if name not in found:
+                found.add(name)
+                referenced_schemas(components[name], components, found)
+        for value in node.values():
+            referenced_schemas(value, components, found)
+    return found
+
+
+def error_code_enum(spec: dict[str, Any]) -> list[str]:
+    error_code = spec["components"]["schemas"]["ErrorResponse"]["properties"]["error_code"]
+    return list(error_code["enum"])
 
 
 def normalize_schema(node: Any, components: dict[str, Any]) -> Any:
@@ -480,13 +509,73 @@ def normalize_schema(node: Any, components: dict[str, Any]) -> Any:
     return normalized
 
 
-def test_the_contract_copy_is_byte_identical_to_the_canonical_spec() -> None:
-    assert CONTRACT_COPY_PATH.read_bytes() == SPEC_PATH.read_bytes()
+# The feature 001 contract vs the canonical spec ------------------------------------------------
 
 
-def test_generated_openapi_declares_the_same_operations_as_the_spec() -> None:
-    generated = operations(generated_spec())
-    documented = operations(SPEC)
+def test_the_auth_contract_declares_only_auth_paths() -> None:
+    assert SPEC["paths"]
+    assert all(path.startswith(AUTH_PATH_PREFIX) for path in SPEC["paths"])
+
+
+def test_the_auth_contract_paths_are_exactly_the_auth_paths_of_the_canonical_spec() -> None:
+    canonical_auth_paths = {
+        path: item
+        for path, item in CANONICAL_SPEC["paths"].items()
+        if path.startswith(AUTH_PATH_PREFIX)
+    }
+
+    assert SPEC["paths"] == canonical_auth_paths
+
+
+def test_the_auth_contract_shares_the_canonical_openapi_version_servers_and_security() -> None:
+    assert SPEC["openapi"] == CANONICAL_SPEC["openapi"]
+    assert SPEC["servers"] == CANONICAL_SPEC["servers"]
+    assert SPEC["components"]["securitySchemes"] == CANONICAL_SPEC["components"]["securitySchemes"]
+
+
+def test_the_auth_contract_declares_exactly_the_schemas_its_paths_reference() -> None:
+    reachable = referenced_schemas(SPEC["paths"], CANONICAL_SPEC["components"]["schemas"], set())
+
+    assert set(SPEC["components"]["schemas"]) == reachable
+
+
+def test_auth_component_schemas_equal_the_canonical_ones_apart_from_the_error_code_enum() -> None:
+    canonical = CANONICAL_SPEC["components"]["schemas"]
+
+    def without_error_code_enum(schema: dict[str, Any]) -> dict[str, Any]:
+        properties = dict(schema["properties"])
+        properties["error_code"] = {
+            key: value for key, value in properties["error_code"].items() if key != "enum"
+        }
+        return {**schema, "properties": properties}
+
+    for name, schema in SPEC["components"]["schemas"].items():
+        if name == "ErrorResponse":
+            assert without_error_code_enum(schema) == without_error_code_enum(canonical[name])
+        else:
+            assert schema == canonical[name], name
+
+
+def test_auth_error_codes_are_an_ordered_subset_of_the_canonical_error_codes() -> None:
+    auth_codes = error_code_enum(SPEC)
+    canonical_codes = error_code_enum(CANONICAL_SPEC)
+
+    assert set(auth_codes) <= set(canonical_codes)
+    assert auth_codes == [code for code in canonical_codes if code in auth_codes]
+
+
+def test_auth_error_codes_are_a_subset_of_the_backend_error_code_enum() -> None:
+    from app.core.exceptions import ErrorCode
+
+    assert set(error_code_enum(SPEC)) <= {code.value for code in ErrorCode}
+
+
+# The generated /openapi.json vs the auth slice ------------------------------------------------
+
+
+def test_generated_openapi_declares_the_same_auth_operations_as_the_spec() -> None:
+    generated = auth_operations(generated_spec())
+    documented = auth_operations(SPEC)
 
     assert set(generated) == set(documented)
     for key, operation in documented.items():
@@ -494,20 +583,19 @@ def test_generated_openapi_declares_the_same_operations_as_the_spec() -> None:
 
 
 def test_generated_openapi_documents_the_same_status_codes_as_the_spec() -> None:
-    generated = operations(generated_spec())
+    generated = auth_operations(generated_spec())
 
-    for key, operation in operations(SPEC).items():
+    for key, operation in auth_operations(SPEC).items():
         assert set(generated[key]["responses"]) == set(operation["responses"]), key
 
 
 def test_generated_responses_and_requests_use_the_same_schemas_as_the_spec() -> None:
-    generated = generated_spec()
-    generated_ops = operations(generated)
+    generated_ops = auth_operations(generated_spec())
 
     def schema_of(content_holder: dict[str, Any]) -> Any:
         return content_holder["content"]["application/json"]["schema"]
 
-    for key, operation in operations(SPEC).items():
+    for key, operation in auth_operations(SPEC).items():
         for status_code, response in operation["responses"].items():
             if "content" not in response:
                 continue
@@ -518,15 +606,16 @@ def test_generated_responses_and_requests_use_the_same_schemas_as_the_spec() -> 
             assert actual == schema_of(operation["requestBody"]), key
 
 
-def test_generated_component_schemas_match_the_spec_structurally() -> None:
+def test_generated_auth_component_schemas_match_the_canonical_spec_structurally() -> None:
+    # Compared with the canonical spec: the app has one ErrorResponse carrying every feature's
+    # error codes, while the feature 001 copy lists only the auth ones (checked above).
     generated = generated_spec()["components"]["schemas"]
-    documented = SPEC["components"]["schemas"]
+    canonical = CANONICAL_SPEC["components"]["schemas"]
 
-    assert set(documented) <= set(generated)
-    assert set(generated) - set(documented) <= {"ErrorCode"}
-    for name, schema in documented.items():
+    assert set(SPEC["components"]["schemas"]) <= set(generated)
+    for name in SPEC["components"]["schemas"]:
         assert normalize_schema(generated[name], generated) == normalize_schema(
-            schema, documented
+            canonical[name], canonical
         ), name
 
 
@@ -536,15 +625,18 @@ def test_422_maps_to_error_response_and_no_raw_fastapi_validation_schema_remains
 
     assert "HTTPValidationError" not in serialized
     assert "ValidationError" not in generated["components"]["schemas"]
-    for key, operation in operations(generated).items():
+    for key, operation in auth_operations(generated).items():
         if "422" in operation["responses"]:
             schema = operation["responses"]["422"]["content"]["application/json"]["schema"]
             assert schema == {"$ref": "#/components/schemas/ErrorResponse"}, key
 
 
 def test_generated_security_scheme_matches_the_spec() -> None:
-    generated = generated_spec()["components"].get("securitySchemes", {})
+    generated = generated_spec()
+    generated_ops = auth_operations(generated)
 
-    assert set(generated) == set(SPEC["components"]["securitySchemes"])
-    for key, operation in operations(SPEC).items():
-        assert operations(generated_spec())[key].get("security") == operation.get("security"), key
+    assert set(generated["components"].get("securitySchemes", {})) == set(
+        SPEC["components"]["securitySchemes"]
+    )
+    for key, operation in auth_operations(SPEC).items():
+        assert generated_ops[key].get("security") == operation.get("security"), key
