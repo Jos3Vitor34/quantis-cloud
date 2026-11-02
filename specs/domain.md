@@ -84,6 +84,7 @@ Represents an asynchronous spreadsheet ingestion and deterministic statistical a
    - Standard users (`is_demo = false`) may upload `.csv` or `.xlsx` files up to **25 MB** (`26,214,400` bytes) and **100,000** data rows.
    - Demo users (`is_demo = true`) may upload `.csv` or `.xlsx` files up to **5 MB** (`5,242,880` bytes) and **25,000** data rows.
    - Uploads exceeding the size limit MUST be rejected synchronously with `413 Content Too Large` (`AUDIT_FILE_TOO_LARGE`).
+   - Uploads that fail binary magic-byte checks, exceed the XLSX uncompressed size cap (`250 MiB`), or are detected as empty/exceeding the row limit during synchronous pre-flight inspection MUST be rejected with `422 Unprocessable Content` (`AUDIT_FILE_INVALID`). Spreadsheets whose row limit violation or empty data table is discovered during asynchronous worker parsing MUST transition `AuditJob.status` to `'FAILED'` with a clear user-safe `error_message`.
 2. **Magic-Byte & Container Verification**:
    - File format MUST be verified via binary magic bytes (`UTF-8`/`latin-1` printable text stream without NUL/binary signatures for `.csv`; `PK\x03\x04` ZIP signature containing valid OOXML `[Content_Types].xml` and `xl/worksheets/sheet*.xml` with uncompressed size $\le 250\text{ MiB}$ for `.xlsx`).
 3. **Header Sanitization & Formula Neutralization**:

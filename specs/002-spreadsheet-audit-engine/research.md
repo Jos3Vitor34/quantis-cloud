@@ -43,7 +43,9 @@
   - **Row Count Guardrails**:
     - Standard users: `MAX_ROWS_STANDARD = 100_000` data rows.
     - Demo users: `MAX_ROWS_DEMO = 25_000` data rows.
-    - Exceeding the row cap transitions or rejects the audit with `AUDIT_ROW_LIMIT_EXCEEDED` / `FAILED`.
+    - **Architectural Decision (Two-Stage Row Limit Handling)**:
+      - If a row count violation or structural emptiness (`0` data rows) is detected **synchronously** during `POST /api/v1/audits` pre-flight validation, the endpoint rejects the upload immediately with `422 Unprocessable Content` (`error_code="AUDIT_FILE_INVALID"`, with a descriptive `detail` message).
+      - If the dataset passes synchronous pre-flight checks (`202 Accepted`) and the row count violation (exceeding `MAX_ROWS_STANDARD` or `MAX_ROWS_DEMO`) or an empty/unreadable worksheet is discovered **asynchronously** during background `statistical_engine` DataFrame loading (`process_audit_job`), the worker transitions `AuditJob.status` to `"FAILED"` and sets a user-safe structured `AuditJob.error_message` (e.g., `"Spreadsheet exceeds the maximum allowed row limit of 100,000 rows for standard accounts."` or `"Spreadsheet exceeds the maximum allowed row limit of 25,000 rows for demo sessions."`), with `completed_at = now_utc`. No separate `AUDIT_ROW_LIMIT_EXCEEDED` HTTP `ErrorCode` exists in `openapi.yaml`.
 - **Rationale**:
   - Satisfies `FR-001`, `FR-002`, `SC-001`, and `SC-005` by catching oversized files, spoofed executables, and ZIP bombs synchronously before background worker memory is allocated.
 - **Alternatives Considered**:

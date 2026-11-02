@@ -10,15 +10,19 @@
 - **Python**: `3.12+` (with `pandas`, `numpy`, `openpyxl`, and `python-multipart` installed in the project virtual environment)
 - **Node.js**: `20+` (for frontend TypeScript type-checking and workspace UI tests)
 - **Docker & Docker Compose**: Required for local PostgreSQL 16 instance
-- **Environment Configuration**: Verify `.env` in the repository root includes the local ingestion defaults:
+- **Environment Configuration**: Verify `.env` in the repository root includes the local ingestion defaults (matching `.env.example` and `docker-compose.yml`):
   - `ENV=local`
-  - `DATABASE_URL=postgresql+asyncpg://quantis:quantis_local@localhost:5432/quantis_db`
+  - `DATABASE_URL=postgresql+asyncpg://quantis:quantis@localhost:5432/quantis`
   - `JWT_SECRET_KEY=<at-least-32-byte-random-secret>`
   - `LOCAL_UPLOAD_DIR=/tmp/uploads` (or default OS temporary directory on Windows)
   - `MAX_UPLOAD_BYTES_STANDARD=26214400` (25 MB)
   - `MAX_UPLOAD_BYTES_DEMO=5242880` (5 MB)
   - `MAX_ROWS_STANDARD=100000`
   - `MAX_ROWS_DEMO=25000`
+  - `MAX_XLSX_UNCOMPRESSED_BYTES=262144000` (250 MiB)
+  - `MAX_PERSISTED_ANOMALIES_PER_JOB=1000`
+  - `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR=20`
+  - `AUDIT_WORKER_CONCURRENCY=2`
 
 ---
 
