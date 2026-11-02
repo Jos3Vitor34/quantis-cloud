@@ -55,6 +55,10 @@ describe("auth types mirror specs/openapi.yaml", () => {
       | "AUTH_DEMO_SESSION_EXPIRED"
       | "AUTH_DEMO_RATE_LIMITED"
       | "AUTH_RATE_LIMITED"
+      | "AUDIT_FILE_TOO_LARGE"
+      | "AUDIT_FILE_INVALID"
+      | "AUDIT_JOB_NOT_FOUND"
+      | "AUDIT_RATE_LIMITED"
       | "VALIDATION_ERROR"
     >();
     expectTypeOf<ErrorResponse>().toEqualTypeOf<{ detail: string; error_code: ErrorCode }>();

@@ -113,6 +113,22 @@ describe("authApi", () => {
       expect(error.retryAfterSeconds).toBe(1800);
     });
 
+    it.each([
+      "AUDIT_FILE_TOO_LARGE",
+      "AUDIT_FILE_INVALID",
+      "AUDIT_JOB_NOT_FOUND",
+      "AUDIT_RATE_LIMITED",
+    ] as const)("keeps the feature 002 error code %s from the shared ErrorResponse", async (code) => {
+      fetchMock.mockResolvedValue(
+        json({ detail: "Audit request rejected.", error_code: code }, { status: 422 }),
+      );
+
+      const error = await rejectionOf(createDemoSession());
+
+      expect(error.errorCode).toBe(code);
+      expect(error.message).toBe("Audit request rejected.");
+    });
+
     it("falls back to a generic error when the body is not an ErrorResponse", async () => {
       fetchMock.mockResolvedValue(new Response("<html>Bad Gateway</html>", { status: 502 }));
 
