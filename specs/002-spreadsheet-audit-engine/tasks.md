@@ -21,10 +21,10 @@ description: "Dependency-ordered TDD task list for Feature 002: Spreadsheet Inge
 
 **Purpose**: Install analytical engine and multipart form dependencies, configure environment upload guardrails, and add a deterministic reference dataset with seeded financial anomalies.
 
-- [ ] T001 Add Feature 002 Python dependencies (`python-multipart>=0.0.22`, `pandas>=2.2,<3`, `numpy>=2.1,<3`, `openpyxl>=3.1.5,<4`, and `pandas-stubs` / `mypy` overrides for untyped `openpyxl` imports) in `backend/pyproject.toml` and `backend/uv.lock`
-- [ ] T002 [P] Add spreadsheet ingestion and worker configuration defaults (`LOCAL_UPLOAD_DIR=/tmp/uploads`, `MAX_UPLOAD_BYTES_STANDARD=26214400`, `MAX_UPLOAD_BYTES_DEMO=5242880`, `MAX_ROWS_STANDARD=100000`, `MAX_ROWS_DEMO=25000`, `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR=20`, `AUDIT_WORKER_CONCURRENCY=2`) in `.env.example`
-- [ ] T003 [P] Create deterministic reference financial dataset containing seeded Benford's Law first-digit violations, Tukey IQR and Modified Z-Score outliers, exact and partial duplicate rows, missing values, and a formula injection string in `sample_data/demo_ledger_anomalies.csv`
-- [ ] T004 [P] Configure `/tmp/uploads` writable directory for local container spreadsheet ingestion in `docker-compose.yml` and `backend/Dockerfile`
+- [x] T001 Add Feature 002 Python dependencies (`python-multipart>=0.0.22`, `pandas>=2.2,<3`, `numpy>=2.1,<3`, `openpyxl>=3.1.5,<4`, and `pandas-stubs` / `mypy` overrides for untyped `openpyxl` imports) in `backend/pyproject.toml` and `backend/uv.lock`
+- [x] T002 [P] Add spreadsheet ingestion and worker configuration defaults (`LOCAL_UPLOAD_DIR=/tmp/uploads`, `MAX_UPLOAD_BYTES_STANDARD=26214400`, `MAX_UPLOAD_BYTES_DEMO=5242880`, `MAX_ROWS_STANDARD=100000`, `MAX_ROWS_DEMO=25000`, `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR=20`, `AUDIT_WORKER_CONCURRENCY=2`) in `.env.example`
+- [x] T003 [P] Create deterministic reference financial dataset containing seeded Benford's Law first-digit violations, Tukey IQR and Modified Z-Score outliers, exact and partial duplicate rows, missing values, and a formula injection string in `sample_data/demo_ledger_anomalies.csv`
+- [x] T004 [P] Configure `/tmp/uploads` writable directory for local container spreadsheet ingestion in `docker-compose.yml` and `backend/Dockerfile`
 
 ---
 
