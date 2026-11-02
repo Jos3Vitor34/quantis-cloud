@@ -2,7 +2,7 @@
 
 **Status**: Active | **Methodology**: Spec-Driven Development (SDD) & Strict Red-Green-Refactor TDD  
 **Constitution Version**: `1.0.0` ([`.specify/memory/constitution.md`](.specify/memory/constitution.md))  
-**Active Feature**: `001-auth-and-demo-session` ([`specs/001-auth-and-demo-session/`](specs/001-auth-and-demo-session/))
+**Active Feature**: `002-spreadsheet-audit-engine` ([`specs/002-spreadsheet-audit-engine/`](specs/002-spreadsheet-audit-engine/), branch `feat/002-spreadsheet-ingestion`)
 
 ---
 
@@ -135,8 +135,14 @@ quantis-cloud/
     - **Decision on a gap in the spec**: `logout` of an already-revoked token returns `200` and keeps the original `revoked_at` (idempotent); only an unrecognized token is `401 AUTH_TOKEN_INVALID`. Failed refreshes never mutate the token row. `/refresh` and `/logout` are not rate limited (not in the spec).
     - Frontend (`T046`–`T047`): `refreshSession`/`logoutSession` in `authApi.ts`; `AuthContext` replaces `endSession` with `signOut()` and adds `authorizedRequest(call)`: on a `401` (except `AUTH_DEMO_SESSION_EXPIRED`, which ends the session) it renews once and retries once. Concurrent `401`s share one in-flight renewal (refresh tokens are single use); a refused renewal (`401`) ends the session, an unreachable server keeps it. `signOut()` waits for an in-flight renewal, calls `POST /logout` with the newest refresh token, then clears state even if the call fails. `WorkspacePage` shows "Signing out…"/"Ending demo session…" while pending.
 
-### Active & Pending Work (Phase 6)
-- **Phase 6: Polish & Verification (`T048`–`T051`)**: Full OpenAPI parity check, `ruff`, `mypy`, `eslint`, `tsc --noEmit`, `pytest`, and `vitest` gates.
+### Active & Pending Work (Feature `002-spreadsheet-audit-engine`)
+- **Feature `001-auth-and-demo-session` (`T001`–`T051` + `T039a`–`T039b`)**: 100% Complete & Signed Off (53/53 tasks).
+- **Feature `002-spreadsheet-audit-engine` Completed Phases (`12 / 43` tasks completed)**:
+  - **Phase 1: Setup (`T001`–`T004` — Complete)**: Added `pandas`, `numpy`, `openpyxl`, `python-multipart`, `.env.example` audit defaults, `sample_data/demo_ledger_anomalies.csv`, and `/tmp/uploads` Docker configuration.
+  - **Phase 2: Foundational (`T005`–`T012` — Complete & Signed Off)**: Extended `Settings` (`backend/app/core/config.py`) with 9 audit settings and demo-vs-standard cap validators, extended `ErrorCode` (`AUDIT_*`) and scoped `test_auth_openapi.py` to the `/api/v1/auth/*` slice, implemented `AuditJob` and `Anomaly` SQLAlchemy 2.0 models and Alembic migration `0002`, created 1:1 Pydantic v2 audit schemas (`backend/app/schemas/audit.py`), implemented `LocalStorageProvider` and `GCSStorageProvider` hook (`backend/app/services/storage_service.py`), and mirrored TypeScript interfaces in `frontend/src/types/audit.ts` (522 backend tests + 107 frontend tests passing).
+  - **Architectural Ruling (Feature 002 Runtime Boundary vs. Cloud Deployment Milestone)**: Concrete GCP Cloud Storage (`GCS_UPLOAD_BUCKET` + `google-cloud-storage`) and GCP Cloud Tasks OIDC worker dispatch are explicitly scoped to a subsequent cloud deployment milestone. Feature 002's runtime boundary uses `LocalStorageProvider` (`LOCAL_UPLOAD_DIR`) and FastAPI `BackgroundTasks` bounded by `asyncio.Semaphore(settings.AUDIT_WORKER_CONCURRENCY)` (`2`) + `asyncio.to_thread`.
+- **Next Active Phase**:
+  - **Phase 3: User Story 1 — Tiered Spreadsheet Ingestion & Structural Validation (`T013`–`T022`, P1 MVP)**: Red tests (`T013`–`T015`) -> `file_validator.py` (`T016`), `enforce_audit_upload_rate_limit` (`T017`), `create_audit_job` (`T018`), `POST /api/v1/audits` (`T019`), and `AuditUploadForm` (`T020`–`T022`).
 
 ---
 
