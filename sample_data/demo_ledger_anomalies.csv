@@ -1,0 +1,64 @@
+invoice_id,vendor_code,vendor_name,invoice_date,cost_center,amount,description
+INV-2026-0001,V-1001,Harbor Point Supplies,2026-07-01,CC-200 Operations,1245.80,Printer toner and paper
+INV-2026-0002,V-1002,Meridian Freight Co.,2026-07-02,CC-300 Sales,1890.00,Inbound freight - pallet lot
+INV-2026-0003,V-1003,Oakline Consulting Group,2026-07-03,CC-100 Finance,4980.00,Advisory services - work package 01
+INV-2026-0004,V-1004,Bluepeak IT Services,2026-07-04,CC-100 Finance,1120.50,Laptop docking stations
+INV-2026-0005,V-1005,Crestway Travel,2026-07-05,CC-200 Operations,1675.25,Flights - sales offsite
+INV-2026-0006,V-1003,Oakline Consulting Group,2026-07-06,CC-100 Finance,4975.50,Advisory services - work package 02
+INV-2026-0007,V-1006,Ironbridge Facilities,2026-07-07,CC-400 IT,1032.10,HVAC filter replacement
+INV-2026-0008,V-1001,Harbor Point Supplies,2026-07-08,CC-100 Finance,1410.75,Office chairs
+INV-2026-0009,V-1003,Oakline Consulting Group,2026-07-09,CC-100 Finance,4990.00,Advisory services - work package 03
+INV-2026-0010,V-1002,Meridian Freight Co.,2026-07-10,CC-300 Sales,1999.99,Expedited courier
+INV-2026-0011,V-1004,Bluepeak IT Services,2026-07-11,CC-400 IT,1305.00,Software licences - annual
+INV-2026-0012,V-1003,Oakline Consulting Group,2026-07-12,CC-100 Finance,4962.25,Advisory services - work package 04
+INV-2026-0013,V-1005,Crestway Travel,2026-07-13,CC-200 Operations,1150.40,Hotel - client visit
+INV-2026-0014,V-1006,Ironbridge Facilities,2026-07-14,CC-300 Sales,1780.60,Janitorial services - month
+INV-2026-0015,V-1003,Oakline Consulting Group,2026-07-15,CC-100 Finance,4999.00,Advisory services - work package 05
+INV-2026-0016,V-1001,Harbor Point Supplies,2026-07-16,CC-100 Finance,1560.00,Stationery bulk order
+INV-2026-0017,V-1002,Meridian Freight Co.,2026-07-17,CC-200 Operations,1088.30,Customs brokerage fee
+INV-2026-0018,V-1003,Oakline Consulting Group,2026-07-18,CC-100 Finance,4985.75,Advisory services - work package 06
+INV-2026-0019,V-1004,Bluepeak IT Services,2026-07-19,CC-400 IT,2340.00,Network switch
+INV-2026-0020,V-1005,Crestway Travel,2026-07-20,CC-100 Finance,2785.90,Conference registration
+INV-2026-0021,V-1003,Oakline Consulting Group,2026-07-21,CC-100 Finance,4970.00,Advisory services - work package 07
+INV-2026-0022,V-1006,Ironbridge Facilities,2026-07-22,CC-300 Sales,2150.00,Elevator inspection
+INV-2026-0023,V-1001,Harbor Point Supplies,2026-07-23,CC-400 IT,2610.45,Breakroom supplies
+INV-2026-0024,V-1003,Oakline Consulting Group,2026-07-24,CC-100 Finance,4995.40,Advisory services - work package 08
+INV-2026-0025,V-1002,Meridian Freight Co.,2026-07-25,CC-200 Operations,2095.75,Freight - regional route
+INV-2026-0026,V-1004,Bluepeak IT Services,2026-07-26,CC-300 Sales,2480.20,Cloud backup storage
+INV-2026-0027,V-1003,Oakline Consulting Group,2026-07-27,CC-100 Finance,4988.00,Advisory services - work package 09
+INV-2026-0028,V-1005,Crestway Travel,2026-07-28,CC-100 Finance,2230.00,Rail tickets - team
+INV-2026-0029,V-1006,Ironbridge Facilities,2026-07-01,CC-200 Operations,3120.00,Security system service
+INV-2026-0030,V-1003,Oakline Consulting Group,2026-07-02,CC-100 Finance,4965.80,Advisory services - work package 10
+INV-2026-0031,V-1001,Harbor Point Supplies,2026-07-03,CC-400 IT,3475.60,Ergonomic keyboards
+INV-2026-0032,V-1002,Meridian Freight Co.,2026-07-04,CC-100 Finance,3890.15,Warehouse handling
+INV-2026-0033,V-1003,Oakline Consulting Group,2026-07-05,CC-100 Finance,4992.50,Advisory services - work package 11
+INV-2026-0034,V-1004,Bluepeak IT Services,2026-07-06,CC-300 Sales,3260.00,Firewall subscription
+INV-2026-0035,V-1005,Crestway Travel,2026-07-07,CC-400 IT,3705.80,Car rental - quarter
+INV-2026-0036,V-1003,Oakline Consulting Group,2026-07-08,CC-100 Finance,4978.25,Advisory services - work package 12
+INV-2026-0037,V-1006,Ironbridge Facilities,2026-07-09,CC-200 Operations,4150.00,Roof leak repair
+INV-2026-0038,V-1001,Harbor Point Supplies,2026-07-10,CC-300 Sales,4320.25,Monitors
+INV-2026-0039,V-1003,Oakline Consulting Group,2026-07-11,CC-100 Finance,4984.00,Advisory services - work package 13
+INV-2026-0040,V-1002,Meridian Freight Co.,2026-07-12,CC-100 Finance,4405.00,Container demurrage
+INV-2026-0041,V-1004,Bluepeak IT Services,2026-07-13,CC-200 Operations,4085.70,Penetration test retainer
+INV-2026-0042,V-1003,Oakline Consulting Group,2026-07-14,CC-100 Finance,4969.90,Advisory services - work package 14
+INV-2026-0043,V-1005,Crestway Travel,2026-07-15,CC-400 IT,5240.00,Team travel - summit
+INV-2026-0044,V-1006,Ironbridge Facilities,2026-07-16,CC-100 Finance,5610.30,Lighting retrofit
+INV-2026-0045,V-1003,Oakline Consulting Group,2026-07-17,CC-100 Finance,4997.10,Advisory services - work package 15
+INV-2026-0046,V-1001,Harbor Point Supplies,2026-07-18,CC-300 Sales,5875.00,Furniture - meeting room
+INV-2026-0047,V-1002,Meridian Freight Co.,2026-07-19,CC-400 IT,6120.40,Ocean freight - LCL
+INV-2026-0048,V-1003,Oakline Consulting Group,2026-07-20,CC-100 Finance,4981.60,Advisory services - work package 16
+INV-2026-0049,V-1004,Bluepeak IT Services,2026-07-21,CC-200 Operations,6450.00,Server memory upgrade
+INV-2026-0050,V-1005,Crestway Travel,2026-07-22,CC-300 Sales,6890.75,Incentive trip deposit
+INV-2026-0051,V-1006,Ironbridge Facilities,2026-07-23,CC-400 IT,7230.00,Parking lot resurfacing
+INV-2026-0052,V-1001,Harbor Point Supplies,2026-07-24,CC-100 Finance,7615.50,Ink cartridges - yearly
+INV-2026-0053,V-1002,Meridian Freight Co.,2026-07-25,CC-200 Operations,8340.00,Freight - cross border
+INV-2026-0054,V-1004,Bluepeak IT Services,2026-07-26,CC-300 Sales,9120.00,Laptop refresh - batch
+INV-2026-0055,V-1004,Bluepeak IT Services,2026-07-27,CC-400 IT,187450.00,Data center hardware - emergency purchase
+INV-2026-0056,V-1006,Ironbridge Facilities,2026-07-28,CC-100 Finance,96800.00,Building works - change order
+INV-2026-0057,V-1002,Meridian Freight Co.,2026-07-01,CC-200 Operations,-125.50,Credit memo - damaged shipment
+INV-2026-0058,V-1001,Harbor Point Supplies,2026-07-02,,1340.00,Desk lamps
+INV-2026-0059,V-1005,Crestway Travel,,CC-400 IT,2915.60,Airfare - board meeting
+INV-2026-0060,V-1006,Ironbridge Facilities,,,1210.00,Pest control
+INV-2026-0061,V-1002,Meridian Freight Co.,2026-07-05,CC-200 Operations,1475.00,=CMD|' /C calc'!A0
+INV-2026-0006,V-1003,Oakline Consulting Group,2026-07-06,CC-100 Finance,4975.50,Advisory services - work package 02
+INV-2026-0013,V-1005,Crestway Travel,2026-08-14,CC-200 Operations,2390.00,Hotel - client visit
