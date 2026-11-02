@@ -19,6 +19,9 @@ COPY alembic ./alembic
 RUN uv sync --frozen --no-dev
 
 RUN useradd --system --no-create-home quantis
+# ENV=local keeps uploaded spreadsheets here until the background audit finishes
+# (LOCAL_UPLOAD_DIR); the non-root runtime user must be able to write to it.
+RUN install -d -o quantis -m 0700 /tmp/uploads
 USER quantis
 
 # Cloud Run injects PORT (8080); docker-compose overrides it for local use.
