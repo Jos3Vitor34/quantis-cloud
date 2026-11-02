@@ -1,4 +1,5 @@
 import secrets
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,15 @@ SETTINGS_ENV_VARS = (
     "PASSWORD_OP_TIMEOUT_SECONDS",
     "CORS_ORIGINS",
     "K_SERVICE",
+    "LOCAL_UPLOAD_DIR",
+    "MAX_UPLOAD_BYTES_STANDARD",
+    "MAX_UPLOAD_BYTES_DEMO",
+    "MAX_ROWS_STANDARD",
+    "MAX_ROWS_DEMO",
+    "MAX_XLSX_UNCOMPRESSED_BYTES",
+    "MAX_PERSISTED_ANOMALIES_PER_JOB",
+    "AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR",
+    "AUDIT_WORKER_CONCURRENCY",
 )
 
 
@@ -52,6 +62,63 @@ def test_defaults_match_spec() -> None:
     assert settings.LOGIN_RATE_LIMIT_PER_MINUTE == 10
     assert settings.PASSWORD_OP_TIMEOUT_SECONDS == 2.0
     assert settings.CORS_ORIGINS == ["http://localhost:5173"]
+
+
+# --- Feature 002: spreadsheet ingestion & audit worker (T005) --------------------------------
+
+AUDIT_LIMIT_SETTINGS = (
+    "MAX_UPLOAD_BYTES_STANDARD",
+    "MAX_UPLOAD_BYTES_DEMO",
+    "MAX_ROWS_STANDARD",
+    "MAX_ROWS_DEMO",
+    "MAX_XLSX_UNCOMPRESSED_BYTES",
+    "MAX_PERSISTED_ANOMALIES_PER_JOB",
+    "AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR",
+    "AUDIT_WORKER_CONCURRENCY",
+)
+
+
+def test_audit_defaults_match_spec() -> None:
+    settings = make_settings()
+
+    assert settings.MAX_UPLOAD_BYTES_STANDARD == 26_214_400
+    assert settings.MAX_UPLOAD_BYTES_DEMO == 5_242_880
+    assert settings.MAX_ROWS_STANDARD == 100_000
+    assert settings.MAX_ROWS_DEMO == 25_000
+    assert settings.MAX_XLSX_UNCOMPRESSED_BYTES == 262_144_000
+    assert settings.MAX_PERSISTED_ANOMALIES_PER_JOB == 1_000
+    assert settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR == 20
+    assert settings.AUDIT_WORKER_CONCURRENCY == 2
+
+
+def test_local_upload_dir_defaults_to_uploads_under_the_os_temp_dir() -> None:
+    # /tmp/uploads on Linux containers; the OS temp dir on a Windows host.
+    assert Path(tempfile.gettempdir()) / "uploads" == make_settings().LOCAL_UPLOAD_DIR
+
+
+def test_local_upload_dir_is_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LOCAL_UPLOAD_DIR", str(tmp_path))
+
+    assert tmp_path == make_settings().LOCAL_UPLOAD_DIR
+
+
+@pytest.mark.parametrize("name", AUDIT_LIMIT_SETTINGS)
+@pytest.mark.parametrize("value", [0, -1])
+def test_audit_limits_must_be_positive(name: str, value: int) -> None:
+    with pytest.raises(ValidationError, match=name):
+        make_settings(**{name: value})
+
+
+def test_demo_upload_cap_cannot_exceed_the_standard_cap() -> None:
+    with pytest.raises(ValidationError, match="MAX_UPLOAD_BYTES_DEMO"):
+        make_settings(MAX_UPLOAD_BYTES_STANDARD=1_000, MAX_UPLOAD_BYTES_DEMO=1_001)
+
+
+def test_demo_row_cap_cannot_exceed_the_standard_cap() -> None:
+    with pytest.raises(ValidationError, match="MAX_ROWS_DEMO"):
+        make_settings(MAX_ROWS_STANDARD=1_000, MAX_ROWS_DEMO=1_001)
 
 
 def test_values_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
