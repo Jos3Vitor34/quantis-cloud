@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-02 (feature 002 Phase 1, T001–T004). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-02 (feature 002 Phase 2, T005–T012). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -12,8 +12,8 @@
 - System Context: `GEMINI.md` (architect's view; parts are stale — see §8)
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
-- API Contracts: `specs/openapi.yaml` (byte-identical to `specs/001-auth-and-demo-session/contracts/openapi.yaml`; keep them in sync)
-- Active Tasks: `specs/001-auth-and-demo-session/tasks.md`
+- API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
+- Active Tasks: `specs/002-spreadsheet-audit-engine/tasks.md` (feature 001's `tasks.md` is complete)
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
 ## 3. Core Technical Invariants
@@ -59,7 +59,9 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-02)
 
-**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 1 Setup complete — T001–T004 done (`af0ef3e`, `e40e4d1`, `fa2a55a`, `0ad95ad` + fix `[T003]`); next is Phase 2 Foundational (T005–T012).** Added pandas 2.3.3 / numpy 2.5.4 / openpyxl 3.1.5 / python-multipart 0.0.33 (+ pandas-stubs; mypy ignores missing imports for `openpyxl.*` only), upload/worker defaults in `.env.example`, `/tmp/uploads` (image: quantis-owned 0700; Compose: 256 MiB sticky tmpfs + `LOCAL_UPLOAD_DIR`), and `sample_data/demo_ledger_anomalies.csv`. That CSV's expected findings (Benford χ²=42.5993 on `amount`; IQR + Modified Z outliers at rows 55/56; exact dup row 62; partial dup rows 13/63 under both explicit and inferred keys; missing cells 58–60; formula cell row 61) are listed in the `[T003]` commit messages — turn them into a golden test when the engine lands. Phase 1 was reviewed by a reviewer subagent (no critical issues; both important findings fixed). Known red: 6 tests in `tests/contract/test_auth_openapi.py` fail since `agy`'s spec commit `0ac7f22` added `/api/v1/audits` to `specs/openapi.yaml`; T040 rewrites them (384 other tests pass).
+**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 2 Foundational complete — T005–T012 done (`4c315ca`..`a836000` + review fix `b4ffd62`); next is Phase 3 / US1 (T013–T022, Red tests first).** Phase 2 added: 9 audit settings in `Settings` (`LOCAL_UPLOAD_DIR` defaults to `<OS temp>/uploads`; demo caps may not exceed standard caps); four `AUDIT_*` codes in `ErrorCode` (canonical enum order); `AuditJob`/`Anomaly` models whose enum columns are VARCHAR + CHECK built from `Literal` aliases (`AuditFileFormat`, `AuditJobStatus`, `AnomalyType`, `AnomalySeverity`, reused by `schemas/audit.py`) and `ck_audit_jobs_sample_ownership` (sample ⇔ `user_id IS NULL`); migration `0002` (applied to the dev DB); `schemas/audit.py` (JSON-Schema parity with the spec is unit-tested); `services/storage_service.py` (`LocalStorageProvider` keyed only by `upload_key(job_id, format)` = `<uuid>.csv|.xlsx`, atomic 0600 writes; `GCSStorageProvider` is a stub raising `NotImplementedError`, returned for staging/production); `frontend/src/types/audit.ts` + `AUDIT_*` in the frontend `ErrorCode` and `authApi`'s `KNOWN_ERROR_CODES`. Gates: 522 backend tests pass (1 POSIX-only skip), 107 frontend tests, ruff/format/mypy/eslint/tsc clean. Phase 2 was reviewed by a reviewer subagent (no critical; the CHECK-parity and `sql_in` quoting findings are fixed in `b4ffd62`).
+
+Phase 1 summary: T001–T004 (`af0ef3e`, `e40e4d1`, `fa2a55a`, `0ad95ad` + fix `[T003]`). Added pandas 2.3.3 / numpy 2.5.4 / openpyxl 3.1.5 / python-multipart 0.0.33 (+ pandas-stubs; mypy ignores missing imports for `openpyxl.*` only), upload/worker defaults in `.env.example`, `/tmp/uploads` (image: quantis-owned 0700; Compose: 256 MiB sticky tmpfs + `LOCAL_UPLOAD_DIR`), and `sample_data/demo_ledger_anomalies.csv`. That CSV's expected findings (Benford χ²=42.5993 on `amount`; IQR + Modified Z outliers at rows 55/56; exact dup row 62; partial dup rows 13/63 under both explicit and inferred keys; missing cells 58–60; formula cell row 61) are listed in the `[T003]` commit messages — turn them into a golden test when the engine lands. Phase 1 was reviewed by a reviewer subagent (no critical issues; both important findings fixed).
 
 Feature 001 history follows.
 
@@ -127,6 +129,8 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - `get_settings()` and `get_engine()`/`get_sessionmaker()` are `lru_cache`d; tests that change env must call `cache_clear()`.
 - `AuthError(error_code, detail, status_code=401, headers=None)` in `core/exceptions.py` is the way to raise `ErrorResponse` errors; `create_app()` renders it. `RequestValidationError` is rendered the same way (`VALIDATION_ERROR`).
 - `CORS_ORIGINS` is a JSON array in the environment (pydantic-settings decodes lists as JSON).
+- Never run two pytest processes that use `db_session` at once: each run drops and recreates the shared `quantis_test` database, so a partial run started during a full run breaks it with spurious failures and errors. The full suite takes ~8 minutes.
+- Alembic's `compare_metadata` ignores CHECK constraints; `test_migration_check_constraints_match_the_models` covers them by comparing a migrated DB with a `create_all` DB. Keep migrations' CHECK text in sync with `sql_in(...)` in the models.
 
 **Under-specified items to resolve before or during the relevant task**
 - *Rate limiter* (T024) is settled: in-memory per-instance sliding window, IP hash `sha256(f"{ip}:{JWT_SECRET_KEY}")` (`research.md:66`, `plan.md:41`); up to 2× burst under `max-instances=2` is accepted. The `X-Forwarded-For` first hop is client-spoofable and the key map is unbounded against rotating spoofed IPs; both are logged as known debt in `plan.md` (Complexity Tracking). The limiter lives on `app.state.demo_rate_limiter`, created per `create_app()`.
@@ -136,6 +140,12 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
+- *Feature 002 (from the Phase 2 review)*:
+  - T013/T040: `test_auth_openapi.py` no longer checks that `/openapi.json` publishes only spec'd schemas. `test_audits_openapi.py` should assert "generated components ⊆ canonical components ∪ {ErrorCode}" (watch for FastAPI's `Body_createAuditJob`, which the spec does name).
+  - T019/T028: nothing sweeps the upload dir. A crash leaves `.*.part` or `<uuid>.csv|xlsx` files, and the Compose tmpfs is 256 MiB. Add a startup sweep of stale files when the worker lands. `LocalStorageProvider` does not check ownership or permissions of an existing `LOCAL_UPLOAD_DIR` (fine in the container; a pre-created `/tmp/uploads` on a shared Linux host is not).
+  - T019: in staging/production `GCSStorageProvider` raises `NotImplementedError`, so uploads would 500. Return a clear error or fail at startup.
+  - T025/T028: turn NaN/Inf statistics into `None` before writing JSONB (Postgres rejects the `NaN` token). `column_name` is VARCHAR(255), so truncate sanitized headers and do not put joined key tuples in it.
+  - *For `agy`*: no 002 task implements the real GCS storage or the Cloud Tasks dispatcher that `plan.md`/`research.md` describe for production, and `GCS_UPLOAD_BUCKET` is not a setting yet.
 - *Pydantic gotcha*: in `Annotated[str, ...]` put `Field(pattern=..., max_length=...)` before a `BeforeValidator`; after it, Pydantic still enforces `pattern` but drops it from the generated JSON schema (breaks T048 parity). See `LoginEmail` in `schemas/auth.py`.
 - *Minor (polish)*: `describeError` rounds `Retry-After` up to whole minutes, so the 5-second pool-busy 429 reads "Try again in about 1 minute". `frontend/index.html` declares no favicon (the browser's `/favicon.ico` request 404s). The registered e-mail handed to `/` lives in router history state, so it re-appears (with the "Account created" notice) after a reload.
 - *For `agy`*: `ENV` still defaults to `local`, but `Settings` now fails fast when `K_SERVICE` (set by Cloud Run) is present with `ENV=local`, so a deploy that forgets `ENV` cannot start. Still set `ENV` explicitly in the Cloud Run spec.
