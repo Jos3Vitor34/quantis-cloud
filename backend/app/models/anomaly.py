@@ -5,8 +5,7 @@ from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.audit_job import sql_in
-from app.models.base import Base, CreatedAtMixin
+from app.models.base import Base, CreatedAtMixin, sql_in
 
 AnomalyType = Literal[
     "BENFORD_VIOLATION",

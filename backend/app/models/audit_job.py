@@ -18,15 +18,10 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.models.base import Base, TimestampMixin
+from app.models.base import Base, TimestampMixin, sql_in
 
 AuditFileFormat = Literal["CSV", "XLSX"]
 AuditJobStatus = Literal["PENDING", "PROCESSING", "COMPLETED", "FAILED"]
-
-
-def sql_in(column: str, values: tuple[str, ...]) -> str:
-    """CHECK body restricting a VARCHAR column to a closed set of literals."""
-    return f"{column} IN ({', '.join(repr(value) for value in values)})"
 
 
 class AuditJob(TimestampMixin, Base):

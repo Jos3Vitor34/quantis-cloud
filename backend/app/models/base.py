@@ -13,6 +13,12 @@ NAMING_CONVENTION = {
 }
 
 
+def sql_in(column: str, values: tuple[str, ...]) -> str:
+    """CHECK body restricting a VARCHAR column to a closed set of string literals."""
+    literals = ", ".join("'" + value.replace("'", "''") + "'" for value in values)
+    return f"{column} IN ({literals})"
+
+
 def utcnow() -> datetime:
     return datetime.now(UTC)
 

@@ -114,6 +114,40 @@ def test_migration_matches_models(scratch_database_url: str, alembic_config: Con
     assert _inspect_database(scratch_database_url, diff) == []
 
 
+def _check_constraints(conn: Connection) -> dict[str, dict[str, str]]:
+    inspector: Inspector = inspect(conn)
+    return {
+        table: {str(c["name"]): c["sqltext"] for c in inspector.get_check_constraints(table)}
+        for table in ("users", "refresh_tokens", "audit_jobs", "anomalies")
+    }
+
+
+def test_migration_check_constraints_match_the_models(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    # compare_metadata ignores CHECK constraints, and the test database is built from the
+    # models, so compare what PostgreSQL reflects for a migrated DB and a create_all DB.
+    command.upgrade(alembic_config, "head")
+    migrated = _inspect_database(scratch_database_url, _check_constraints)
+
+    name = f"quantis_models_{uuid.uuid4().hex[:12]}"
+    models_url = make_url(ADMIN_URL).set(database=name).render_as_string(hide_password=False)
+    _run_admin(f'CREATE DATABASE "{name}"')
+    try:
+
+        def create_and_reflect(conn: Connection) -> dict[str, dict[str, str]]:
+            Base.metadata.create_all(conn)
+            return _check_constraints(conn)
+
+        from_models = _inspect_database(models_url, create_and_reflect)
+    finally:
+        _run_admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+    assert len(migrated["audit_jobs"]) == 7
+    assert len(migrated["anomalies"]) == 3
+    assert migrated == from_models
+
+
 def _audit_schema(conn: Connection) -> dict[str, Any]:
     inspector: Inspector = inspect(conn)
     return {
