@@ -1,7 +1,13 @@
-"""Integration tests for the audit endpoints. Phase 3 (US1, T015): `POST /api/v1/audits`."""
+"""Integration tests for the audit endpoints.
+
+Phase 3 (US1, T015): `POST /api/v1/audits`. Phase 4 (US2, T024): the background audit it starts.
+httpx's ASGI transport returns only after background tasks finish, so a job is already audited
+when the upload response arrives.
+"""
 
 import io
 import uuid
+import zipfile
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,7 +21,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import create_access_token
-from app.models import AuditJob, User
+from app.models import Anomaly, AuditJob, User
+from app.schemas.audit import AuditMetadataSummary
+from app.services import audit_service
 from tests.utils import build_app
 
 AUDITS_PATH = "/api/v1/audits"
@@ -143,6 +151,17 @@ async def test_a_valid_upload_creates_a_pending_job_owned_by_the_user(
     assert job.is_sample is False
 
 
+@pytest.fixture
+def paused_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the background audit from running, to inspect a job as the upload left it."""
+
+    async def do_not_process(job_id: uuid.UUID) -> None:
+        return None
+
+    monkeypatch.setattr(audit_service, "process_audit_job", do_not_process)
+
+
+@pytest.mark.usefixtures("paused_worker")
 async def test_the_upload_is_stored_under_a_server_generated_key(
     client: httpx.AsyncClient, upload_dir: Path
 ) -> None:
@@ -540,3 +559,213 @@ async def test_an_unsupported_method_on_the_upload_route_is_a_405_error_response
     assert response.status_code == 405
     assert_error_envelope(response)
     assert "POST" in response.headers["allow"]
+
+
+# --- Background audit (US2, T024) --------------------------------------------------------------
+
+SAMPLE_LEDGER = Path(__file__).resolve().parents[3] / "sample_data" / "demo_ledger_anomalies.csv"
+
+
+async def reload_job(db_session: AsyncSession, job_id: str) -> AuditJob:
+    """The job as the worker left it (the worker wrote through its own session)."""
+    db_session.expire_all()
+    job = await db_session.get(AuditJob, uuid.UUID(job_id))
+    assert job is not None
+    return job
+
+
+async def job_anomalies(db_session: AsyncSession, job_id: str) -> list[Anomaly]:
+    result = await db_session.scalars(
+        select(Anomaly).where(Anomaly.audit_job_id == uuid.UUID(job_id))
+    )
+    return list(result)
+
+
+async def test_an_upload_is_audited_in_the_background(
+    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    session = await standard_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.csv", SAMPLE_LEDGER.read_bytes()
+    )
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "PENDING"
+    job = await reload_job(db_session, response.json()["id"])
+    assert job.status == "COMPLETED"
+    assert (job.row_count, job.column_count, job.anomaly_count) == (63, 7, 12)
+    assert job.error_message is None
+    assert job.completed_at is not None
+    summary = AuditMetadataSummary.model_validate(job.metadata_summary)
+    assert summary.sheet_name is None
+    assert summary.total_detected_anomalies == summary.persisted_anomaly_count == 12
+    assert summary.key_columns_used == ["invoice_id", "vendor_code", "invoice_date"]
+    assert summary.benford_analyses[0].status == "VIOLATION"
+    anomalies = await job_anomalies(db_session, response.json()["id"])
+    assert len(anomalies) == 12
+    [formula] = [a for a in anomalies if a.anomaly_type == "FORMULA_INJECTION"]
+    assert (formula.row_index, formula.column_name) == (61, "description")
+    assert formula.observed_value == "'=CMD|' /C calc'!A0"
+    assert stored_files(upload_dir) == []
+
+
+async def test_the_audit_uses_the_key_columns_saved_on_the_job(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client,
+        session["access_token"],
+        "ledger.csv",
+        SAMPLE_LEDGER.read_bytes(),
+        key_columns=" invoice_id , vendor_code ",
+    )
+
+    job = await reload_job(db_session, response.json()["id"])
+    assert job.status == "COMPLETED"
+    summary = AuditMetadataSummary.model_validate(job.metadata_summary)
+    assert summary.key_columns_used == ["invoice_id", "vendor_code"]
+
+
+async def test_an_xlsx_upload_records_the_audited_sheet(
+    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.xlsx", xlsx_bytes(), XLSX_MIME
+    )
+
+    job = await reload_job(db_session, response.json()["id"])
+    assert job.status == "COMPLETED"
+    assert (job.row_count, job.column_count) == (1, 2)
+    assert AuditMetadataSummary.model_validate(job.metadata_summary).sheet_name == "Sheet"
+    assert stored_files(upload_dir) == []
+
+
+def header_only_xlsx() -> bytes:
+    workbook = Workbook()
+    workbook.active.append(["invoice_id", "amount"])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def unreadable_xlsx() -> bytes:
+    """Passes the upload's container checks, but is no workbook openpyxl can load."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("[Content_Types].xml", "not xml")
+        archive.writestr("xl/worksheets/sheet1.xml", "not xml either")
+    return buffer.getvalue()
+
+
+async def assert_failed(
+    db_session: AsyncSession, upload_dir: Path, job_id: str, message: str
+) -> AuditJob:
+    job = await reload_job(db_session, job_id)
+    assert job.status == "FAILED"
+    assert job.error_message == message
+    assert job.completed_at is not None
+    assert (job.row_count, job.column_count, job.metadata_summary) == (None, None, None)
+    assert await job_anomalies(db_session, job_id) == []
+    assert stored_files(upload_dir) == []
+    return job
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "mime"),
+    [
+        pytest.param("ledger.csv", b"invoice_id,amount\n,\n", CSV_MIME, id="csv-blank-row"),
+        pytest.param("ledger.xlsx", header_only_xlsx(), XLSX_MIME, id="xlsx-header-only"),
+    ],
+)
+async def test_a_table_without_data_rows_fails(
+    filename: str,
+    content: bytes,
+    mime: str,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    upload_dir: Path,
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(client, session["access_token"], filename, content, mime)
+
+    assert response.status_code == 202
+    await assert_failed(
+        db_session, upload_dir, response.json()["id"], "The spreadsheet has no data rows."
+    )
+
+
+@pytest.fixture
+def small_row_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_ROWS_STANDARD", "3")
+    monkeypatch.setenv("MAX_ROWS_DEMO", "2")
+    get_settings.cache_clear()
+
+
+@pytest.mark.usefixtures("small_row_limits")
+@pytest.mark.parametrize(
+    ("tier", "rows", "message"),
+    [
+        (
+            "standard",
+            4,
+            "Spreadsheet exceeds the maximum allowed row limit of 3 rows for standard accounts.",
+        ),
+        (
+            "demo",
+            3,
+            "Spreadsheet exceeds the maximum allowed row limit of 2 rows for demo sessions.",
+        ),
+    ],
+)
+async def test_a_table_over_the_tier_row_limit_fails(
+    tier: str,
+    rows: int,
+    message: str,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    upload_dir: Path,
+) -> None:
+    session = await (demo_session(client) if tier == "demo" else standard_session(client))
+    content = b"invoice_id,amount\n" + b"".join(b"INV-%d,1\n" % i for i in range(rows))
+
+    response = await post_upload(client, session["access_token"], "ledger.csv", content)
+
+    assert response.status_code == 202
+    await assert_failed(db_session, upload_dir, response.json()["id"], message)
+
+
+@pytest.mark.usefixtures("small_row_limits")
+async def test_a_table_at_the_tier_row_limit_completes(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.csv", b"invoice_id,amount\nA,1\nB,2\n"
+    )
+
+    assert (await reload_job(db_session, response.json()["id"])).status == "COMPLETED"
+
+
+async def test_an_unreadable_workbook_fails_with_a_user_safe_message(
+    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.xlsx", unreadable_xlsx(), XLSX_MIME
+    )
+
+    assert response.status_code == 202
+    await assert_failed(
+        db_session,
+        upload_dir,
+        response.json()["id"],
+        "The spreadsheet could not be read. Check that it is a valid .csv or .xlsx file.",
+    )

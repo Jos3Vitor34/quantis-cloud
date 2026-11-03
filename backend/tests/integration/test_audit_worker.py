@@ -1,0 +1,179 @@
+"""Integration tests for the background audit worker, `audit_service.process_audit_job` (T024).
+
+The worker opens its own sessions; `tests/conftest.py` binds them to the test's connection.
+"""
+
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.models import Anomaly, AuditJob, User
+from app.services import audit_service, statistical_engine
+from app.services.storage_service import LocalStorageProvider, upload_key
+
+VALID_CSV = b"invoice_id,amount\nINV-1,10\nINV-2,\n"
+GENERIC_FAILURE = "The audit could not be completed because of an internal error. Try again later."
+
+
+@pytest.fixture(autouse=True)
+def upload_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "uploads"
+    monkeypatch.setenv("LOCAL_UPLOAD_DIR", str(directory))
+    get_settings.cache_clear()
+    return directory
+
+
+async def pending_job(
+    db_session: AsyncSession, upload_dir: Path, content: bytes | None = VALID_CSV
+) -> AuditJob:
+    user = User(email=f"worker-{uuid.uuid4().hex[:8]}@quantis.io", hashed_password="x")
+    db_session.add(user)
+    await db_session.flush()
+    job = AuditJob(
+        user_id=user.id,
+        filename="ledger.csv",
+        file_format="CSV",
+        file_size_bytes=len(content or b"x"),
+        status="PENDING",
+    )
+    db_session.add(job)
+    await db_session.commit()
+    if content is not None:
+        await LocalStorageProvider(upload_dir).save(upload_key(job.id, "CSV"), content)
+    return job
+
+
+def stored_files(directory: Path) -> list[Path]:
+    return sorted(directory.iterdir()) if directory.exists() else []
+
+
+async def reload(db_session: AsyncSession, job: AuditJob) -> AuditJob:
+    db_session.expire_all()
+    fresh = await db_session.get(AuditJob, job.id)
+    assert fresh is not None
+    return fresh
+
+
+async def anomaly_count(db_session: AsyncSession, job: AuditJob) -> int:
+    query = select(func.count()).select_from(Anomaly).where(Anomaly.audit_job_id == job.id)
+    return await db_session.scalar(query) or 0
+
+
+async def test_a_pending_job_is_completed_and_its_upload_removed(
+    db_session: AsyncSession, upload_dir: Path
+) -> None:
+    job = await pending_job(db_session, upload_dir)
+
+    await audit_service.process_audit_job(job.id)
+
+    job = await reload(db_session, job)
+    assert job.status == "COMPLETED"
+    assert (job.row_count, job.column_count, job.anomaly_count) == (2, 2, 1)
+    assert await anomaly_count(db_session, job) == 1
+    assert stored_files(upload_dir) == []
+
+
+async def test_processing_a_job_twice_does_nothing_the_second_time(
+    db_session: AsyncSession, upload_dir: Path
+) -> None:
+    job = await pending_job(db_session, upload_dir)
+    await audit_service.process_audit_job(job.id)
+    completed_at = (await reload(db_session, job)).completed_at
+
+    await audit_service.process_audit_job(job.id)
+
+    job = await reload(db_session, job)
+    assert job.status == "COMPLETED"
+    assert job.completed_at == completed_at
+    assert await anomaly_count(db_session, job) == 1
+
+
+async def test_an_unknown_job_id_is_ignored() -> None:
+    await audit_service.process_audit_job(uuid.uuid4())
+
+
+async def test_a_job_that_is_not_pending_is_left_alone(
+    db_session: AsyncSession, upload_dir: Path
+) -> None:
+    job = await pending_job(db_session, upload_dir)
+    job.status = "PROCESSING"  # another worker owns it
+    await db_session.commit()
+
+    await audit_service.process_audit_job(job.id)
+
+    assert (await reload(db_session, job)).status == "PROCESSING"
+    assert len(stored_files(upload_dir)) == 1
+
+
+async def test_an_unexpected_error_fails_the_job_without_leaking_details(
+    db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def explode(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("connection string postgres://secret")
+
+    monkeypatch.setattr(statistical_engine, "audit_spreadsheet", explode)
+    job = await pending_job(db_session, upload_dir)
+
+    await audit_service.process_audit_job(job.id)
+
+    job = await reload(db_session, job)
+    assert job.status == "FAILED"
+    assert job.error_message == GENERIC_FAILURE
+    assert job.completed_at is not None
+    assert stored_files(upload_dir) == []
+
+
+async def test_a_missing_upload_fails_the_job(db_session: AsyncSession, upload_dir: Path) -> None:
+    job = await pending_job(db_session, upload_dir, content=None)
+
+    await audit_service.process_audit_job(job.id)
+
+    job = await reload(db_session, job)
+    assert job.status == "FAILED"
+    assert job.error_message == "The uploaded file is no longer available. Upload it again."
+
+
+async def test_the_engine_runs_off_the_event_loop_thread(
+    db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    threads: list[threading.Thread] = []
+    real_audit = statistical_engine.audit_spreadsheet
+
+    def recording_audit(*args: Any, **kwargs: Any) -> statistical_engine.AuditOutcome:
+        threads.append(threading.current_thread())
+        return real_audit(*args, **kwargs)
+
+    monkeypatch.setattr(statistical_engine, "audit_spreadsheet", recording_audit)
+    job = await pending_job(db_session, upload_dir)
+
+    await audit_service.process_audit_job(job.id)
+
+    assert threads
+    assert threads[0] is not threading.main_thread()
+    assert (await reload(db_session, job)).status == "COMPLETED"
+
+
+async def test_the_demo_row_limit_applies_to_demo_users(
+    db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MAX_ROWS_DEMO", "1")
+    get_settings.cache_clear()
+    job = await pending_job(db_session, upload_dir)
+    user = await db_session.get(User, job.user_id)
+    assert user is not None
+    user.is_demo = True
+    await db_session.commit()
+
+    await audit_service.process_audit_job(job.id)
+
+    job = await reload(db_session, job)
+    assert job.status == "FAILED"
+    assert job.error_message == (
+        "Spreadsheet exceeds the maximum allowed row limit of 1 rows for demo sessions."
+    )

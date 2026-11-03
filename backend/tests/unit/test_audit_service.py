@@ -1,6 +1,9 @@
 """Unit tests for `audit_service.create_audit_job` paths that need no database."""
 
+import asyncio
 import io
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, cast
@@ -11,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models import User
-from app.services.audit_service import create_audit_job
+from app.services.audit_service import create_audit_job, run_in_worker_slot
 from app.services.storage_service import LocalStorageProvider
 
 VALID_CSV = b"invoice_id,amount\nINV-001,125.50\n"
@@ -81,3 +84,33 @@ async def test_no_job_is_added_when_the_upload_cannot_be_stored() -> None:
         )
 
     assert session.added == []
+
+
+# --- Background worker slots (US2, T028) -------------------------------------------------------
+
+
+async def test_audits_run_in_threads_at_most_audit_worker_concurrency_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUDIT_WORKER_CONCURRENCY", "2")
+    get_settings.cache_clear()
+    lock = threading.Lock()
+    running = peak = 0
+    threads: set[threading.Thread] = set()
+
+    def work(n: int) -> int:
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+            threads.add(threading.current_thread())
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+        return n * 2
+
+    results = await asyncio.gather(*(run_in_worker_slot(work, n) for n in range(6)))
+
+    assert results == [0, 2, 4, 6, 8, 10]
+    assert peak == 2
+    assert threading.main_thread() not in threads

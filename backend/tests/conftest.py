@@ -16,7 +16,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
@@ -78,7 +78,9 @@ def test_database() -> Iterator[str]:
 
 
 @pytest.fixture
-async def db_session(test_database: str) -> AsyncIterator[AsyncSession]:
+async def db_session(
+    test_database: str, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[AsyncSession]:
     engine = create_async_engine(test_database, poolclass=NullPool)
     async with engine.connect() as connection:
         transaction = await connection.begin()
@@ -87,6 +89,12 @@ async def db_session(test_database: str) -> AsyncIterator[AsyncSession]:
             expire_on_commit=False,
             join_transaction_mode="create_savepoint",
         )
+        # The background audit worker opens its own sessions (research.md section 1). Bind them
+        # to this connection too, so they see the test's rows and are rolled back with them.
+        worker_sessions = async_sessionmaker(
+            bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
+        )
+        monkeypatch.setattr("app.services.audit_service.get_sessionmaker", lambda: worker_sessions)
         try:
             yield session
         finally:
