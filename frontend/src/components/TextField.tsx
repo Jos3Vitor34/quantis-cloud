@@ -3,18 +3,19 @@ import { forwardRef } from "react";
 interface TextFieldProps {
   id: string;
   label: string;
-  type: "email" | "password";
+  type: "email" | "password" | "text";
   autoComplete: string;
   value: string;
   onChange: (value: string) => void;
   /** Always-visible guidance, read out with the field. */
   hint?: string;
   error?: string;
+  maxLength?: number;
 }
 
 /** A labelled input whose error and hint are exposed as its accessible description. */
 export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function TextField(
-  { id, label, type, autoComplete, value, onChange, hint, error },
+  { id, label, type, autoComplete, value, onChange, hint, error, maxLength },
   ref,
 ) {
   const errorId = `${id}-error`;
@@ -34,6 +35,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
         name={id}
         type={type}
         autoComplete={autoComplete}
+        maxLength={maxLength}
         value={value}
         onChange={(event) => {
           onChange(event.target.value);

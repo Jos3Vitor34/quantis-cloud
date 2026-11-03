@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { Navigate } from "react-router-dom";
 
+import { AuditUploadForm } from "../components/AuditUploadForm";
 import { DemoSessionBanner } from "../components/DemoSessionBanner";
 import { useAuth } from "../context/AuthContext";
 
-/** Placeholder landing page; the preloaded sample audits arrive with the audit features. */
+/** Landing page after sign-in. The job list and reports arrive with US3 (T038). */
 export function WorkspacePage() {
   const { session, signOut } = useAuth();
   const [signingOut, setSigningOut] = useState(false);
@@ -46,11 +47,11 @@ export function WorkspacePage() {
           {session.user.is_demo ? "Sample audit workspace" : "Your workspace"}
         </h1>
         <p className="mt-4 max-w-[60ch] leading-relaxed">
-          Signed in as <span className="font-medium break-all">{session.user.email}</span>.{" "}
-          {session.user.is_demo
-            ? "The preloaded sample audits will open here once audit jobs are available."
-            : "Your audits will appear here once audit jobs are available."}
+          Signed in as <span className="font-medium break-all">{session.user.email}</span>.
         </p>
+        <div className="mt-10 border-t border-rule pt-8">
+          <AuditUploadForm isDemo={session.user.is_demo} />
+        </div>
       </main>
     </>
   );
