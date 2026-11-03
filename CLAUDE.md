@@ -59,11 +59,20 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-03)
 
-**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 3 / US1 complete — T013–T022 done (`c589078`..`17fb372` + review fixes `5e6ffef`, `b3c798d`); next is Phase 4 / US2 (T023–T029, Red tests first). Do not start it without the user's go-ahead.** Phase 3 added `POST /api/v1/audits` (`createAuditJob`, 202 `AuditJobResponse`):
+**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 3 / US1 complete — T013–T022 done (`c589078`..`17fb372` + review fixes `5e6ffef`, `b3c798d`), plus the post-Phase 3 sync T022a–T022b (`agy`'s spec commit `9e6d45d`, Red `365e31f`, then Green); next is Phase 4 / US2 (T023–T029, Red tests first). Do not start it without the user's go-ahead.**
+
+T022b added three things:
+- The formula exemptions below.
+- `AuditJob.key_columns`: `JSONB(none_as_null=True)`, nullable, added in place to migration `0002`. `audit_service.parse_key_columns` splits the form field on commas, trims, drops empties, and returns `None` when nothing is left. The value is stored as SQL `NULL`, not JSON `null`.
+- A `StarletteHTTPException` handler in `create_app()`: malformed multipart (400), 404 and 405 now return `ErrorResponse` with `error_code="VALIDATION_ERROR"` (the code `agy` chose), and `exc.headers` (e.g. `Allow`) is kept.
+
+T022b gates: 704 backend tests pass (1 POSIX-only skip), and ruff, ruff format and mypy are clean. The frontend was not touched.
+
+Phase 3 added `POST /api/v1/audits` (`createAuditJob`, 202 `AuditJobResponse`):
 - `services/file_validator.py`:
   - `validate_uploaded_spreadsheet` reads the upload in 64 KiB chunks up to the tier cap and returns 413 `AUDIT_FILE_TOO_LARGE` past it.
   - It then checks, in a worker thread: the extension of the sanitized basename; for CSV, magic bytes and C0 control bytes in the first 4 KiB, plus a header row and a data row; for XLSX, the `PK\x03\x04` signature, `[Content_Types].xml` and `xl/worksheets/sheet*.xml`, and declared uncompressed size ≤ 250 MiB. Any failure is 422 `AUDIT_FILE_INVALID`.
-  - It also holds `sanitize_filename`, `sanitize_headers`, `is_formula_injection` and `neutralize_formula_value`. `sanitize_headers` is case-preserving `_2`/`_3` dedup in linear time, with a `column_{i}` fallback, `'`-prefixed formula headers (domain.md) and 255-char names. Signed numbers and currency (`-$1,200.00`, `+12.5%`) are exempt from formula detection; a bare `-` is flagged.
+  - It also holds `sanitize_filename`, `sanitize_headers`, `is_formula_injection` and `neutralize_formula_value`. `sanitize_headers` is case-preserving `_2`/`_3` dedup in linear time, with a `column_{i}` fallback, `'`-prefixed formula headers (domain.md) and 255-char names. Signed numbers and currency (`-$1,200.00`, `+12.5%`, also with whitespace after the sign: `- 125.50`) and lone `-`/`+` zero-balance placeholders (also whitespace-padded) are exempt from formula detection (T022b); `--125`, `-2+3`, `- cmd` are flagged.
 - `core/upload_guard.py`: `UploadBodySizeGuard` answers `POST /api/v1/audits` with 413 before multipart parsing once Content-Length, or the streamed bytes, exceed the standard cap + 64 KiB. FastAPI spools the whole form before any dependency runs, so this is the only pre-auth bound.
 - `enforce_audit_upload_rate_limit`: 20/h/IP, every attempt counts, `app.state.audit_upload_rate_limiter`.
 - `audit_service.create_audit_job`: validates, saves under `upload_key`, then commits the PENDING job. The file is deleted if the commit fails.
@@ -108,7 +117,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 | 5 US3 (P3) | T040–T047 | 8 / 8 ✅ | Refresh rotation (row-locked, single use) + idempotent logout: tests → schemas → service → endpoints → 401 interceptor + server-side sign-out |
 | 6 Polish | T048–T051 | 4 / 4 ✅ | OpenAPI parity test, backend and frontend quality gates, full test run, quickstart validation |
 
-**Next action**: resolve the open 404/405 `error_code` question with `agy` (the spec's `ErrorCode` enum has no code for them), then start the next feature spec. `README.md` now holds the setup, test and API summary.
+**Next action (001, done)**: the 404/405 `error_code` question was resolved in feature 002 (T022b: `VALIDATION_ERROR`). `README.md` now holds the setup, test and API summary.
 
 ## 7. Contract Digest (verify against `specs/` before coding)
 
@@ -156,23 +165,18 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
 - *Feature 002 (from the Phase 2 review)*:
   - T019/T028: nothing sweeps the upload dir. A crash leaves `.*.part` or `<uuid>.csv|xlsx` files, and the Compose tmpfs is 256 MiB. Add a startup sweep of stale files when the worker lands. `LocalStorageProvider` does not check ownership or permissions of an existing `LOCAL_UPLOAD_DIR` (fine in the container; a pre-created `/tmp/uploads` on a shared Linux host is not).
-  - Staging/production: `GCSStorageProvider` raises `NotImplementedError`, so a valid upload there is an unstructured 500. This is the boundary `agy` ratified; it was left as is in Phase 3. If `agy` wants a structured error, the spec needs a status/code for it, because 503 is not in the contract.
+  - Staging/production: `GCSStorageProvider` raises `NotImplementedError`, so a valid upload there is an unstructured 500. This is the boundary `agy` ratified. Per the post-Phase 3 sync, the cloud storage milestone will map it to 503, which `openapi.yaml` does not list yet.
   - T025/T028: turn NaN/Inf statistics into `None` before writing JSONB (Postgres rejects the `NaN` token). `column_name` is VARCHAR(255), so truncate sanitized headers and do not put joined key tuples in it.
 - *Feature 002 (from Phase 3)*:
-  - T028/T029: `key_columns` is validated (≤ 1000 chars) but not used, because `AuditJob` has no column for it and `process_audit_job(job_id)` takes only the id. Pass it to the background task (`add_task(process_audit_job, job.id, key_columns)`) and record what was used in `metadata_summary.key_columns_used`, or ask `agy` for a column if restarts must not lose it. T018's "schedules background execution" also moved to T029. Until then, jobs stay PENDING forever, and PENDING jobs created before T029 are never picked up.
+  - T027/T028: `key_columns` is now stored on `AuditJob` (T022b). The worker takes only `job_id`, reads `job.key_columns`, and records what was used in `metadata_summary.key_columns_used`. T018's "schedules background execution" moved to T029. Until T029 lands, jobs stay PENDING forever, and PENDING jobs created before it are never picked up.
+  - Dev DB: migration `0002` was edited in place to add `key_columns`. A database that applied the old `0002` needs `alembic downgrade 0001` then `alembic upgrade head` (this drops its audit rows).
   - Phase 4 engine: reuse `sanitize_headers` / `is_formula_injection` / `neutralize_formula_value` from `file_validator.py`. Consider a maximum column count (none is specified).
   - Memory: an accepted upload is held about 3× (the spooled temp file, the bytes in memory, and the tmpfs copy). Storage write errors (e.g. ENOSPC once the 256 MiB tmpfs fills) are bare 500s.
-  - *For `agy`*:
-    - spec.md's edge case shows lowercased dedup (`amount`, `amount_2`), while tasks.md and research.md say case-preserving `Amount_2`. The build follows tasks.md.
-    - research.md §3 says formula headers are stripped, while domain.md says they are prefixed with `'`. The build follows domain.md.
-    - Should a lone `-`/`+` (common "nil" placeholders in ledgers) count as `FORMULA_INJECTION` (CRITICAL)? The literal rule says yes. Thousands of them could crowd the 1,000 persisted rows.
-    - Malformed multipart bodies get FastAPI's 400 `{"detail": ...}` with no `error_code`. This is the same class as the 404/405 question.
   - *Minor*: audit errors are raised as `AuthError`, which works but is now misnamed. A 25 MB upload slower than 120 s times out client-side, though the server may still create the job, so a retry duplicates it.
   - *For `agy`*: no 002 task implements the real GCS storage or the Cloud Tasks dispatcher that `plan.md`/`research.md` describe for production, and `GCS_UPLOAD_BUCKET` is not a setting yet.
 - *Pydantic gotcha*: in `Annotated[str, ...]` put `Field(pattern=..., max_length=...)` before a `BeforeValidator`; after it, Pydantic still enforces `pattern` but drops it from the generated JSON schema (breaks T048 parity). See `LoginEmail` in `schemas/auth.py`.
 - *Minor (polish)*: `describeError` rounds `Retry-After` up to whole minutes, so the 5-second pool-busy 429 reads "Try again in about 1 minute". `frontend/index.html` declares no favicon (the browser's `/favicon.ico` request 404s). The registered e-mail handed to `/` lives in router history state, so it re-appears (with the "Account created" notice) after a reload.
 - *For `agy`*: `ENV` still defaults to `local`, but `Settings` now fails fast when `K_SERVICE` (set by Cloud Run) is present with `ENV=local`, so a deploy that forgets `ENV` cannot start. Still set `ENV` explicitly in the Cloud Run spec.
-- *404/405 `error_code` parity (for `agy`)*: FastAPI's default 404/405 bodies are `{"detail": ...}` with no `error_code`, and the closed `ErrorCode` enum in `openapi.yaml` has no value for them. Either add a code to the spec (both copies) or document these as outside the contract; the builder did not guess.
 - *Session UX (polish)*: a reload loses the in-memory session (accepted, see `plan.md` debt). When a renewal is refused the user is sent back to `/` with no explanation ("Your session has ended" notice is not built). Refresh tokens (standard users: one per login and per rotation) are revoked or expired but never deleted. `refresh_session` does not revoke the rest of the token family when a rotated token is replayed (single-use only, as specified).
 - *For `agy`*: expired demo users and their refresh tokens are never deleted (escalated at the Phase 3 review; no 001 task covers it). The first `POST /demo` after a server start took ~2.4s locally (lazy engine/connection plus Argon2), close to the 3s target, and a Cloud Run + Neon cold start will exceed it; the frontend times out at 15s.
 - *Optional hardening (reviewer minor)*: no DB CHECK enforces the non-empty Argon2id `hashed_password` (the other reviewer items — `iat` leeway, `ErrorCode` in `core`, engine disposal on shutdown — landed in `0b3ceaf`).
