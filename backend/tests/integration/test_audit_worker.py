@@ -3,14 +3,15 @@
 The worker opens its own sessions; `tests/conftest.py` binds them to the test's connection.
 """
 
+import asyncio
 import threading
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.models import Anomaly, AuditJob, User
@@ -178,3 +179,80 @@ async def test_the_demo_row_limit_applies_to_demo_users(
     assert job.error_message == (
         "Spreadsheet exceeds the maximum allowed row limit of 1 rows for demo sessions."
     )
+
+
+# --- Review fixes: connection use and terminal states -------------------------------------------
+
+
+async def test_no_database_transaction_is_held_while_the_engine_runs(
+    db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The test-bound factory installed by conftest.
+    sessions: async_sessionmaker[AsyncSession] = cast(Any, audit_service).get_sessionmaker()
+    opened: list[AsyncSession] = []
+
+    def recording_sessions() -> Any:
+        def open_session() -> AsyncSession:
+            session = sessions()
+            opened.append(session)
+            return session
+
+        return open_session
+
+    held_during_engine: list[bool] = []
+    real_audit = statistical_engine.audit_spreadsheet
+
+    def recording_audit(*args: Any, **kwargs: Any) -> statistical_engine.AuditOutcome:
+        held_during_engine.append(any(s.in_transaction() for s in opened))
+        return real_audit(*args, **kwargs)
+
+    monkeypatch.setattr(audit_service, "get_sessionmaker", recording_sessions)
+    monkeypatch.setattr(statistical_engine, "audit_spreadsheet", recording_audit)
+    job = await pending_job(db_session, upload_dir)
+
+    await audit_service.process_audit_job(job.id)
+
+    assert opened
+    assert held_during_engine == [False]
+    assert (await reload(db_session, job)).status == "COMPLETED"
+
+
+async def test_a_cancelled_audit_fails_the_job_and_removes_the_upload(
+    db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_audit(*args: Any, **kwargs: Any) -> None:
+        started.set()
+        release.wait(timeout=10)
+        raise RuntimeError("never reached in time")
+
+    monkeypatch.setattr(statistical_engine, "audit_spreadsheet", blocking_audit)
+    job = await pending_job(db_session, upload_dir)
+
+    task = asyncio.create_task(audit_service.process_audit_job(job.id))
+    assert await asyncio.to_thread(started.wait, 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    release.set()
+
+    job = await reload(db_session, job)
+    assert job.status == "FAILED"
+    assert job.error_message == "The audit was interrupted. Upload the spreadsheet again."
+    assert stored_files(upload_dir) == []
+
+
+async def test_a_database_error_while_claiming_does_not_escape_or_remove_the_upload(
+    db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken_sessions() -> Any:
+        raise ConnectionError("database unavailable")
+
+    job = await pending_job(db_session, upload_dir)
+    monkeypatch.setattr(audit_service, "get_sessionmaker", broken_sessions)
+
+    await audit_service.process_audit_job(job.id)
+
+    assert len(stored_files(upload_dir)) == 1

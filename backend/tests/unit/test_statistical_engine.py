@@ -7,6 +7,10 @@ rows counted from the line after the header.
 import io
 import json
 import math
+import re
+import time
+import tracemalloc
+import zipfile
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
@@ -837,3 +841,73 @@ def test_repeated_runs_are_bit_for_bit_identical() -> None:
     assert json.dumps(first.metadata_summary.model_dump(mode="json")) == json.dumps(
         second.metadata_summary.model_dump(mode="json")
     )
+
+
+# --- Review fixes: workbook dimensions, NA tokens, bounded memory -----------------------------
+
+
+def with_dimension(content: bytes, ref: str) -> bytes:
+    """Rewrite the first worksheet's declared <dimension> (writers can get it wrong)."""
+    source = zipfile.ZipFile(io.BytesIO(content))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                data = re.sub(rb'<dimension ref="[^"]*"', f'<dimension ref="{ref}"'.encode(), data)
+            target.writestr(item, data)
+    return buffer.getvalue()
+
+
+def ledger_xlsx(rows: int) -> bytes:
+    return xlsx_bytes({"Data": [["id", "amount"], *([f"R{i}", i] for i in range(rows))]})
+
+
+def test_a_stale_xlsx_dimension_does_not_truncate_the_sheet() -> None:
+    outcome = audit_xlsx(with_dimension(ledger_xlsx(50), "A1:B3"))
+
+    assert (outcome.row_count, outcome.column_count) == (50, 2)
+
+
+def test_an_oversized_xlsx_dimension_does_not_pad_rows() -> None:
+    started = time.perf_counter()
+
+    outcome = audit_xlsx(with_dimension(ledger_xlsx(200), "A1:XFD2000"))
+
+    assert (outcome.row_count, outcome.column_count) == (200, 2)
+    assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize(
+    "token", ["N/A", "NA", "NULL", "null", "NaN", "nan", "#N/A", "None", "<NA>"]
+)
+def test_na_tokens_are_missing_values(token: str) -> None:
+    outcome = audit(f"id,amount\nA,10\nB,{token}\nC,30\n")
+
+    profile = outcome.metadata_summary.columns[1]
+    assert profile.inferred_type == "NUMERIC"
+    assert profile.missing_count == 1
+    [missing] = of_type(outcome, "MISSING_VALUE")
+    assert (missing.row_index, missing.column_name) == (2, "amount")
+
+
+def test_na_tokens_in_headers_are_kept_as_names() -> None:
+    assert audit("NA,amount\nA,1\n").metadata_summary.sanitized_headers == ["NA", "amount"]
+
+
+def test_many_findings_are_audited_in_bounded_memory() -> None:
+    # 5,000 rows x 40 columns, blank after the first row: 4,999 x 39 = 194,961 MISSING_VALUE
+    # findings, of which 1,000 are kept.
+    header = "id," + ",".join(f"c{i}" for i in range(39)) + "\n"
+    first = "R0," + ",".join("x" for _ in range(39)) + "\n"
+    rest = "".join(f"R{i}" + "," * 39 + "\n" for i in range(1, 5_000))
+    tracemalloc.start()
+    try:
+        outcome = audit(header + first + rest)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert outcome.total_anomalies == 4_999 * 39
+    assert len(outcome.anomalies) == 1_000
+    assert peak < 16 * 1024 * 1024  # about 5 MiB measured; 47 MiB before streaming
