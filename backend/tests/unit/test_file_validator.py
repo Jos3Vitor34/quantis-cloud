@@ -1,6 +1,7 @@
 """Unit tests for synchronous upload validation and header/formula sanitization (T014)."""
 
 import io
+import time
 import zipfile
 from typing import Any
 
@@ -422,3 +423,16 @@ def test_non_string_cells_are_never_formula_injection(value: object) -> None:
 )
 def test_neutralize_formula_value_prefixes_only_formula_triggers(value: str, expected: str) -> None:
     assert neutralize_formula_value(value) == expected
+
+
+def test_many_identical_headers_are_disambiguated_in_linear_time() -> None:
+    # A 5 MB CSV header of "a,a,a,..." has millions of columns; quadratic suffix probing
+    # took 23 s for 20,000 of them.
+    started = time.perf_counter()
+    headers = sanitize_headers(["a"] * 50_000)
+    elapsed = time.perf_counter() - started
+
+    assert headers[:3] == ["a", "a_2", "a_3"]
+    assert headers[-1] == "a_50000"
+    assert len(set(headers)) == 50_000
+    assert elapsed < 5

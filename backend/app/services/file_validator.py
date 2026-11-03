@@ -7,6 +7,7 @@ domain invariants: headers are trimmed, given fallback names, neutralized and di
 cells starting with `=`, `+`, `-` or `@` (other than signed numbers) are prefixed with `'`.
 """
 
+import asyncio
 import io
 import math
 import re
@@ -159,10 +160,11 @@ async def validate_uploaded_spreadsheet(
     content = await _read_bounded(upload, max_bytes)
     if not content:
         raise _invalid("The file is empty.")
+    # Scanning up to 25 MB (or a large ZIP directory) would stall the event loop.
     if file_format == "CSV":
-        _check_csv(content)
+        await asyncio.to_thread(_check_csv, content)
     else:
-        _check_xlsx(content, max_uncompressed_bytes)
+        await asyncio.to_thread(_check_xlsx, content, max_uncompressed_bytes)
     return ValidatedUpload(filename=filename, file_format=file_format, content=content)
 
 
@@ -191,17 +193,26 @@ def _header_text(raw: object) -> str:
 def sanitize_headers(raw_headers: Sequence[object]) -> list[str]:
     """Trim, fall back to `column_{i}`, neutralize formulas and disambiguate with `_2`, `_3`..."""
     taken: set[str] = set()
+    # Next suffix to try per base name. Every `name_k` below it is already taken, so probing
+    # resumes there instead of at `_2` (a header of 50,000 identical names stays linear).
+    next_copy: dict[str, int] = {}
     headers: list[str] = []
     for position, raw in enumerate(raw_headers, start=1):
         name = _header_text(raw)
         if not name or _PANDAS_PLACEHOLDER.fullmatch(name):
             name = f"column_{position}"
         name = neutralize_formula_value(name)[:MAX_HEADER_LENGTH]
-        candidate, copy = name, 2
-        while candidate in taken:
-            suffix = f"_{copy}"
-            candidate = name[: MAX_HEADER_LENGTH - len(suffix)] + suffix
-            copy += 1
+        candidate = name
+        if candidate in taken:
+            copy = next_copy.get(name, 2)
+            while (candidate := _with_suffix(name, copy)) in taken:
+                copy += 1
+            next_copy[name] = copy + 1
         taken.add(candidate)
         headers.append(candidate)
     return headers
+
+
+def _with_suffix(name: str, copy: int) -> str:
+    suffix = f"_{copy}"
+    return name[: MAX_HEADER_LENGTH - len(suffix)] + suffix

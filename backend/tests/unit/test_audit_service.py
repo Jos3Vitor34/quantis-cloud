@@ -1,0 +1,83 @@
+"""Unit tests for `audit_service.create_audit_job` paths that need no database."""
+
+import io
+import uuid
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from fastapi import UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.models import User
+from app.services.audit_service import create_audit_job
+from app.services.storage_service import LocalStorageProvider
+
+VALID_CSV = b"invoice_id,amount\nINV-001,125.50\n"
+
+
+class FailingCommitSession:
+    """Stands in for AsyncSession: accepts the job, then fails to commit it."""
+
+    def __init__(self) -> None:
+        self.added: list[Any] = []
+
+    def add(self, instance: Any) -> None:
+        self.added.append(instance)
+
+    async def commit(self) -> None:
+        raise RuntimeError("database unavailable")
+
+
+def stored_files(directory: Path) -> list[Path]:
+    return list(directory.iterdir())
+
+
+def standard_user() -> User:
+    return User(id=uuid.uuid4(), email="analyst@quantis.io", hashed_password="x", is_demo=False)
+
+
+async def test_the_stored_upload_is_removed_when_the_job_cannot_be_committed(
+    tmp_path: Path,
+) -> None:
+    storage = LocalStorageProvider(tmp_path)
+    session = FailingCommitSession()
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        await create_audit_job(
+            cast(AsyncSession, session),
+            user=standard_user(),
+            upload=UploadFile(io.BytesIO(VALID_CSV), filename="ledger.csv"),
+            storage=storage,
+            settings=get_settings(),
+        )
+
+    assert len(session.added) == 1
+    assert stored_files(tmp_path) == []
+
+
+class FailingStorage:
+    async def save(self, key: str, data: bytes) -> None:
+        raise OSError("disk full")
+
+    async def read(self, key: str) -> bytes:
+        raise AssertionError("not expected")
+
+    async def delete(self, key: str) -> None:
+        raise AssertionError("not expected")
+
+
+async def test_no_job_is_added_when_the_upload_cannot_be_stored() -> None:
+    session = FailingCommitSession()
+
+    with pytest.raises(OSError, match="disk full"):
+        await create_audit_job(
+            cast(AsyncSession, session),
+            user=standard_user(),
+            upload=UploadFile(io.BytesIO(VALID_CSV), filename="ledger.csv"),
+            storage=FailingStorage(),
+            settings=get_settings(),
+        )
+
+    assert session.added == []
