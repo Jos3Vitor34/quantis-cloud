@@ -6,6 +6,7 @@ The worker opens its own sessions; `tests/conftest.py` binds them to the test's 
 import asyncio
 import threading
 import uuid
+import weakref
 from pathlib import Path
 from typing import Any, cast
 
@@ -256,3 +257,65 @@ async def test_a_database_error_while_claiming_does_not_escape_or_remove_the_upl
     await audit_service.process_audit_job(job.id)
 
     assert len(stored_files(upload_dir)) == 1
+
+
+# --- Post-Phase 4 rulings (T029a) ---------------------------------------------------------------
+
+
+async def test_the_demo_column_limit_applies_to_demo_users(
+    db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MAX_COLUMNS_DEMO", "1")
+    get_settings.cache_clear()
+    job = await pending_job(db_session, upload_dir)
+    user = await db_session.get(User, job.user_id)
+    assert user is not None
+    user.is_demo = True
+    await db_session.commit()
+
+    await audit_service.process_audit_job(job.id)
+
+    job = await reload(db_session, job)
+    assert job.status == "FAILED"
+    assert job.error_message == (
+        "Spreadsheet exceeds the maximum allowed column limit of 1 columns for demo sessions."
+    )
+    assert stored_files(upload_dir) == []
+
+
+async def test_the_standard_column_limit_applies_to_standard_users(
+    db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MAX_COLUMNS_STANDARD", "1")
+    monkeypatch.setenv("MAX_COLUMNS_DEMO", "1")
+    get_settings.cache_clear()
+    job = await pending_job(db_session, upload_dir)
+
+    await audit_service.process_audit_job(job.id)
+
+    job = await reload(db_session, job)
+    assert job.status == "FAILED"
+    assert job.error_message == (
+        "Spreadsheet exceeds the maximum allowed column limit of 1 columns for standard accounts."
+    )
+
+
+async def test_by_default_one_spreadsheet_is_audited_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A fresh slot registry, so the semaphore is built from the default settings.
+    monkeypatch.setattr(audit_service, "_worker_slots", weakref.WeakKeyDictionary())
+    active = peak = 0
+
+    async def hold_a_slot() -> None:
+        nonlocal active, peak
+        async with audit_service.worker_slot():
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.01)
+            active -= 1
+
+    await asyncio.gather(*(hold_a_slot() for _ in range(4)))
+
+    assert get_settings().AUDIT_WORKER_CONCURRENCY == 1
+    assert peak == 1

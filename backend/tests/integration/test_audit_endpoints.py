@@ -601,7 +601,7 @@ async def test_an_upload_is_audited_in_the_background(
     summary = AuditMetadataSummary.model_validate(job.metadata_summary)
     assert summary.sheet_name is None
     assert summary.total_detected_anomalies == summary.persisted_anomaly_count == 12
-    assert summary.key_columns_used == ["invoice_id", "vendor_code", "invoice_date"]
+    assert summary.key_columns_used == ["invoice_id", "vendor_code"]
     assert summary.benford_analyses[0].status == "VIOLATION"
     anomalies = await job_anomalies(db_session, response.json()["id"])
     assert len(anomalies) == 12
@@ -770,3 +770,109 @@ async def test_an_unreadable_workbook_fails_with_a_user_safe_message(
         response.json()["id"],
         "The spreadsheet could not be read. Check that it is a valid .csv or .xlsx file.",
     )
+
+
+# --- Post-Phase 4 rulings (T029a) ---------------------------------------------------------------
+
+
+@pytest.fixture
+def small_column_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_COLUMNS_STANDARD", "3")
+    monkeypatch.setenv("MAX_COLUMNS_DEMO", "2")
+    get_settings.cache_clear()
+
+
+@pytest.mark.usefixtures("small_column_limits")
+@pytest.mark.parametrize(
+    ("tier", "columns", "message"),
+    [
+        (
+            "standard",
+            4,
+            "Spreadsheet exceeds the maximum allowed column limit of 3 columns for standard "
+            "accounts.",
+        ),
+        (
+            "demo",
+            3,
+            "Spreadsheet exceeds the maximum allowed column limit of 2 columns for demo sessions.",
+        ),
+    ],
+)
+async def test_a_table_over_the_tier_column_limit_fails(
+    tier: str,
+    columns: int,
+    message: str,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    upload_dir: Path,
+) -> None:
+    session = await (demo_session(client) if tier == "demo" else standard_session(client))
+    header = ",".join(f"c{i}" for i in range(columns)).encode()
+    content = header + b"\n" + b",".join(b"1" for _ in range(columns)) + b"\n"
+
+    response = await post_upload(client, session["access_token"], "wide.csv", content)
+
+    assert response.status_code == 202
+    await assert_failed(db_session, upload_dir, response.json()["id"], message)
+
+
+@pytest.mark.usefixtures("small_column_limits")
+async def test_a_table_at_the_tier_column_limit_completes(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.csv", b"invoice_id,amount\nA,1\nB,2\n"
+    )
+
+    assert (await reload_job(db_session, response.json()["id"])).status == "COMPLETED"
+
+
+async def test_a_semicolon_separated_upload_is_audited_column_by_column(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await standard_session(client)
+    content = b"invoice_id;vendor;amount\nINV-1;Acme;10\nINV-1;Globex;20\n"
+
+    response = await post_upload(client, session["access_token"], "erp-export.csv", content)
+
+    job = await reload_job(db_session, response.json()["id"])
+    assert job.status == "COMPLETED"
+    assert (job.row_count, job.column_count) == (2, 3)
+    summary = AuditMetadataSummary.model_validate(job.metadata_summary)
+    assert summary.sanitized_headers == ["invoice_id", "vendor", "amount"]
+    assert summary.key_columns_used == ["invoice_id"]
+
+
+def formula_xlsx() -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["quantity", "price", "total", "link"])
+    sheet.append([2, 10, "=A2*B2", "ok"])
+    sheet.append([3, 10, "=SUM(A3:B3)", '=HYPERLINK("https://evil.example","Click")'])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+async def test_an_xlsx_upload_flags_only_dangerous_formulas(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.xlsx", formula_xlsx(), XLSX_MIME
+    )
+
+    job = await reload_job(db_session, response.json()["id"])
+    assert job.status == "COMPLETED"
+    formulas = [
+        (a.row_index, a.column_name, a.severity, a.observed_value)
+        for a in await job_anomalies(db_session, response.json()["id"])
+        if a.anomaly_type == "FORMULA_INJECTION"
+    ]
+    assert formulas == [
+        (2, "link", "CRITICAL", '\'=HYPERLINK("https://evil.example","Click")'),
+    ]

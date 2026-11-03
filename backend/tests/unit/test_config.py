@@ -28,6 +28,8 @@ SETTINGS_ENV_VARS = (
     "MAX_UPLOAD_BYTES_DEMO",
     "MAX_ROWS_STANDARD",
     "MAX_ROWS_DEMO",
+    "MAX_COLUMNS_STANDARD",
+    "MAX_COLUMNS_DEMO",
     "MAX_XLSX_UNCOMPRESSED_BYTES",
     "MAX_PERSISTED_ANOMALIES_PER_JOB",
     "AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR",
@@ -71,6 +73,8 @@ AUDIT_LIMIT_SETTINGS = (
     "MAX_UPLOAD_BYTES_DEMO",
     "MAX_ROWS_STANDARD",
     "MAX_ROWS_DEMO",
+    "MAX_COLUMNS_STANDARD",
+    "MAX_COLUMNS_DEMO",
     "MAX_XLSX_UNCOMPRESSED_BYTES",
     "MAX_PERSISTED_ANOMALIES_PER_JOB",
     "AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR",
@@ -88,7 +92,7 @@ def test_audit_defaults_match_spec() -> None:
     assert settings.MAX_XLSX_UNCOMPRESSED_BYTES == 262_144_000
     assert settings.MAX_PERSISTED_ANOMALIES_PER_JOB == 1_000
     assert settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR == 20
-    assert settings.AUDIT_WORKER_CONCURRENCY == 2
+    assert settings.AUDIT_WORKER_CONCURRENCY == 1
 
 
 def test_local_upload_dir_defaults_to_uploads_under_the_os_temp_dir() -> None:
@@ -119,6 +123,45 @@ def test_demo_upload_cap_cannot_exceed_the_standard_cap() -> None:
 def test_demo_row_cap_cannot_exceed_the_standard_cap() -> None:
     with pytest.raises(ValidationError, match="MAX_ROWS_DEMO"):
         make_settings(MAX_ROWS_STANDARD=1_000, MAX_ROWS_DEMO=1_001)
+
+
+# --- Post-Phase 4 rulings (T029a): column caps and one worker slot per instance ---------------
+
+
+def test_column_caps_default_to_100_standard_and_50_demo() -> None:
+    settings = make_settings()
+
+    assert settings.MAX_COLUMNS_STANDARD == 100
+    assert settings.MAX_COLUMNS_DEMO == 50
+
+
+def test_demo_column_cap_cannot_exceed_the_standard_cap() -> None:
+    with pytest.raises(ValidationError, match="MAX_COLUMNS_DEMO"):
+        make_settings(MAX_COLUMNS_STANDARD=10, MAX_COLUMNS_DEMO=11)
+
+
+def test_demo_column_cap_may_equal_the_standard_cap() -> None:
+    settings = make_settings(MAX_COLUMNS_STANDARD=10, MAX_COLUMNS_DEMO=10)
+
+    assert settings.MAX_COLUMNS_DEMO == settings.MAX_COLUMNS_STANDARD == 10
+
+
+def env_example_values() -> dict[str, str]:
+    example = Path(__file__).resolve().parents[3] / ".env.example"
+    return {
+        name.strip(): value.strip()
+        for line in example.read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.lstrip().startswith("#")
+        for name, value in [line.split("=", 1)]
+    }
+
+
+def test_env_example_matches_the_column_caps_and_worker_concurrency_defaults() -> None:
+    values = env_example_values()
+
+    assert values["MAX_COLUMNS_STANDARD"] == "100"
+    assert values["MAX_COLUMNS_DEMO"] == "50"
+    assert values["AUDIT_WORKER_CONCURRENCY"] == "1"
 
 
 def test_values_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
