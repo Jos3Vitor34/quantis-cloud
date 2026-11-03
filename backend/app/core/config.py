@@ -43,10 +43,14 @@ class Settings(BaseSettings):
     MAX_UPLOAD_BYTES_DEMO: int = Field(default=5_242_880, gt=0)  # 5 MB
     MAX_ROWS_STANDARD: int = Field(default=100_000, gt=0)
     MAX_ROWS_DEMO: int = Field(default=25_000, gt=0)
+    # A wide table is the costliest to audit; the worker fails a job past these caps.
+    MAX_COLUMNS_STANDARD: int = Field(default=100, gt=0)
+    MAX_COLUMNS_DEMO: int = Field(default=50, gt=0)
     MAX_XLSX_UNCOMPRESSED_BYTES: int = Field(default=262_144_000, gt=0)  # 250 MiB
     MAX_PERSISTED_ANOMALIES_PER_JOB: int = Field(default=1_000, gt=0)
     AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR: int = Field(default=20, gt=0)
-    AUDIT_WORKER_CONCURRENCY: int = Field(default=2, gt=0)
+    # One 100k-row audit (~229 MiB peak) at a time keeps a 512 MiB Cloud Run instance safe.
+    AUDIT_WORKER_CONCURRENCY: int = Field(default=1, gt=0)
 
     @model_validator(mode="after")
     def demo_caps_do_not_exceed_standard_caps(self) -> Self:
@@ -55,6 +59,8 @@ class Settings(BaseSettings):
             raise ValueError("MAX_UPLOAD_BYTES_DEMO must not exceed MAX_UPLOAD_BYTES_STANDARD")
         if self.MAX_ROWS_DEMO > self.MAX_ROWS_STANDARD:
             raise ValueError("MAX_ROWS_DEMO must not exceed MAX_ROWS_STANDARD")
+        if self.MAX_COLUMNS_DEMO > self.MAX_COLUMNS_STANDARD:
+            raise ValueError("MAX_COLUMNS_DEMO must not exceed MAX_COLUMNS_STANDARD")
         return self
 
     @model_validator(mode="after")

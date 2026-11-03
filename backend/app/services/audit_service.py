@@ -146,6 +146,9 @@ async def process_audit_job(job_id: uuid.UUID) -> None:
                 job.file_format,
                 max_rows=settings.MAX_ROWS_DEMO if job.is_demo else settings.MAX_ROWS_STANDARD,
                 is_demo=job.is_demo,
+                max_columns=(
+                    settings.MAX_COLUMNS_DEMO if job.is_demo else settings.MAX_COLUMNS_STANDARD
+                ),
                 key_columns=job.key_columns,
                 max_persisted_anomalies=settings.MAX_PERSISTED_ANOMALIES_PER_JOB,
             )

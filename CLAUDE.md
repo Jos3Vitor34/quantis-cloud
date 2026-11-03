@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-03 (feature 002 Phase 4 / US2, T023–T029). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-03 (feature 002 Phase 4 / US2, T023–T029b). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -59,7 +59,17 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-03)
 
-**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 4 / US2 implemented — T023–T029 done (Red `0bde6c1`, engine `8e4faee`, worker `8ceb0db`, review fixes `d443d8f`). The phase checkpoint still has open items that need a decision (§8, "Phase 4 open items"), above all a maximum column count. Next is Phase 5 / US3 (T030–T039); do not start it without the user's go-ahead.**
+**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 4 / US2 implemented — T023–T029 done (Red `0bde6c1`, engine `8e4faee`, worker `8ceb0db`, review fixes `d443d8f`), plus `agy`'s post-Phase 4 rulings T029a (Red `07f19c9`) and T029b (Green). Next is Phase 5 / US3 (T030–T039); do not start it without the user's go-ahead.**
+
+T029b (`agy`'s six post-Phase 4 rulings) added:
+- **Column caps**: `MAX_COLUMNS_STANDARD=100`, `MAX_COLUMNS_DEMO=50` (demo ≤ standard validated). `audit_spreadsheet(..., max_columns=100)` fails in `_collect` as soon as one row's used width exceeds the cap, before padding or profiling: "Spreadsheet exceeds the maximum allowed column limit of {n:,} columns for standard accounts." / "... demo sessions.". The worker passes the tier's cap.
+- **Inferred keys**: `_is_inferred_key` = identifier token, no `TEMPORAL_TOKENS` token, type not DATETIME/BOOLEAN/EMPTY, no fractions. No fallback. The reference ledger now infers `["invoice_id", "vendor_code"]`. Caller keys are not filtered.
+- **Benford**: ineligible (`INSUFFICIENT_SAMPLE_SIZE`, no finding) when < 30 positive values, when the header has an identifier or temporal token, or when the positive values are an arithmetic sequence (row order, or sorted unique values when ≥ 90% unique; `np.allclose`, non-zero step).
+- **XLSX formulas**: the workbook is read twice (`data_only=False` and `True`) and zipped cell by cell (`_xlsx_cell`). Dangerous formulas (`file_validator.is_dangerous_xlsx_formula`) keep their text → CRITICAL. Benign formulas use the cached value; with none cached they become `_InertText` (a `str` subclass that `_is_formula` skips; profiled as text). Text cells starting with `+`/`-`/`@` are still flagged; text starting with `=` only when dangerous. CSV is unchanged (every trigger is CRITICAL).
+- **Worker**: `AUDIT_WORKER_CONCURRENCY` defaults to 1.
+- **CSV delimiter**: `csv.Sniffer` on the first 4,096 characters, `,;\t`, comma fallback. Only the sniffed *delimiter* is used, not the whole dialect: a quote-free sample makes the Sniffer set `doublequote=False`, which splits later `"He said ""hi"", ok"` fields (pinned by a test).
+
+T029b gates: 934 backend tests pass (1 POSIX-only skip), and ruff, ruff format and mypy are clean. A 50k × 25 XLSX with a formula column audits in about 10 s (read twice), so the 100k cap stays within SC-002. The frontend was not touched.
 
 Phase 4 added:
 - `services/statistical_engine.py`: `audit_spreadsheet(content, file_format, *, max_rows, is_demo, key_columns, max_persisted_anomalies) -> AuditOutcome`. It is pure and synchronous, uses `csv` + openpyxl (read-only, `data_only=False`, `reset_dimensions()`) rather than pandas, and raises `SpreadsheetAuditError` with user-safe text.
@@ -188,17 +198,15 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
 - *Feature 002 (from the Phase 2 review)*:
   - Staging/production: `GCSStorageProvider` raises `NotImplementedError`, so a valid upload there is an unstructured 500 (and the worker marks such a job FAILED with the internal-error message). This is the boundary `agy` ratified. Per the post-Phase 3 sync, the cloud storage milestone will map it to 503, which `openapi.yaml` does not list yet.
-- *Feature 002, Phase 4 open items (need a decision from the user or `agy`)*:
-  - **Maximum column count / cell count (reviewer C1, open).** There is still no bound. A 1.8 MiB demo CSV of 200k columns × 1 row peaked at about 2.4 GiB before the review fixes. It still builds 200k `ColumnProfile`s and a huge `metadata_summary`. One real cell at column `XFD` widens every XLSX row to 16,384. Needs a value, then a user-safe FAILED message.
-  - **Memory per job (I1, partly fixed).** A 17 MB, 100k × 25 numeric CSV still peaks around 229 MiB (Python heap). Two at once (`AUDIT_WORKER_CONCURRENCY=2`) plus the app baseline exceed a 512 MiB Cloud Run instance. The options are concurrency 1, lower caps, or columnar storage of the table.
+- *Feature 002, Phase 4 open items*. `agy`'s rulings (T029a/T029b) resolved C1 (column caps), I1 (concurrency 1), I4 (temporal key exclusion), M1 (Benford ID/sequence suppression), M2 (benign XLSX formulas), M3 (FR-009 now says "by type and severity") and M5 (delimiter sniffing). Still open:
   - **Stranded jobs / upload sweep (I5, partly fixed).** Nothing recovers a job left PROCESSING by a crash, or a PENDING job whose claim failed. Nothing sweeps orphaned `.*.part` / `<uuid>.csv|xlsx` files (the Compose tmpfs is 256 MiB). A startup sweep is unsafe with two instances unless it is age-based. `LocalStorageProvider` does not check ownership or permissions of an existing `LOCAL_UPLOAD_DIR`.
-  - *For `agy`*:
-    - **I4:** the token heuristic puts `invoice_date` (via `invoice`) into the inferred key. A re-billed invoice with a new date is therefore not a partial duplicate. Should DATETIME/BOOLEAN columns be excluded? Should "non-float composite keys" also mean a fallback to all non-float columns when no tokens match? Today no fallback exists. The golden test pins the current keys.
-    - **M1:** FR-006's "spanning multiple orders of magnitude" eligibility clause is not implemented (research §4 drops it), so ID-like numeric columns can raise spurious Benford findings.
-    - **M2:** with `data_only=False` every real Excel formula is a CRITICAL finding, so a formula-heavy XLSX fills the 1,000-row cap.
-    - **M3:** FR-009 asks for counts "per category and column", but `AuditMetadataSummary` has no per-column counts.
-    - **M5:** CSV is comma-only; semicolon exports audit as one column.
+  - *For `agy`* (raised with T029b; implemented as ruled):
+    - Benford suppression by header token also drops common amount headers: `invoice_amount` (`invoice`), `amount_due` (`due`), `account_balance` (`account`), `posted_amount` (`posted`). These are typical Benford targets.
+    - The ruling lists `[` as an external reference, so structured table references (`=SUM(Table1[Amount])`, `=[@Qty]*[@Price]`) are flagged CRITICAL. `!` is matched only as part of DDE (`|`); plain `=Sheet2!B4` is benign (builder's reading of research §3, "`!` preceded by a program/topic").
+    - A benign XLSX formula without a cached value (any openpyxl-written workbook) is profiled as text, so a numeric column with one such cell becomes CATEGORICAL.
+    - XLSX headers keep the text rule: a header starting with `=` is still a CRITICAL column-level finding.
     - Excel error literals (`#DIV/0!`, `#VALUE!`) are not NA tokens, so they make a column CATEGORICAL.
+    - Semicolon CSVs with decimal commas (`1,5`) split correctly but the values are not parsed as numbers.
   - *Minor*:
     - `row_index` counts non-blank data rows, so it drifts from the sheet's row number when there are blank rows (M4).
     - Phase 5 report queries must order `column_name` with `COLLATE "C"` to match the engine's code-point ranking (M7).

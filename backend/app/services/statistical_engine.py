@@ -38,6 +38,7 @@ from app.schemas.audit import (
 )
 from app.services.file_validator import (
     header_text,
+    is_dangerous_xlsx_formula,
     is_formula_injection,
     neutralize_formula_value,
     sanitize_headers,
@@ -50,6 +51,8 @@ BENFORD_CRITICAL_VALUE = 15.507313  # chi-square, alpha = 0.05, df = 8
 BENFORD_HIGH_CRITICAL_VALUE = 20.090235  # chi-square, alpha = 0.01, df = 8
 BENFORD_DEGREES_OF_FREEDOM = 8
 BENFORD_EXPECTED_RATIOS = tuple(math.log10(1 + 1 / digit) for digit in range(1, 10))
+# Sorted unique values are checked for an arithmetic sequence only when this share is unique.
+BENFORD_SEQUENCE_UNIQUE_RATIO = 0.9
 
 IQR_MIN_VALUES = 4
 IQR_INNER_FENCE = 1.5
@@ -85,6 +88,28 @@ IDENTIFIER_TOKENS = frozenset(
         "po",
     }
 )
+# Header tokens that mark a date or period column: never an inferred key, never Benford-tested.
+TEMPORAL_TOKENS = frozenset(
+    {
+        "date",
+        "time",
+        "dt",
+        "created",
+        "updated",
+        "timestamp",
+        "posted",
+        "due",
+        "period",
+        "year",
+        "month",
+        "day",
+    }
+)
+# Column types that are never inferred partial-duplicate keys.
+NON_KEY_TYPES: frozenset[ColumnInferredType] = frozenset({"DATETIME", "BOOLEAN", "EMPTY"})
+# CSV delimiters are sniffed from the start of the decoded text; a comma is the fallback.
+CSV_SNIFF_CHARS = 4096
+CSV_DELIMITERS = ",;\t"
 # Cell text treated as a missing value: pandas' default `na_values` (the DataFrame loader T025
 # names), so one "N/A" does not turn a numeric column into text.
 NA_TOKENS = frozenset(
@@ -218,9 +243,22 @@ def _plain_cell(cell: object) -> object:
     return text if isinstance(text, str) else str(cell)
 
 
+def _tier(is_demo: bool) -> str:
+    return "demo sessions" if is_demo else "standard accounts"
+
+
 def _row_limit_message(max_rows: int, *, is_demo: bool) -> str:
-    tier = "demo sessions" if is_demo else "standard accounts"
-    return f"Spreadsheet exceeds the maximum allowed row limit of {max_rows:,} rows for {tier}."
+    return (
+        f"Spreadsheet exceeds the maximum allowed row limit of {max_rows:,} rows "
+        f"for {_tier(is_demo)}."
+    )
+
+
+def _column_limit_message(max_columns: int, *, is_demo: bool) -> str:
+    return (
+        f"Spreadsheet exceeds the maximum allowed column limit of {max_columns:,} columns "
+        f"for {_tier(is_demo)}."
+    )
 
 
 def _used_width(row: list[object]) -> int:
@@ -231,21 +269,28 @@ def _used_width(row: list[object]) -> int:
 
 
 def _collect(
-    rows: Iterable[Sequence[object]], sheet_name: str | None, *, max_rows: int, is_demo: bool
+    rows: Iterable[list[Any]],  # csv rows are list[str]; rows are trimmed and padded in place
+    sheet_name: str | None,
+    *,
+    max_rows: int,
+    max_columns: int,
+    is_demo: bool,
 ) -> _Table | None:
-    """Header = first non-blank row; None when every row is blank. Stops past `max_rows`.
+    """Header = first non-blank row; None when every row is blank. Stops past either limit.
 
     Each row is trimmed of trailing blank cells as it is read, so ragged CSV lines and padded
-    worksheet rows never inflate the table; rows are padded to the final width at the end.
+    worksheet rows never inflate the table; rows are padded to the final width at the end. A
+    row wider than `max_columns` fails the audit at once, before any padding or profiling.
     """
     header: list[object] | None = None
     data: list[list[object]] = []
     width = 0
-    for raw_row in rows:
-        row = raw_row if isinstance(raw_row, list) else [_plain_cell(cell) for cell in raw_row]
+    for row in rows:
         used = _used_width(row)
         if used == 0:
             continue
+        if used > max_columns:
+            raise SpreadsheetAuditError(_column_limit_message(max_columns, is_demo=is_demo))
         del row[used:]
         width = max(width, used)
         if header is None:
@@ -263,7 +308,15 @@ def _collect(
     return _Table(sheet_name=sheet_name, raw_headers=header, rows=data)
 
 
-def _load_csv(content: bytes, *, max_rows: int, is_demo: bool) -> _Table:
+def _csv_delimiter(text: str) -> str:
+    """`,`, `;` or tab, sniffed from the first 4,096 characters; `,` when undecidable."""
+    try:
+        return csv.Sniffer().sniff(text[:CSV_SNIFF_CHARS], delimiters=CSV_DELIMITERS).delimiter
+    except csv.Error:  # e.g. a single-column file
+        return ","
+
+
+def _load_csv(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool) -> _Table:
     # The upload check sniffs only the first 4 KiB; binary bytes anywhere are refused here.
     if _BINARY_CONTROL_BYTES.search(content):
         raise SpreadsheetAuditError(UNREADABLE_MESSAGE)
@@ -271,10 +324,12 @@ def _load_csv(content: bytes, *, max_rows: int, is_demo: bool) -> _Table:
         text = content.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = content.decode("latin-1")
+    # Only the delimiter is taken from the sniffed dialect. The rest stays csv.excel: a sample
+    # without quotes makes the Sniffer turn off doubled-quote escapes ("He said ""hi""") and
+    # would split later quoted fields.
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=_csv_delimiter(text))
     try:
-        table = _collect(
-            csv.reader(io.StringIO(text, newline="")), None, max_rows=max_rows, is_demo=is_demo
-        )
+        table = _collect(reader, None, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo)
     except csv.Error as exc:  # e.g. a field over the csv module's size limit
         raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
     if table is None:
@@ -282,21 +337,92 @@ def _load_csv(content: bytes, *, max_rows: int, is_demo: bool) -> _Table:
     return table
 
 
-def _load_xlsx(content: bytes, *, max_rows: int, is_demo: bool) -> _Table:
-    """The first visible worksheet that has a non-blank row (formulas are read as text)."""
+class _InertText(str):
+    """XLSX text that starts with `=` but is no dangerous formula (research.md section 3).
+
+    A benign formula without a cached result, or a text cell such as `=1+1`: profiled as plain
+    text, never a FORMULA_INJECTION finding.
+    """
+
+    __slots__ = ()
+
+
+def _xlsx_text(text: str) -> str:
+    """XLSX text: `+`/`-`/`@` triggers and dangerous `=` text stay findings; other `=` is inert."""
+    if (
+        is_formula_injection(text)
+        and text.strip().startswith("=")
+        and not is_dangerous_xlsx_formula(text)
+    ):
+        return _InertText(text)
+    return text
+
+
+def _xlsx_cell(written: object, cached: object) -> object:
+    """One cell from the formula view (`data_only=False`) and the cached-value view.
+
+    A formula cell reads as its formula text in the first view and as its saved result (None
+    when the writer saved none) in the second; any other cell reads the same in both. A
+    dangerous formula is kept as its text, so it becomes a FORMULA_INJECTION finding; a benign
+    one is audited as its cached result.
+    """
+    formula: str | None = None
+    if isinstance(written, str):
+        if written.startswith("=") and written != cached:
+            formula = written
+    elif written is not None and not isinstance(written, int | float | datetime | date | time):
+        formula = str(_plain_cell(written))  # array / data-table formula objects
+    if formula is None:
+        return _xlsx_text(written) if isinstance(written, str) else written
+    if is_dangerous_xlsx_formula(formula):
+        return formula
+    if cached is None:
+        return _InertText(formula)
+    plain = _plain_cell(cached)
+    return _xlsx_text(plain) if isinstance(plain, str) else plain
+
+
+def _xlsx_rows(
+    formulas: Iterable[Sequence[object]], cached: Iterable[Sequence[object]]
+) -> Iterator[list[object]]:
+    # Both views parse the same sheet XML, so rows and cells line up one to one.
+    for written_row, cached_row in itertools.zip_longest(formulas, cached, fillvalue=()):
+        yield [
+            _xlsx_cell(written, value)
+            for written, value in itertools.zip_longest(written_row, cached_row)
+        ]
+
+
+def _load_xlsx(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool) -> _Table:
+    """The first visible worksheet that has a non-blank row.
+
+    The workbook is read twice in streaming mode: once with formulas (to find dangerous ones)
+    and once with the results Excel cached on save (to audit benign formulas by value).
+    """
+    workbooks = []
     try:
-        workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=False)
+        for data_only in (False, True):
+            workbooks.append(
+                load_workbook(io.BytesIO(content), read_only=True, data_only=data_only)
+            )
     except Exception as exc:  # openpyxl raises many types (KeyError, XML and zip errors)
+        for workbook in workbooks:
+            workbook.close()
         raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
+    formula_book, value_book = workbooks
     try:
-        for sheet in workbook.worksheets:
+        for sheet, cached_sheet in zip(formula_book.worksheets, value_book.worksheets, strict=True):
             if sheet.sheet_state != "visible":
                 continue
             # The declared <dimension> may be stale (rows past it would be dropped) or huge
             # (every row would be padded to it); read the cells that actually exist instead.
             sheet.reset_dimensions()
+            cached_sheet.reset_dimensions()
+            rows = _xlsx_rows(
+                sheet.iter_rows(values_only=True), cached_sheet.iter_rows(values_only=True)
+            )
             table = _collect(
-                sheet.iter_rows(values_only=True), sheet.title, max_rows=max_rows, is_demo=is_demo
+                rows, sheet.title, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo
             )
             if table is not None:
                 return table
@@ -305,7 +431,8 @@ def _load_xlsx(content: bytes, *, max_rows: int, is_demo: bool) -> _Table:
     except Exception as exc:
         raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
     finally:
-        workbook.close()
+        formula_book.close()
+        value_book.close()
     raise SpreadsheetAuditError(NO_VISIBLE_SHEET_MESSAGE)
 
 
@@ -361,7 +488,8 @@ def _is_datetime(cell: object) -> bool:
 
 
 def _is_formula(cell: object) -> bool:
-    return isinstance(cell, str) and is_formula_injection(cell)
+    """A FORMULA_INJECTION cell; inert XLSX text (benign `=` formulas) never is."""
+    return isinstance(cell, str) and not isinstance(cell, _InertText) and is_formula_injection(cell)
 
 
 def _normalized(cell: object) -> object:
@@ -561,8 +689,33 @@ def _cell_findings(table: _Table, columns: list[_Column]) -> Iterator[Finding]:
 # --- Benford's Law -----------------------------------------------------------------------------
 
 
+def _has_constant_nonzero_step(values: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
+    steps = np.diff(values)
+    return steps.size > 0 and steps[0] != 0 and bool(np.allclose(steps, steps[0]))
+
+
+def _is_arithmetic_sequence(sample: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
+    """Constant non-zero steps in row order, or across the sorted values when nearly all unique."""
+    if _has_constant_nonzero_step(sample):
+        return True
+    unique = np.unique(sample)
+    return unique.size / sample.size >= BENFORD_SEQUENCE_UNIQUE_RATIO and (
+        _has_constant_nonzero_step(unique)
+    )
+
+
+def _benford_ineligible(column: _Column, sample: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
+    """Too few values, an identifier/date header, or a sequence such as 1000, 1001, 1002..."""
+    if sample.size < BENFORD_MIN_SAMPLE_SIZE:
+        return True
+    if _header_tokens(column.name) & (IDENTIFIER_TOKENS | TEMPORAL_TOKENS):
+        return True
+    return _is_arithmetic_sequence(sample)
+
+
 def _benford(column: _Column) -> tuple[BenfordColumnAnalysis, Finding | None]:
-    sample = [float(v) for v in column.numeric_values if v > 0]
+    positive = column.numeric_values[column.numeric_values > 0]
+    sample = [float(v) for v in positive]
     size = len(sample)
     counts = [0] * 9
     for value in sample:
@@ -579,7 +732,8 @@ def _benford(column: _Column) -> tuple[BenfordColumnAnalysis, Finding | None]:
             zip(counts, BENFORD_EXPECTED_RATIOS, strict=True), start=1
         )
     ]
-    if size < BENFORD_MIN_SAMPLE_SIZE:
+    if _benford_ineligible(column, positive):
+        # The schema has no separate status for these, so all are INSUFFICIENT_SAMPLE_SIZE.
         analysis = BenfordColumnAnalysis(
             column_name=column.name,
             eligible=False,
@@ -750,10 +904,9 @@ def _header_tokens(name: str) -> set[str]:
 
 
 def _resolve_key_columns(requested: list[str] | None, columns: list[_Column]) -> list[str]:
-    """Caller names (sanitized, then raw header text) first; otherwise identifier columns.
+    """Caller names (sanitized, then raw header text) first; otherwise inferred key columns.
 
-    Inferred identifier columns must be "non-float" (research.md section 4): a NUMERIC column
-    holding fractional values is a measure, not a key.
+    There is no further fallback: without identifier-named columns no key is used.
     """
     names = [column.name for column in columns]
     by_raw: dict[str, str] = {}
@@ -766,11 +919,22 @@ def _resolve_key_columns(requested: list[str] | None, columns: list[_Column]) ->
             chosen.append(match)
     if chosen:
         return chosen
-    return [
-        column.name
-        for column in columns
-        if _header_tokens(column.name) & IDENTIFIER_TOKENS and not _holds_fractions(column)
-    ]
+    return [column.name for column in columns if _is_inferred_key(column)]
+
+
+def _is_inferred_key(column: _Column) -> bool:
+    """An identifier-named column that is not a date/period, flag, empty, or decimal measure.
+
+    `invoice_date` is not a key, so a re-billed invoice with a new date is still a partial
+    duplicate. A NUMERIC column holding fractions is a measure, not a key ("non-float").
+    """
+    tokens = _header_tokens(column.name)
+    return (
+        bool(tokens & IDENTIFIER_TOKENS)
+        and not tokens & TEMPORAL_TOKENS
+        and column.inferred_type not in NON_KEY_TYPES
+        and not _holds_fractions(column)
+    )
 
 
 def _holds_fractions(column: _Column) -> bool:
@@ -833,12 +997,13 @@ def audit_spreadsheet(
     *,
     max_rows: int,
     is_demo: bool,
+    max_columns: int = 100,
     key_columns: list[str] | None = None,
     max_persisted_anomalies: int = 1_000,
 ) -> AuditOutcome:
     """Audit one spreadsheet. Raises `SpreadsheetAuditError` with a user-safe message."""
     loader = _load_csv if file_format == "CSV" else _load_xlsx
-    table = loader(content, max_rows=max_rows, is_demo=is_demo)
+    table = loader(content, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo)
     headers = sanitize_headers(table.raw_headers)
     row_count = len(table.rows)
     columns = [_build_column(table, index, name) for index, name in enumerate(headers)]

@@ -57,6 +57,18 @@ FORMULA_TRIGGERS = ("=", "+", "-", "@")
 _SIGNED_NUMBER_OR_PLACEHOLDER = re.compile(
     r"[+-](?:\s*[$€£¥]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?%?)?"
 )
+# Formula content that reaches outside the workbook (research.md section 3, T029b). A `|` is DDE
+# (`program|topic!item`); a plain `Sheet2!A1` bang is an in-workbook reference and is not
+# matched. `[` marks an external workbook (`[1]Sheet1!A1`, `'C:\dir\[book.xlsx]Sheet'!A1`).
+_DANGEROUS_XLSX_FORMULA = re.compile(
+    r"\|"
+    r"|\b(?:cmd|powershell|pwsh|msexe)\b"
+    r"|\b(?:WEBSERVICE|FILTERXML|HYPERLINK|CALL|REGISTER\.ID|EXEC|SYSTEM|SHELL|RTD|INFO)\s*\("
+    r"|\b(?:https?|ftp|file)://"
+    r"|\\\\"
+    r"|\[",
+    re.IGNORECASE,
+)
 _PANDAS_PLACEHOLDER = re.compile(r"Unnamed:\s*\d+")
 _WHITESPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f]+")
 
@@ -186,6 +198,20 @@ def is_formula_injection(value: object) -> bool:
     return (
         text.startswith(FORMULA_TRIGGERS) and _SIGNED_NUMBER_OR_PLACEHOLDER.fullmatch(text) is None
     )
+
+
+def is_dangerous_xlsx_formula(value: object) -> bool:
+    """True for formula text that runs commands or reaches outside the workbook.
+
+    DDE (`=cmd|' /C calc'!A0`), command names, WEBSERVICE/FILTERXML/HYPERLINK/CALL/REGISTER.ID/
+    EXEC/SYSTEM/SHELL/RTD/INFO calls, URIs, UNC paths and external workbook references. Plain
+    computations (`=SUM(A1:A9)`, `=A2*B2`, `=Rates!B4`) are not dangerous. Only text that starts
+    with a formula trigger (`=`, `+`, `-`, `@`) can be dangerous.
+    """
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return text.startswith(FORMULA_TRIGGERS) and _DANGEROUS_XLSX_FORMULA.search(text) is not None
 
 
 def neutralize_formula_value(value: str) -> str:
