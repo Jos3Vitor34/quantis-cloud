@@ -19,6 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.services import auth_service
+from tests.contract.openapi_helpers import (
+    error_code_enum,
+    generated_spec,
+    normalize_schema,
+    operations,
+    referenced_schemas,
+)
 from tests.utils import build_app
 
 SPECS_DIR = Path(__file__).resolve().parents[3] / "specs"
@@ -438,75 +445,9 @@ async def test_logout_with_an_unknown_token_conforms_to_error_response(
 
 # --- T048 / feature 002 T006: the generated /openapi.json must match the auth slice -------------
 
-HTTP_METHODS = ("get", "post", "put", "patch", "delete")
-# Documentation-only keys: FastAPI/Pydantic and the hand-written spec word these differently.
-PROSE_KEYS = frozenset({"title", "description", "example", "examples"})
-
-
-def generated_spec() -> dict[str, Any]:
-    from app.main import create_app
-
-    return create_app().openapi()
-
-
-def operations(spec: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
-    return {
-        (path, method): operation
-        for path, item in spec["paths"].items()
-        for method, operation in item.items()
-        if method in HTTP_METHODS
-    }
-
 
 def auth_operations(spec: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     return {key: op for key, op in operations(spec).items() if key[0].startswith(AUTH_PATH_PREFIX)}
-
-
-def referenced_schemas(node: Any, components: dict[str, Any], found: set[str]) -> set[str]:
-    """Names of every component schema reachable from `node` through `$ref`s."""
-    if isinstance(node, list):
-        for item in node:
-            referenced_schemas(item, components, found)
-    elif isinstance(node, dict):
-        ref = node.get("$ref")
-        if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
-            name = ref.rsplit("/", 1)[-1]
-            if name not in found:
-                found.add(name)
-                referenced_schemas(components[name], components, found)
-        for value in node.values():
-            referenced_schemas(value, components, found)
-    return found
-
-
-def error_code_enum(spec: dict[str, Any]) -> list[str]:
-    error_code = spec["components"]["schemas"]["ErrorResponse"]["properties"]["error_code"]
-    return list(error_code["enum"])
-
-
-def normalize_schema(node: Any, components: dict[str, Any]) -> Any:
-    """Inline `$ref`s and drop prose so only structural constraints are compared."""
-    if isinstance(node, list):
-        return [normalize_schema(item, components) for item in node]
-    if not isinstance(node, dict):
-        return node
-    if "$ref" in node:
-        name = node["$ref"].rsplit("/", 1)[-1]
-        return (
-            {"$ref": name}
-            if name != "ErrorCode"
-            else normalize_schema(components[name], components)
-        )
-    normalized = {
-        key: normalize_schema(value, components)
-        for key, value in node.items()
-        if key not in PROSE_KEYS or key == "properties"
-    }
-    if "const" in normalized:  # Pydantic's spelling of a one-value enum
-        normalized["enum"] = [normalized.pop("const")]
-    if "required" in normalized:
-        normalized["required"] = sorted(normalized["required"])
-    return normalized
 
 
 # The feature 001 contract vs the canonical spec ------------------------------------------------

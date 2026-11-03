@@ -1,0 +1,424 @@
+"""Unit tests for synchronous upload validation and header/formula sanitization (T014)."""
+
+import io
+import zipfile
+from typing import Any
+
+import pytest
+from fastapi import UploadFile
+from openpyxl import Workbook
+
+from app.core.config import get_settings
+from app.core.exceptions import AuthError
+from app.services.file_validator import (
+    UPLOAD_CHUNK_BYTES,
+    is_formula_injection,
+    max_upload_bytes,
+    neutralize_formula_value,
+    sanitize_filename,
+    sanitize_headers,
+    validate_uploaded_spreadsheet,
+)
+
+VALID_CSV = b"invoice_id,vendor,amount\nINV-001,Acme,125.50\nINV-002,Globex,-80.00\n"
+LARGE_CAP = 1 << 30
+
+
+def xlsx_bytes(rows: list[list[Any]] | None = None) -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    for row in rows or [["invoice_id", "amount"], ["INV-001", 125.5]]:
+        sheet.append(row)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def zip_bytes(members: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def make_upload(content: bytes, filename: str | None = "ledger.csv") -> UploadFile:
+    return UploadFile(io.BytesIO(content), filename=filename)
+
+
+async def validate(
+    content: bytes,
+    filename: str | None = "ledger.csv",
+    *,
+    max_bytes: int = LARGE_CAP,
+    max_uncompressed_bytes: int = LARGE_CAP,
+) -> Any:
+    return await validate_uploaded_spreadsheet(
+        make_upload(content, filename),
+        max_bytes=max_bytes,
+        max_uncompressed_bytes=max_uncompressed_bytes,
+    )
+
+
+async def assert_rejected(
+    content: bytes,
+    filename: str | None = "ledger.csv",
+    *,
+    status_code: int = 422,
+    error_code: str = "AUDIT_FILE_INVALID",
+    **limits: int,
+) -> None:
+    with pytest.raises(AuthError) as caught:
+        await validate(content, filename, **limits)
+    assert caught.value.status_code == status_code
+    assert caught.value.error_code == error_code
+
+
+# --- Tiered size limits ------------------------------------------------------------------------
+
+
+def test_demo_users_get_the_5_mb_cap_and_standard_users_the_25_mb_cap() -> None:
+    settings = get_settings()
+
+    assert max_upload_bytes(settings, is_demo=True) == 5_242_880
+    assert max_upload_bytes(settings, is_demo=False) == 26_214_400
+
+
+def test_uploads_are_read_in_64_kib_chunks() -> None:
+    assert UPLOAD_CHUNK_BYTES == 64 * 1024
+
+
+async def test_a_file_exactly_at_the_cap_is_accepted() -> None:
+    result = await validate(VALID_CSV, max_bytes=len(VALID_CSV))
+
+    assert result.size_bytes == len(VALID_CSV)
+    assert result.content == VALID_CSV
+
+
+async def test_a_file_one_byte_over_the_cap_is_too_large() -> None:
+    await assert_rejected(
+        VALID_CSV,
+        max_bytes=len(VALID_CSV) - 1,
+        status_code=413,
+        error_code="AUDIT_FILE_TOO_LARGE",
+    )
+
+
+class EndlessStream(io.RawIOBase):
+    """A file that never ends: reading it whole would never return."""
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        buffer[:] = b"a" * len(buffer)
+        return len(buffer)
+
+
+async def test_reading_stops_once_the_cap_is_exceeded() -> None:
+    upload = UploadFile(io.BufferedReader(EndlessStream()), filename="ledger.csv")
+
+    with pytest.raises(AuthError) as caught:
+        await validate_uploaded_spreadsheet(
+            upload, max_bytes=3 * UPLOAD_CHUNK_BYTES, max_uncompressed_bytes=LARGE_CAP
+        )
+
+    assert caught.value.status_code == 413
+
+
+async def test_an_empty_file_is_invalid() -> None:
+    await assert_rejected(b"")
+
+
+# --- File name and extension -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("filename", ["ledger.txt", "ledger.xls", "ledger", "ledger.csv.exe", None])
+async def test_only_csv_and_xlsx_extensions_are_accepted(filename: str | None) -> None:
+    await assert_rejected(VALID_CSV, filename)
+
+
+async def test_the_extension_check_ignores_case() -> None:
+    result = await validate(VALID_CSV, "LEDGER.CSV")
+
+    assert result.file_format == "CSV"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("ledger.csv", "ledger.csv"),
+        ("../../etc/ledger.csv", "ledger.csv"),
+        ("C:\\Users\\analyst\\Q3 Ledger.xlsx", "Q3 Ledger.xlsx"),
+        ("  led\x00ger\r\n.csv  ", "ledger.csv"),
+    ],
+)
+def test_sanitize_filename_keeps_a_clean_basename(raw: str, expected: str) -> None:
+    assert sanitize_filename(raw) == expected
+
+
+def test_sanitize_filename_truncates_to_255_characters_keeping_the_extension() -> None:
+    name = sanitize_filename("a" * 400 + ".xlsx")
+
+    assert len(name) == 255
+    assert name.endswith(".xlsx")
+
+
+async def test_the_validated_upload_carries_the_sanitized_filename() -> None:
+    result = await validate(VALID_CSV, "../reports/ledger.csv")
+
+    assert result.filename == "ledger.csv"
+
+
+# --- CSV magic bytes ---------------------------------------------------------------------------
+
+
+async def test_a_plain_csv_is_accepted() -> None:
+    result = await validate(VALID_CSV)
+
+    assert result.file_format == "CSV"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"invoice,amount\r\nA-1,\t10\r\n", id="crlf-and-tabs"),
+        pytest.param(b"\xef\xbb\xbfinvoice,amount\nA-1,10\n", id="utf8-bom"),
+        pytest.param("vendor,amount\nCaf\u00e9,10\n".encode("latin-1"), id="latin-1"),
+        pytest.param(b"\n\ninvoice,amount\n\nA-1,10", id="blank-lines-no-final-newline"),
+    ],
+)
+async def test_text_csv_variants_are_accepted(content: bytes) -> None:
+    result = await validate(content)
+
+    assert result.file_format == "CSV"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"MZ\x90\x00\x03\x00\x00\x00\x04\x00", id="windows-pe"),
+        pytest.param(b"\x7fELF\x02\x01\x01\x00", id="linux-elf"),
+        pytest.param(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n", id="pdf"),
+        pytest.param(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 8, id="ole2-xls"),
+        pytest.param(b"\x89PNG\r\n\x1a\n", id="png"),
+        pytest.param(b"\xff\xd8\xff\xe0\x00\x10JFIF", id="jpeg"),
+        pytest.param(b"invoice,amount\nA-1,10\x00\n", id="nul-byte"),
+        pytest.param(b"invoice,amount\nA-1,\x0110\n", id="control-byte"),
+        pytest.param(b"invoice,amount\nA-1,\x1b[31m10\n", id="escape-byte"),
+        pytest.param("invoice,amount\nA-1,10\n".encode("utf-16"), id="utf-16"),
+    ],
+)
+async def test_binary_content_disguised_as_csv_is_invalid(content: bytes) -> None:
+    await assert_rejected(content, "ledger.csv")
+
+
+async def test_a_zip_container_named_csv_is_invalid() -> None:
+    await assert_rejected(xlsx_bytes(), "ledger.csv")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(b"invoice,amount\n", id="header-only"),
+        pytest.param(b"invoice,amount", id="header-no-newline"),
+        pytest.param(b"\n \r\n\t\n", id="whitespace-only"),
+    ],
+)
+async def test_a_csv_needs_a_header_line_and_a_data_row(content: bytes) -> None:
+    await assert_rejected(content)
+
+
+# --- XLSX container and decompression bomb ------------------------------------------------------
+
+
+async def test_a_real_workbook_is_accepted() -> None:
+    content = xlsx_bytes()
+
+    result = await validate(content, "ledger.xlsx")
+
+    assert result.file_format == "XLSX"
+    assert result.content == content
+
+
+async def test_csv_text_named_xlsx_is_invalid() -> None:
+    await assert_rejected(VALID_CSV, "ledger.xlsx")
+
+
+async def test_a_corrupted_zip_is_invalid() -> None:
+    await assert_rejected(b"PK\x03\x04" + b"\x14\x00corrupted central directory", "ledger.xlsx")
+
+
+async def test_a_zip_without_ooxml_content_types_is_invalid() -> None:
+    content = zip_bytes({"xl/worksheets/sheet1.xml": b"<worksheet/>"})
+
+    await assert_rejected(content, "ledger.xlsx")
+
+
+async def test_an_ooxml_package_without_worksheets_is_invalid() -> None:
+    # A .docx renamed to .xlsx: valid OOXML, but no workbook sheets.
+    content = zip_bytes({"[Content_Types].xml": b"<Types/>", "word/document.xml": b"<document/>"})
+
+    await assert_rejected(content, "ledger.xlsx")
+
+
+async def test_an_ole2_xls_named_xlsx_is_invalid() -> None:
+    await assert_rejected(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64, "ledger.xlsx")
+
+
+def uncompressed_size(content: bytes) -> int:
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        return sum(info.file_size for info in archive.infolist())
+
+
+async def test_a_workbook_exactly_at_the_uncompressed_cap_is_accepted() -> None:
+    content = xlsx_bytes()
+
+    result = await validate(
+        content, "ledger.xlsx", max_uncompressed_bytes=uncompressed_size(content)
+    )
+
+    assert result.file_format == "XLSX"
+
+
+async def test_a_workbook_over_the_uncompressed_cap_is_rejected_as_a_bomb() -> None:
+    content = xlsx_bytes()
+
+    await assert_rejected(
+        content, "ledger.xlsx", max_uncompressed_bytes=uncompressed_size(content) - 1
+    )
+
+
+async def test_a_highly_compressible_member_counts_at_its_uncompressed_size() -> None:
+    content = zip_bytes(
+        {
+            "[Content_Types].xml": b"<Types/>",
+            "xl/workbook.xml": b"<workbook/>",
+            "xl/worksheets/sheet1.xml": b"<worksheet>" + b" " * 2_000_000 + b"</worksheet>",
+        }
+    )
+    assert len(content) < 100_000
+
+    await assert_rejected(content, "ledger.xlsx", max_uncompressed_bytes=1_000_000)
+
+
+def test_the_default_uncompressed_cap_is_250_mib() -> None:
+    assert get_settings().MAX_XLSX_UNCOMPRESSED_BYTES == 250 * 1024 * 1024
+
+
+# --- Header normalization and deduplication ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (["Unnamed: 0", "amount"], ["column_1", "amount"]),
+        (["invoice", "Unnamed: 1", "Unnamed:2"], ["invoice", "column_2", "column_3"]),
+        (["", "   ", None, float("nan")], ["column_1", "column_2", "column_3", "column_4"]),
+        (["  Invoice \t\n ID  ", "Amount\x00\x07Due"], ["Invoice ID", "Amount Due"]),
+        ([2024, 1.5, True], ["2024", "1.5", "True"]),
+    ],
+)
+def test_headers_are_trimmed_collapsed_and_given_fallback_names(
+    raw: list[object], expected: list[str]
+) -> None:
+    assert sanitize_headers(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (["Amount", "Amount"], ["Amount", "Amount_2"]),
+        (["Amount", "Amount", "Amount"], ["Amount", "Amount_2", "Amount_3"]),
+        (["Amount", "Amount_2", "Amount"], ["Amount", "Amount_2", "Amount_3"]),
+        (["Amount", "Amount", "Amount_2"], ["Amount", "Amount_2", "Amount_2_2"]),
+        (["", "column_1"], ["column_1", "column_1_2"]),
+        (["Amount", "amount"], ["Amount", "amount"]),
+    ],
+)
+def test_duplicate_headers_are_disambiguated_deterministically(
+    raw: list[object], expected: list[str]
+) -> None:
+    assert sanitize_headers(raw) == expected
+
+
+def test_formula_headers_are_neutralized() -> None:
+    assert sanitize_headers(["=SUM(A1:A9)", " @cmd", "-125.50"]) == [
+        "'=SUM(A1:A9)",
+        "'@cmd",
+        "-125.50",
+    ]
+
+
+def test_headers_fit_the_255_character_column_name() -> None:
+    headers = sanitize_headers(["x" * 300, "x" * 300])
+
+    assert [len(header) for header in headers] == [255, 255]
+    assert headers[1].endswith("_2")
+    assert headers[0] != headers[1]
+
+
+# --- Formula injection -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "=1+1",
+        "+cmd",
+        "-2+3+cmd|' /C calc'!A0",
+        "@SUM(1+1)",
+        '=HYPERLINK("http://evil")',
+        "  =1+1",
+        "\t=1+1",
+        "\r\n@SUM(A1)",
+        "-",
+        "+",
+        "- 125",
+        "--125",
+    ],
+)
+def test_formula_triggers_are_detected(value: str) -> None:
+    assert is_formula_injection(value) is True
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "-125.50",
+        "-$1,200.00",
+        "+12.5%",
+        "-450.25",
+        "+1,234,567",
+        "-0.5",
+        "-.5",
+        "-1.5e3",
+        "-\u20ac99.99",
+        " -125.50 ",
+        "Amount",
+        "a=b",
+        "",
+        "   ",
+    ],
+)
+def test_plain_text_and_signed_numbers_are_not_formula_injection(value: str) -> None:
+    assert is_formula_injection(value) is False
+
+
+@pytest.mark.parametrize("value", [-125.5, 0, None, True])
+def test_non_string_cells_are_never_formula_injection(value: object) -> None:
+    assert is_formula_injection(value) is False
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("=CMD|' /C calc'!A0", "'=CMD|' /C calc'!A0"),
+        ("  @SUM(A1)", "'  @SUM(A1)"),
+        ("-125.50", "-125.50"),
+        ("-$1,200.00", "-$1,200.00"),
+        ("Acme Corp", "Acme Corp"),
+    ],
+)
+def test_neutralize_formula_value_prefixes_only_formula_triggers(value: str, expected: str) -> None:
+    assert neutralize_formula_value(value) == expected

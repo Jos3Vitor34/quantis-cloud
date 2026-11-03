@@ -1,0 +1,331 @@
+"""Integration tests for the audit endpoints. Phase 3 (US1, T015): `POST /api/v1/audits`."""
+
+import io
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from openpyxl import Workbook
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.security import create_access_token
+from app.models import AuditJob, User
+
+AUDITS_PATH = "/api/v1/audits"
+DEMO_PATH = "/api/v1/auth/demo"
+REGISTER_PATH = "/api/v1/auth/register"
+LOGIN_PATH = "/api/v1/auth/login"
+VALID_CSV = b"invoice_id,vendor,amount\nINV-001,Acme,125.50\nINV-002,Globex,-80.00\n"
+CSV_MIME = "text/csv"
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@pytest.fixture(autouse=True)
+def upload_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "uploads"
+    monkeypatch.setenv("LOCAL_UPLOAD_DIR", str(directory))
+    get_settings.cache_clear()
+    return directory
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def demo_session(client: httpx.AsyncClient) -> dict[str, Any]:
+    response = await client.post(DEMO_PATH)
+    assert response.status_code == 200
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def standard_session(client: httpx.AsyncClient) -> dict[str, Any]:
+    credentials = {"email": f"analyst-{uuid.uuid4().hex[:8]}@quantis.io", "password": "Audit2026!"}
+    assert (await client.post(REGISTER_PATH, json=credentials)).status_code == 201
+    response = await client.post(LOGIN_PATH, json=credentials)
+    assert response.status_code == 200
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def csv_of_size(size: int) -> bytes:
+    """A valid CSV of exactly `size` bytes."""
+    header = b"invoice_id,amount\n"
+    row = b"INV-000001,125.50\n"
+    rows, remainder = divmod(size - len(header), len(row))
+    return header + row * rows + b"9" * remainder
+
+
+def xlsx_bytes() -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["invoice_id", "amount"])
+    sheet.append(["INV-001", 125.5])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+async def post_upload(
+    client: httpx.AsyncClient,
+    token: str | None,
+    filename: str,
+    content: bytes,
+    mime: str = CSV_MIME,
+    key_columns: str | None = None,
+) -> httpx.Response:
+    data = {} if key_columns is None else {"key_columns": key_columns}
+    return await client.post(
+        AUDITS_PATH,
+        headers={} if token is None else bearer(token),
+        files={"file": (filename, content, mime)},
+        data=data,
+    )
+
+
+async def count_jobs(db_session: AsyncSession) -> int:
+    return await db_session.scalar(select(func.count()).select_from(AuditJob)) or 0
+
+
+def stored_files(directory: Path) -> list[Path]:
+    return sorted(directory.iterdir()) if directory.exists() else []
+
+
+# --- Accepted uploads --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tier", ["demo", "standard"])
+@pytest.mark.parametrize(
+    ("filename", "content", "mime", "file_format"),
+    [
+        pytest.param("ledger.csv", VALID_CSV, CSV_MIME, "CSV", id="csv"),
+        pytest.param("ledger.xlsx", xlsx_bytes(), XLSX_MIME, "XLSX", id="xlsx"),
+    ],
+)
+async def test_a_valid_upload_creates_a_pending_job_owned_by_the_user(
+    tier: str,
+    filename: str,
+    content: bytes,
+    mime: str,
+    file_format: str,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    session = await (demo_session(client) if tier == "demo" else standard_session(client))
+
+    response = await post_upload(client, session["access_token"], filename, content, mime)
+
+    assert response.status_code == 202
+    body = response.json()
+    assert body["user_id"] == session["user"]["id"]
+    assert body["is_sample"] is False
+    assert body["filename"] == filename
+    assert body["file_format"] == file_format
+    assert body["file_size_bytes"] == len(content)
+    assert body["status"] == "PENDING"
+    assert body["row_count"] is None
+    assert body["column_count"] is None
+    assert body["anomaly_count"] == 0
+    assert body["error_message"] is None
+    assert body["completed_at"] is None
+
+    job = await db_session.get(AuditJob, uuid.UUID(body["id"]))
+    assert job is not None
+    assert str(job.user_id) == session["user"]["id"]
+    assert job.status == "PENDING"
+    assert job.is_sample is False
+
+
+async def test_the_upload_is_stored_under_a_server_generated_key(
+    client: httpx.AsyncClient, upload_dir: Path
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(client, session["access_token"], "../../evil.csv", VALID_CSV)
+
+    assert response.status_code == 202
+    job_id = response.json()["id"]
+    assert response.json()["filename"] == "evil.csv"
+    assert stored_files(upload_dir) == [upload_dir / f"{job_id}.csv"]
+    assert (upload_dir / f"{job_id}.csv").read_bytes() == VALID_CSV
+
+
+async def test_key_columns_are_accepted(client: httpx.AsyncClient) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.csv", VALID_CSV, key_columns="invoice_id,vendor"
+    )
+
+    assert response.status_code == 202
+
+
+async def test_a_standard_user_may_upload_more_than_the_demo_cap(
+    client: httpx.AsyncClient,
+) -> None:
+    session = await standard_session(client)
+    content = csv_of_size(get_settings().MAX_UPLOAD_BYTES_DEMO + 1)
+
+    response = await post_upload(client, session["access_token"], "ledger.csv", content)
+
+    assert response.status_code == 202
+    assert response.json()["file_size_bytes"] == len(content)
+
+
+# --- Rejected uploads --------------------------------------------------------------------------
+
+
+async def assert_nothing_stored(db_session: AsyncSession, upload_dir: Path) -> None:
+    assert await count_jobs(db_session) == 0
+    assert stored_files(upload_dir) == []
+
+
+async def test_a_demo_upload_over_5_mb_is_too_large(
+    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    session = await demo_session(client)
+    content = csv_of_size(5 * 1024 * 1024 + 1)
+
+    response = await post_upload(client, session["access_token"], "ledger.csv", content)
+
+    assert response.status_code == 413
+    assert response.json()["error_code"] == "AUDIT_FILE_TOO_LARGE"
+    await assert_nothing_stored(db_session, upload_dir)
+
+
+async def test_a_standard_upload_over_25_mb_is_too_large(
+    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    session = await standard_session(client)
+    content = csv_of_size(25 * 1024 * 1024 + 1)
+
+    response = await post_upload(client, session["access_token"], "ledger.csv", content)
+
+    assert response.status_code == 413
+    assert response.json()["error_code"] == "AUDIT_FILE_TOO_LARGE"
+    await assert_nothing_stored(db_session, upload_dir)
+
+
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        pytest.param("invoice.csv", b"MZ\x90\x00\x03\x00\x00\x00\x04\x00", id="exe-as-csv"),
+        pytest.param("ledger.csv", b"\x7fELF\x02\x01\x01\x00", id="elf-as-csv"),
+        pytest.param("ledger.csv", b"invoice,amount\n\x00\x00\x00\n", id="nul-bytes"),
+        pytest.param("ledger.xlsx", VALID_CSV, id="csv-as-xlsx"),
+        pytest.param("ledger.xlsx", b"PK\x03\x04garbage", id="corrupted-zip"),
+        pytest.param("ledger.pdf", b"%PDF-1.7\n", id="pdf"),
+        pytest.param("ledger.csv", b"", id="empty"),
+    ],
+)
+async def test_spoofed_or_invalid_files_are_rejected(
+    filename: str,
+    content: bytes,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    upload_dir: Path,
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(client, session["access_token"], filename, content)
+
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "AUDIT_FILE_INVALID"
+    await assert_nothing_stored(db_session, upload_dir)
+
+
+async def test_key_columns_longer_than_1000_characters_are_a_validation_error(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.csv", VALID_CSV, key_columns="k" * 1001
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+    assert await count_jobs(db_session) == 0
+
+
+async def test_an_unauthenticated_upload_is_rejected(
+    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    response = await post_upload(client, None, "ledger.csv", VALID_CSV)
+
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+    assert response.headers["WWW-Authenticate"] == "Bearer"
+    await assert_nothing_stored(db_session, upload_dir)
+
+
+async def test_an_expired_demo_session_cannot_upload(
+    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    started = datetime.now(UTC) - timedelta(minutes=61)
+    user = User(
+        email=f"demo-{uuid.uuid4()}@demo.quantis.local",
+        hashed_password="locked",
+        is_demo=True,
+        created_at=started,
+        updated_at=started,
+    )
+    db_session.add(user)
+    await db_session.flush()
+    # A token that has not expired yet, for a user whose demo hour is over.
+    token = create_access_token(
+        user_id=user.id, email=user.email, is_demo=True, expires_in=timedelta(minutes=15)
+    )
+
+    response = await post_upload(client, token, "ledger.csv", VALID_CSV)
+
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "AUTH_DEMO_SESSION_EXPIRED"
+    await assert_nothing_stored(db_session, upload_dir)
+
+
+# --- Upload rate limiting ----------------------------------------------------------------------
+
+
+async def test_the_21st_upload_in_an_hour_is_rate_limited(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await demo_session(client)
+    for attempt in range(20):
+        response = await post_upload(client, session["access_token"], "ledger.csv", VALID_CSV)
+        assert response.status_code == 202, attempt
+
+    response = await post_upload(client, session["access_token"], "ledger.csv", VALID_CSV)
+
+    assert response.status_code == 429
+    assert response.json()["error_code"] == "AUDIT_RATE_LIMITED"
+    assert 0 < int(response.headers["Retry-After"]) <= 3600
+    assert await count_jobs(db_session) == 20
+
+
+async def test_rejected_uploads_count_toward_the_rate_limit(client: httpx.AsyncClient) -> None:
+    session = await demo_session(client)
+    for _ in range(20):
+        response = await post_upload(client, session["access_token"], "x.csv", b"MZ\x90\x00")
+        assert response.status_code == 422
+
+    response = await post_upload(client, session["access_token"], "ledger.csv", VALID_CSV)
+
+    assert response.status_code == 429
+
+
+async def test_the_upload_rate_limit_is_independent_of_the_auth_limits(
+    client: httpx.AsyncClient,
+) -> None:
+    session = await demo_session(client)
+    for _ in range(20):
+        response = await post_upload(client, session["access_token"], "ledger.csv", VALID_CSV)
+        assert response.status_code == 202
+
+    # The demo endpoint keeps its own budget (10/hour); only one call was used above.
+    assert (await client.post(DEMO_PATH)).status_code == 200
