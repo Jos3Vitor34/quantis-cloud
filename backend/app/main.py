@@ -6,6 +6,7 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import api_router
 from app.core.config import get_settings
@@ -149,6 +150,17 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content=body.model_dump(mode="json"),
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        # Framework errors (malformed multipart 400, unknown route 404, wrong method 405) get
+        # the same envelope; `exc.headers` keeps e.g. the 405's `Allow`.
+        body = ErrorResponse(detail=str(exc.detail), error_code=ErrorCode.VALIDATION_ERROR)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=body.model_dump(mode="json"),
+            headers=exc.headers,
         )
 
     app.include_router(api_router)

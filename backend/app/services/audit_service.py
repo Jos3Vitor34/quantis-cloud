@@ -11,6 +11,12 @@ from app.services.file_validator import max_upload_bytes, validate_uploaded_spre
 from app.services.storage_service import StorageProvider, upload_key
 
 
+def parse_key_columns(raw: str | None) -> list[str] | None:
+    """Split the comma-separated form field into trimmed, non-empty names; None if none remain."""
+    names = [name.strip() for name in (raw or "").split(",")]
+    return [name for name in names if name] or None
+
+
 async def create_audit_job(
     session: AsyncSession,
     *,
@@ -18,10 +24,13 @@ async def create_audit_job(
     upload: UploadFile,
     storage: StorageProvider,
     settings: Settings,
+    key_columns: str | None = None,
 ) -> AuditJob:
     """Validate the upload against the user's tier, store it, and record a PENDING job.
 
-    Raises 413 `AUDIT_FILE_TOO_LARGE` or 422 `AUDIT_FILE_INVALID` before anything is stored.
+    `key_columns` (the raw comma-separated form field) is saved on the job, so the background
+    worker needs only the job id. Raises 413 `AUDIT_FILE_TOO_LARGE` or 422 `AUDIT_FILE_INVALID`
+    before anything is stored.
     """
     validated = await validate_uploaded_spreadsheet(
         upload,
@@ -36,6 +45,7 @@ async def create_audit_job(
         file_format=validated.file_format,
         file_size_bytes=validated.size_bytes,
         status="PENDING",
+        key_columns=parse_key_columns(key_columns),
     )
     # The file is written first so a committed job always has its upload; if the insert
     # fails, the orphaned file is removed again.

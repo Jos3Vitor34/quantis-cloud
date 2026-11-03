@@ -4,7 +4,8 @@ Upload validation follows research.md section 2: a bounded, chunked read against
 tier cap (413), then extension, magic-byte and container checks (422). Nothing is parsed here;
 the background engine loads the DataFrame. Sanitization follows research.md section 3 and the
 domain invariants: headers are trimmed, given fallback names, neutralized and disambiguated, and
-cells starting with `=`, `+`, `-` or `@` (other than signed numbers) are prefixed with `'`.
+cells starting with `=`, `+`, `-` or `@` are prefixed with `'`, except signed numbers and the
+lone `-`/`+` that ledgers use for a zero balance.
 """
 
 import asyncio
@@ -49,10 +50,12 @@ _WORKSHEET_ENTRY = re.compile(r"xl/worksheets/sheet[^/]*\.xml")
 OOXML_CONTENT_TYPES = "[Content_Types].xml"
 
 FORMULA_TRIGGERS = ("=", "+", "-", "@")
-# A signed number or currency amount such as -125.50, +12.5%, -$1,200.00 or -1.5e3. The
-# mantissa needs a digit, so "-e5" (a cell reference to Excel) is not mistaken for a number.
-_SIGNED_NUMBER = re.compile(
-    r"[+-][$€£¥]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?%?"
+# Ledger text that starts with a sign but is not a formula (matched against the stripped cell):
+# a lone `-`/`+` (a GAAP/IFRS zero-balance placeholder) or a signed number or currency amount
+# such as -125.50, - 125.50, +12.5%, -$1,200.00 or -1.5e3. The mantissa needs a digit, so
+# "-e5" (a cell reference to Excel) is not mistaken for a number.
+_SIGNED_NUMBER_OR_PLACEHOLDER = re.compile(
+    r"[+-](?:\s*[$€£¥]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?%?)?"
 )
 _PANDAS_PLACEHOLDER = re.compile(r"Unnamed:\s*\d+")
 _WHITESPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f]+")
@@ -172,11 +175,17 @@ async def validate_uploaded_spreadsheet(
 
 
 def is_formula_injection(value: object) -> bool:
-    """True for text that a spreadsheet would run as a formula; signed numbers are exempt."""
+    """True for text that a spreadsheet would run as a formula.
+
+    Lone `-`/`+` placeholders (also padded with whitespace) and signed numbers, with or without
+    whitespace after the sign, are exempt.
+    """
     if not isinstance(value, str):
         return False
     text = value.strip()
-    return text.startswith(FORMULA_TRIGGERS) and _SIGNED_NUMBER.fullmatch(text) is None
+    return (
+        text.startswith(FORMULA_TRIGGERS) and _SIGNED_NUMBER_OR_PLACEHOLDER.fullmatch(text) is None
+    )
 
 
 def neutralize_formula_value(value: str) -> str:

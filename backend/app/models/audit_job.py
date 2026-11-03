@@ -56,6 +56,9 @@ class AuditJob(TimestampMixin, Base):
     status: Mapped[str] = mapped_column(
         String(32), default="PENDING", server_default=text("'PENDING'"), index=True
     )
+    # Caller-supplied partial-duplicate keys, kept on the row so the worker needs only the job
+    # id. `none_as_null`: an absent list is SQL NULL, not the JSON value `null`.
+    key_columns: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), default=None)
     row_count: Mapped[int | None] = mapped_column(Integer, default=None)
     column_count: Mapped[int | None] = mapped_column(Integer, default=None)
     anomaly_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))

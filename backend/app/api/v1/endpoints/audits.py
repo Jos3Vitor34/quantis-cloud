@@ -47,9 +47,14 @@ async def create_audit_job(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     storage: Annotated[StorageProvider, Depends(get_upload_storage)],
-    # Validated here; the background worker that consumes it is wired in US2 (T028/T029).
+    # Comma-separated; stored on the job for the partial-duplicate detector (US2).
     key_columns: Annotated[str | None, Form(max_length=1000)] = None,
 ) -> AuditJob:
     return await audit_service.create_audit_job(
-        session, user=user, upload=file, storage=storage, settings=get_settings()
+        session,
+        user=user,
+        upload=file,
+        storage=storage,
+        settings=get_settings(),
+        key_columns=key_columns,
     )

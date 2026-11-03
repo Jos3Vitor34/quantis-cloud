@@ -29,6 +29,7 @@ def upgrade() -> None:
         sa.Column(
             "status", sa.String(length=32), server_default=sa.text("'PENDING'"), nullable=False
         ),
+        sa.Column("key_columns", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
         sa.Column("row_count", sa.Integer(), nullable=True),
         sa.Column("column_count", sa.Integer(), nullable=True),
         sa.Column("anomaly_count", sa.Integer(), server_default=sa.text("0"), nullable=False),
