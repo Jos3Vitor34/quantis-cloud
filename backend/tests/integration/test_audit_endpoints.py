@@ -2,6 +2,7 @@
 
 import io
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models import AuditJob, User
+from tests.utils import build_app
 
 AUDITS_PATH = "/api/v1/audits"
 DEMO_PATH = "/api/v1/auth/demo"
@@ -329,3 +331,96 @@ async def test_the_upload_rate_limit_is_independent_of_the_auth_limits(
 
     # The demo endpoint keeps its own budget (10/hour); only one call was used above.
     assert (await client.post(DEMO_PATH)).status_code == 200
+
+
+# --- Body size guard (review fix): refuse before the multipart body is parsed -------------------
+
+
+@pytest.fixture
+async def small_cap_client(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[httpx.AsyncClient]:
+    """An app whose standard cap is 2,000 bytes (so the guard trips at 2,000 + 64 KiB)."""
+    monkeypatch.setenv("MAX_UPLOAD_BYTES_STANDARD", "2000")
+    monkeypatch.setenv("MAX_UPLOAD_BYTES_DEMO", "1000")
+    get_settings.cache_clear()
+    app = build_app(db_session)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as http_client:
+        yield http_client
+
+
+GUARD_LIMIT = 2000 + 64 * 1024
+
+
+async def chunks(total: int, size: int = 16 * 1024) -> AsyncIterator[bytes]:
+    """A well-formed multipart file part whose content streams on past `total` bytes."""
+    yield (
+        b'--x\r\nContent-Disposition: form-data; name="file"; filename="ledger.csv"\r\n'
+        b"Content-Type: text/csv\r\n\r\n"
+    )
+    sent = 0
+    while sent < total:
+        piece = min(size, total - sent)
+        sent += piece
+        yield b"a" * piece
+
+
+async def test_a_declared_body_over_the_standard_cap_is_refused_before_authentication(
+    small_cap_client: httpx.AsyncClient,
+) -> None:
+    response = await post_upload(small_cap_client, None, "ledger.csv", b"a" * (GUARD_LIMIT + 1))
+
+    assert response.status_code == 413
+    assert response.json() == {
+        "detail": "The file exceeds the maximum upload size of 0.00190735 MB.",
+        "error_code": "AUDIT_FILE_TOO_LARGE",
+    }
+
+
+async def test_a_streamed_body_without_content_length_is_cut_off_at_the_cap(
+    small_cap_client: httpx.AsyncClient,
+) -> None:
+    response = await small_cap_client.post(
+        AUDITS_PATH,
+        headers={"Content-Type": "multipart/form-data; boundary=x"},
+        content=chunks(GUARD_LIMIT + 1),
+    )
+
+    assert "content-length" not in response.request.headers
+    assert response.status_code == 413
+    assert response.json()["error_code"] == "AUDIT_FILE_TOO_LARGE"
+
+
+async def test_bodies_within_the_guard_still_reach_the_endpoint(
+    small_cap_client: httpx.AsyncClient,
+) -> None:
+    session = await demo_session(small_cap_client)
+
+    response = await post_upload(small_cap_client, session["access_token"], "ledger.csv", VALID_CSV)
+
+    assert response.status_code == 202
+
+
+async def test_the_guard_response_carries_cors_headers_for_the_spa(
+    small_cap_client: httpx.AsyncClient,
+) -> None:
+    response = await small_cap_client.post(
+        AUDITS_PATH,
+        headers={"Origin": "http://localhost:5173"},
+        files={"file": ("ledger.csv", b"a" * (GUARD_LIMIT + 1), CSV_MIME)},
+    )
+
+    assert response.status_code == 413
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+
+
+async def test_other_routes_are_not_size_guarded(small_cap_client: httpx.AsyncClient) -> None:
+    response = await small_cap_client.post(
+        LOGIN_PATH,
+        json={"email": "analyst@quantis.io", "password": "x" * (GUARD_LIMIT + 1)},
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "VALIDATION_ERROR"

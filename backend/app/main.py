@@ -18,6 +18,7 @@ from app.core.rate_limit import (
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
 )
+from app.core.upload_guard import UploadBodySizeGuard
 from app.schemas.auth import ErrorResponse
 
 # Pydantic error types whose `msg` is fixed text. Anything else (UUID, e-mail, URL, custom
@@ -49,6 +50,7 @@ REFLECTION_SAFE_ERROR_TYPES = frozenset(
         "enum",
     }
 )
+AUDIT_UPLOAD_PATH = "/api/v1/audits"
 GENERIC_INVALID_MESSAGE = "Invalid value."
 # What a failed `pattern` means to a person, by field name (the last `loc` segment).
 PATTERN_MISMATCH_MESSAGES = {
@@ -106,6 +108,13 @@ def create_app() -> FastAPI:
     app.state.audit_upload_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR,
         window_seconds=AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
+    )
+
+    # Added before CORS so CORS stays outermost and its headers reach the guard's 413 too.
+    app.add_middleware(
+        UploadBodySizeGuard,
+        path=AUDIT_UPLOAD_PATH,
+        max_file_bytes=settings.MAX_UPLOAD_BYTES_STANDARD,
     )
 
     # Tokens travel in the Authorization header / JSON bodies, never cookies,
