@@ -1,7 +1,7 @@
 # Quantis Cloud — Canonical Domain Specification (`specs/domain.md`)
 
 **Status**: Active | **Single Source of Truth**: Domain Entities & Business Invariants  
-**Last Updated**: 2026-10-30 (Feature `002-spreadsheet-audit-engine`)
+**Last Updated**: 2026-11-03 (Feature `002-spreadsheet-audit-engine` — Phase 3 Architectural Sync)
 
 ---
 
@@ -70,6 +70,7 @@ Represents an asynchronous spreadsheet ingestion and deterministic statistical a
 | `file_format` | `AuditFileFormat` | `VARCHAR(16)` | Yes | — | Validated container format (`CSV` or `XLSX`). |
 | `file_size_bytes` | `Integer` | `BIGINT` | Yes | — | Uploaded spreadsheet size in bytes (`1..26,214,400` standard; `1..5,242,880` demo). |
 | `status` | `AuditJobStatus` | `VARCHAR(32)` (`INDEX`) | Yes | `'PENDING'` | Lifecycle state (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`). |
+| `key_columns` | `List[String]?` | `JSONB` (Nullable) | No | `NULL` | Optional caller-supplied list of trimmed column names from `POST /api/v1/audits` for partial duplicate detection; persisted on the job so background worker queue messages carry only `job_id`. |
 | `row_count` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | Total data rows parsed from the spreadsheet (set upon `COMPLETED`). |
 | `column_count` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | Total columns parsed from the spreadsheet (set upon `COMPLETED`). |
 | `anomaly_count` | `Integer` | `INTEGER` | Yes | `0` | Total number of anomalies detected across the dataset. |
@@ -88,8 +89,9 @@ Represents an asynchronous spreadsheet ingestion and deterministic statistical a
 2. **Magic-Byte & Container Verification**:
    - File format MUST be verified via binary magic bytes (`UTF-8`/`latin-1` printable text stream without NUL/binary signatures for `.csv`; `PK\x03\x04` ZIP signature containing valid OOXML `[Content_Types].xml` and `xl/worksheets/sheet*.xml` with uncompressed size $\le 250\text{ MiB}$ for `.xlsx`).
 3. **Header Sanitization & Formula Neutralization**:
-   - Column headers MUST be trimmed, stripped of control characters, assigned fallback names (`column_{i}`) when blank, and deterministically disambiguated (`_2`, `_3`) when duplicated.
-   - Cells or headers starting with spreadsheet formula triggers (`=`, `+`, `-`, `@`, excluding valid signed numeric/currency literals) MUST be recorded as `FORMULA_INJECTION` anomalies and neutralized by prefixing `'`.
+   - Column headers MUST be trimmed, stripped of control characters, assigned fallback names (`column_{i}`) when blank or matching `Unnamed: {n}`, and deterministically disambiguated while preserving original casing (`_2`, `_3`, e.g., `["Amount", "Amount"] -> ["Amount", "Amount_2"]`) for audit traceability against source documents.
+   - Headers starting with executable formula prefixes MUST be neutralized by prepending a single quote (`'`) per OWASP CSV Injection guidelines (avoiding silent character stripping or column renaming) and recorded as `FORMULA_INJECTION` anomalies (`row_index = NULL`, `severity = 'CRITICAL'`).
+   - **Formula Injection vs. Ledger Balances**: Cells or headers starting with spreadsheet formula triggers (`=`, `+`, `-`, `@`, including after leading whitespace, `\t`, `\r`, or `\n`) followed by executable syntax (such as alphanumeric characters, cell references, function names, or operators like `--125`, `=1+1`, `+cmd`, `-2+3`, `@SUM(A1)`) MUST be recorded as `FORMULA_INJECTION` anomalies and neutralized by prefixing `'`. Isolated `-` or `+` cells, `-`/`+` followed strictly by whitespace (standard zero-balance placeholders in GAAP/IFRS general ledgers), and valid signed numeric/currency literals (e.g., `-125.50`, `- 125.50`, `-$1,200.00`, `+12.5%`) MUST NOT trigger `FORMULA_INJECTION` findings or be prefixed with `'`.
 4. **Tenant Isolation & Demo Sample Visibility**:
    - Standard users (`is_demo = false`) MUST only list, poll, or retrieve `AuditJob` records where `audit_job.user_id == current_user.id`.
    - Demo users (`is_demo = true`) MAY access `AuditJob` records where `audit_job.user_id == current_user.id OR audit_job.is_sample == true`.

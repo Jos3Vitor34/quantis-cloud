@@ -32,6 +32,7 @@ erDiagram
         varchar(16) file_format "CSV or XLSX"
         bigint file_size_bytes "Uploaded file size in bytes"
         varchar(32) status "PENDING, PROCESSING, COMPLETED, FAILED"
+        jsonb key_columns "Nullable list of caller-supplied key column names (list[str])"
         integer row_count "Nullable total data rows extracted"
         integer column_count "Nullable total columns extracted"
         integer anomaly_count "Total anomalies detected across dataset"
@@ -73,6 +74,7 @@ Represents an asynchronous spreadsheet ingestion and statistical auditing job ow
 | `file_format` | `VARCHAR(16)` | `NO` | — | Enum: `CSV`, `XLSX` | Validated spreadsheet container format. |
 | `file_size_bytes` | `BIGINT` | `NO` | — | `> 0` (`<= 26,214,400` standard, `<= 5,242,880` demo) | Size of the uploaded spreadsheet in bytes. |
 | `status` | `VARCHAR(32)` | `NO` | `'PENDING'` | Enum: `PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`, `INDEX` (`ix_audit_jobs_status`) | Current lifecycle state of the audit job. |
+| `key_columns` | `JSONB` | `YES` | `NULL` | PostgreSQL `JSONB` (`list[str] \| None`) | Optional caller-supplied list of trimmed column names from `POST /api/v1/audits`; persisted on the job so background queue messages remain lean and pass only `job_id`. |
 | `row_count` | `INTEGER` | `YES` | `NULL` | `>= 0` | Total data rows parsed (populated upon `COMPLETED`). |
 | `column_count` | `INTEGER` | `YES` | `NULL` | `>= 0` | Total columns parsed (populated upon `COMPLETED`). |
 | `anomaly_count` | `INTEGER` | `NO` | `0` | `>= 0` | Total number of anomalies detected across the dataset. |
@@ -120,7 +122,7 @@ Represents an individual deterministic statistical or structural finding linked 
 
 #### Domain Invariants (`Anomaly`)
 1. **Capped Relational Persistence (`1,000` rows/job)**: At most `1,000` `Anomaly` rows are inserted per `AuditJob`, ordered deterministically by severity (`CRITICAL` > `HIGH` > `MEDIUM` > `LOW`), `row_index ASC NULLS FIRST`, `column_name ASC NULLS FIRST`, and `anomaly_type ASC`. Exact total counts (even when $> 1,000$) are always recorded in `AuditJob.metadata_summary`.
-2. **Formula Neutralization at Rest**: `observed_value` MUST never begin with an unescaped `=`, `+`, `-`, or `@` formula trigger; any formula trigger is prefixed with `'` prior to persistence.
+2. **Formula Neutralization at Rest**: `observed_value` MUST never begin with an unescaped executable `=`, `+`, `-`, or `@` formula trigger; any detected formula trigger is prefixed with `'` prior to persistence. Isolated `-` or `+` cells, `-`/`+` followed strictly by whitespace (GAAP/IFRS zero-balance placeholders), and valid signed numeric/currency literals are exempt.
 
 ---
 
@@ -144,7 +146,7 @@ When `AuditJob.status == "COMPLETED"`, `metadata_summary` conforms to `AuditMeta
 
 | Schema | Key Fields | Validation & Description |
 |--------|------------|--------------------------|
-| `ColumnProfile` | `name`, `raw_name`, `inferred_type`, `non_null_count`, `missing_count`, `missing_ratio`, `unique_count`, `mean`, `median`, `std_dev`, `min_value`, `max_value`, `iqr`, `mad` | `inferred_type` in `("NUMERIC", "CATEGORICAL", "DATETIME", "BOOLEAN", "EMPTY")`. Numeric statistics are `float | None`. |
+| `ColumnProfile` | `name`, `raw_name`, `inferred_type`, `non_null_count`, `missing_count`, `missing_ratio`, `unique_count`, `mean`, `median`, `std_dev`, `min_value`, `max_value`, `iqr`, `mad` | `inferred_type` in `("NUMERIC", "CATEGORICAL", "DATETIME", "BOOLEAN", "EMPTY")`. Numeric statistics are `float \| None`. |
 | `BenfordDigitStat` | `digit` (`1..9`), `observed_count`, `observed_ratio`, `expected_ratio`, `expected_count` | First-digit breakdown for Benford's Law charts and tables. |
 | `BenfordColumnAnalysis` | `column_name`, `eligible`, `sample_size`, `chi_square`, `p_value`, `critical_value`, `conforms`, `status`, `digit_distribution` | `status` in `("CONFORMS", "VIOLATION", "INSUFFICIENT_SAMPLE_SIZE")`; `critical_value = 15.507313` ($\alpha = 0.05, df = 8$). |
 | `AuditMetadataSummary` | `sheet_name`, `sanitized_headers`, `key_columns_used`, `total_detected_anomalies`, `persisted_anomaly_count`, `anomaly_counts_by_type`, `anomaly_counts_by_severity`, `columns`, `benford_analyses` | Top-level deterministic summary stored in `audit_jobs.metadata_summary` and returned in `AuditReportResponse`. |
@@ -154,7 +156,7 @@ When `AuditJob.status == "COMPLETED"`, `metadata_summary` conforms to `AuditMeta
 ## 5. Alembic Migration Strategy (`0002_create_audit_jobs_and_anomalies.py`)
 
 1. **Upgrade (`upgrade()`)**:
-   - Create table `audit_jobs` with `id`, `user_id` (`FK -> users.id ON DELETE CASCADE`), `is_sample`, `filename`, `file_format`, `file_size_bytes`, `status`, `row_count`, `column_count`, `anomaly_count`, `metadata_summary` (`postgresql.JSONB`), `error_message`, `created_at`, `updated_at`, `completed_at`.
+   - Create table `audit_jobs` with `id`, `user_id` (`FK -> users.id ON DELETE CASCADE`), `is_sample`, `filename`, `file_format`, `file_size_bytes`, `status`, `key_columns` (`postgresql.JSONB`), `row_count`, `column_count`, `anomaly_count`, `metadata_summary` (`postgresql.JSONB`), `error_message`, `created_at`, `updated_at`, `completed_at`.
    - Create indexes `ix_audit_jobs_user_id`, `ix_audit_jobs_is_sample`, `ix_audit_jobs_status`, and `ix_audit_jobs_user_created_at`.
    - Create table `anomalies` with `id`, `audit_job_id` (`FK -> audit_jobs.id ON DELETE CASCADE`), `anomaly_type`, `severity`, `row_index`, `column_name`, `observed_value`, `expected_or_threshold`, `details` (`postgresql.JSONB`), `created_at`.
    - Create indexes `ix_anomalies_audit_job_id` and `ix_anomalies_job_type_severity`.
