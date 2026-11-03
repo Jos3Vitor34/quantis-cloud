@@ -94,9 +94,9 @@ Represents an asynchronous spreadsheet ingestion and statistical auditing job ow
    - Standard users (`current_user.is_demo == false`) MAY ONLY access jobs where `audit_job.user_id == current_user.id`.
    - Demo users (`current_user.is_demo == true`) MAY access jobs where `audit_job.user_id == current_user.id OR audit_job.is_sample == true`.
    - When an expired demo user is purged by maintenance cleanup, `ON DELETE CASCADE` on `audit_jobs.user_id` automatically deletes that demo user's uploaded `AuditJob` and child `Anomaly` rows while leaving shared `is_sample = true` jobs untouched.
-2. **Tiered Upload Size & Row Guardrails**:
-   - Standard user (`is_demo = false`): `file_size_bytes <= 26,214,400` (25 MB) and `row_count <= 100,000`.
-   - Demo user (`is_demo = true`): `file_size_bytes <= 5,242,880` (5 MB) and `row_count <= 25,000`.
+2. **Tiered Upload Size, Row & Column Guardrails**:
+   - Standard user (`is_demo = false`): `file_size_bytes <= 26,214,400` (25 MB), `row_count <= 100,000`, and `column_count <= 100` (`MAX_COLUMNS_STANDARD = 100`).
+   - Demo user (`is_demo = true`): `file_size_bytes <= 5,242,880` (5 MB), `row_count <= 25,000`, and `column_count <= 50` (`MAX_COLUMNS_DEMO = 50`).
 
 ---
 
@@ -137,6 +137,8 @@ stateDiagram-v2
     COMPLETED --> [*]
     FAILED --> [*]
 ```
+
+- Note: `PROCESSING --> FAILED` covers unreadable sheets, empty tables, row limits exceeded (`MAX_ROWS_STANDARD`/`MAX_ROWS_DEMO`), or column limits exceeded (`MAX_COLUMNS_STANDARD`/`MAX_COLUMNS_DEMO`).
 
 ---
 
