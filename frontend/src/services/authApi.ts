@@ -87,14 +87,22 @@ async function toApiError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, body.detail, body.error_code, retryAfter);
 }
 
-async function request<T>(path: string, init: RequestInit): Promise<T> {
+/**
+ * Sends a request and parses the JSON reply. HTTP errors, an unreachable server and no answer
+ * within `timeoutMs` all reject with `ApiError`.
+ */
+export async function requestJson<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
-  }, REQUEST_TIMEOUT_MS);
+  }, timeoutMs);
   let response: Response;
   try {
-    response = await fetch(`${AUTH_URL}${path}`, { ...init, signal: controller.signal });
+    response = await fetch(url, { ...init, signal: controller.signal });
   } catch {
     throw new ApiError(0, controller.signal.aborted ? TIMEOUT_ERROR_MESSAGE : NETWORK_ERROR_MESSAGE);
   } finally {
@@ -104,6 +112,10 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
     throw await toApiError(response);
   }
   return (await response.json()) as T;
+}
+
+function request<T>(path: string, init: RequestInit): Promise<T> {
+  return requestJson<T>(`${AUTH_URL}${path}`, init);
 }
 
 export function createDemoSession(): Promise<TokenResponse> {
