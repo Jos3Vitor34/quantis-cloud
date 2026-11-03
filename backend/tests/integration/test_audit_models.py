@@ -4,7 +4,7 @@ import uuid
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,6 +68,7 @@ async def test_new_job_gets_spec_defaults(db_session: AsyncSession) -> None:
     assert job.row_count is None
     assert job.column_count is None
     assert job.metadata_summary is None
+    assert job.key_columns is None
     assert job.error_message is None
     assert job.completed_at is None
     assert job.created_at.tzinfo is not None
@@ -97,6 +98,44 @@ async def test_jsonb_columns_round_trip(db_session: AsyncSession) -> None:
     assert stored_job.metadata_summary == summary
     assert stored_anomaly is not None
     assert stored_anomaly.details == {"iqr_lower": -120.5, "iqr_upper": 4500.0}
+
+
+async def _key_columns_row(session: AsyncSession, job_id: uuid.UUID) -> tuple[Any, bool]:
+    """The stored `key_columns` value and whether it is SQL NULL (not JSON `null`)."""
+    row = (
+        await session.execute(
+            text("SELECT key_columns, key_columns IS NULL FROM audit_jobs WHERE id = :id"),
+            {"id": job_id},
+        )
+    ).one()
+    return row[0], row[1]
+
+
+async def test_key_columns_round_trip_as_a_jsonb_list(db_session: AsyncSession) -> None:
+    user = await _user(db_session)
+    job = _job(user.id, key_columns=["invoice_id", "vendor"])
+    db_session.add(job)
+    await db_session.flush()
+    job_id = job.id
+    db_session.expire_all()
+
+    stored = await db_session.get(AuditJob, job_id)
+
+    assert stored is not None
+    assert stored.key_columns == ["invoice_id", "vendor"]
+    assert await _key_columns_row(db_session, job_id) == (["invoice_id", "vendor"], False)
+
+
+@pytest.mark.parametrize("overrides", [{}, {"key_columns": None}], ids=["omitted", "explicit-none"])
+async def test_absent_key_columns_are_stored_as_sql_null(
+    db_session: AsyncSession, overrides: dict[str, Any]
+) -> None:
+    user = await _user(db_session)
+    job = _job(user.id, **overrides)
+    db_session.add(job)
+    await db_session.flush()
+
+    assert await _key_columns_row(db_session, job.id) == (None, True)
 
 
 async def test_shared_sample_job_has_no_owner(db_session: AsyncSession) -> None:

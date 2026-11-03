@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from openpyxl import Workbook
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -157,14 +157,54 @@ async def test_the_upload_is_stored_under_a_server_generated_key(
     assert (upload_dir / f"{job_id}.csv").read_bytes() == VALID_CSV
 
 
-async def test_key_columns_are_accepted(client: httpx.AsyncClient) -> None:
+async def stored_key_columns(db_session: AsyncSession, job_id: str) -> tuple[Any, bool]:
+    """The persisted `key_columns` and whether it is SQL NULL (not JSON `null`)."""
+    row = (
+        await db_session.execute(
+            text("SELECT key_columns, key_columns IS NULL FROM audit_jobs WHERE id = :id"),
+            {"id": uuid.UUID(job_id)},
+        )
+    ).one()
+    return row[0], row[1]
+
+
+@pytest.mark.parametrize(
+    ("key_columns", "expected"),
+    [
+        pytest.param("invoice_id,vendor", ["invoice_id", "vendor"], id="plain"),
+        pytest.param(" invoice_id , vendor ", ["invoice_id", "vendor"], id="trimmed"),
+        pytest.param("invoice_id,, vendor ,", ["invoice_id", "vendor"], id="empty-entries"),
+        pytest.param("Invoice ID", ["Invoice ID"], id="inner-space-and-case-kept"),
+    ],
+)
+async def test_key_columns_are_persisted_on_the_job_as_a_trimmed_list(
+    key_columns: str,
+    expected: list[str],
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
     session = await demo_session(client)
 
     response = await post_upload(
-        client, session["access_token"], "ledger.csv", VALID_CSV, key_columns="invoice_id,vendor"
+        client, session["access_token"], "ledger.csv", VALID_CSV, key_columns=key_columns
     )
 
     assert response.status_code == 202
+    assert await stored_key_columns(db_session, response.json()["id"]) == (expected, False)
+
+
+@pytest.mark.parametrize("key_columns", [None, "", "   ", " , ,"])
+async def test_omitted_or_blank_key_columns_are_stored_as_null(
+    key_columns: str | None, client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.csv", VALID_CSV, key_columns=key_columns
+    )
+
+    assert response.status_code == 202
+    assert await stored_key_columns(db_session, response.json()["id"]) == (None, True)
 
 
 async def test_a_standard_user_may_upload_more_than_the_demo_cap(
@@ -424,3 +464,79 @@ async def test_other_routes_are_not_size_guarded(small_cap_client: httpx.AsyncCl
 
     assert response.status_code == 422
     assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+# --- Framework HTTP errors use the ErrorResponse envelope (T022a) -------------------------------
+
+
+def assert_error_envelope(response: httpx.Response) -> dict[str, Any]:
+    body: dict[str, Any] = response.json()
+    assert set(body) == {"detail", "error_code"}
+    assert isinstance(body["detail"], str)
+    assert body["detail"]
+    assert body["error_code"] == "VALIDATION_ERROR"
+    return body
+
+
+FILE_PART = b'--quantis\r\nContent-Disposition: form-data; name="file"; filename="a.csv"\r\n'
+
+
+@pytest.mark.parametrize(
+    ("content_type", "content"),
+    [
+        pytest.param("multipart/form-data", FILE_PART, id="no-boundary"),
+        pytest.param(
+            "multipart/form-data; boundary=quantis",
+            b"--quantis\r\nnot a header\r\n\r\nx\r\n--quantis--\r\n",
+            id="bad-part-header",
+        ),
+        pytest.param(
+            "multipart/form-data; boundary=quantis", b"--other\r\n\r\n", id="wrong-boundary"
+        ),
+    ],
+)
+async def test_a_malformed_multipart_body_is_a_400_error_response(
+    content_type: str,
+    content: bytes,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    upload_dir: Path,
+) -> None:
+    session = await demo_session(client)
+
+    response = await client.post(
+        AUDITS_PATH,
+        headers={**bearer(session["access_token"]), "Content-Type": content_type},
+        content=content,
+    )
+
+    assert response.status_code == 400
+    assert_error_envelope(response)
+    await assert_nothing_stored(db_session, upload_dir)
+
+
+async def test_an_unknown_route_is_a_404_error_response(client: httpx.AsyncClient) -> None:
+    response = await client.get("/api/v1/does-not-exist")
+
+    assert response.status_code == 404
+    assert assert_error_envelope(response)["detail"] == "Not Found"
+
+
+async def test_an_unsupported_method_is_a_405_error_response_that_keeps_allow(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.delete(LOGIN_PATH)
+
+    assert response.status_code == 405
+    assert assert_error_envelope(response)["detail"] == "Method Not Allowed"
+    assert response.headers["allow"] == "POST"
+
+
+async def test_an_unsupported_method_on_the_upload_route_is_a_405_error_response(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.put(AUDITS_PATH)
+
+    assert response.status_code == 405
+    assert_error_envelope(response)
+    assert "POST" in response.headers["allow"]

@@ -88,6 +88,9 @@ def test_audit_job_columns_match_data_model() -> None:
     assert c.anomaly_count.server_default is not None
     assert isinstance(c.metadata_summary.type, JSONB)
     assert c.metadata_summary.nullable is True
+    assert isinstance(c.key_columns.type, JSONB)
+    assert c.key_columns.nullable is True
+    assert c.key_columns.server_default is None
     assert isinstance(c.error_message.type, Text)
     assert c.error_message.nullable is True
     for name in ("created_at", "updated_at"):

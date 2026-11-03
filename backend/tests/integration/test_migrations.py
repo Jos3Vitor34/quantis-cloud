@@ -201,6 +201,8 @@ def test_upgrade_creates_audit_jobs_and_anomalies(
     assert schema["jobs_columns"]["file_size_bytes"]["type"].python_type is int
     assert schema["anomaly_columns"]["details"]["type"].__class__.__name__ == "JSONB"
     assert schema["jobs_columns"]["metadata_summary"]["type"].__class__.__name__ == "JSONB"
+    assert schema["jobs_columns"]["key_columns"]["type"].__class__.__name__ == "JSONB"
+    assert schema["jobs_columns"]["key_columns"]["nullable"] is True
     assert "ck_audit_jobs_sample_ownership" in schema["jobs_checks"]
     assert {"ck_anomalies_anomaly_type", "ck_anomalies_severity"} <= schema["anomaly_checks"]
 

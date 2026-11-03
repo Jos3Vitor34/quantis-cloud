@@ -367,20 +367,58 @@ def test_headers_fit_the_255_character_column_name() -> None:
     [
         "=1+1",
         "+cmd",
+        "-2+3",
         "-2+3+cmd|' /C calc'!A0",
         "@SUM(1+1)",
+        "@SUM(A1)",
         '=HYPERLINK("http://evil")',
         "  =1+1",
         "\t=1+1",
         "\r\n@SUM(A1)",
-        "-",
-        "+",
-        "- 125",
+        "\n+cmd",
         "--125",
+        "- -125",
+        "- cmd",
+        "+ A1",
+        "- 125+cmd",
+        "=",
+        "@",
     ],
 )
 def test_formula_triggers_are_detected(value: str) -> None:
     assert is_formula_injection(value) is True
+
+
+# GAAP/IFRS zero-balance placeholders and signed amounts written with a space after the sign
+# (domain.md, "Formula Injection vs. Ledger Balances").
+LEDGER_PLACEHOLDERS_AND_SPACED_SIGNED_NUMBERS = [
+    "-",
+    "+",
+    " - ",
+    "-   ",
+    "\t+\t",
+    "- 125",
+    "- 125.50",
+    "+ 42.00",
+    "-   $1,200.00",
+    " + 12.5% ",
+]
+
+
+@pytest.mark.parametrize("value", LEDGER_PLACEHOLDERS_AND_SPACED_SIGNED_NUMBERS)
+def test_ledger_placeholders_and_spaced_signed_numbers_are_not_formula_injection(
+    value: str,
+) -> None:
+    assert is_formula_injection(value) is False
+
+
+@pytest.mark.parametrize("value", LEDGER_PLACEHOLDERS_AND_SPACED_SIGNED_NUMBERS)
+def test_ledger_placeholders_and_spaced_signed_numbers_are_not_escaped(value: str) -> None:
+    assert neutralize_formula_value(value) == value
+
+
+def test_a_lone_dash_header_is_kept_as_is() -> None:
+    assert sanitize_headers(["-", "+ 1"]) == ["-", "+ 1"]
 
 
 @pytest.mark.parametrize(
