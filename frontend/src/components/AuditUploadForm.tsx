@@ -155,7 +155,7 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
         }}
         onDrop={handleDrop}
         data-dragging={dragging || undefined}
-        className="mt-6 rounded-lg border-2 border-dashed border-rule bg-white/60 px-5 py-8 text-center transition-colors has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-pen data-dragging:border-solid data-dragging:border-pen data-dragging:bg-white motion-reduce:transition-none"
+        className="mt-6 rounded-lg border-2 border-dashed border-ink/40 bg-white/60 px-5 py-8 text-center transition-colors has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-pen data-dragging:border-solid data-dragging:border-pen data-dragging:bg-white motion-reduce:transition-none"
       >
         <p className="font-display text-lg">Drop a .csv or .xlsx file here</p>
         <p className="mt-1">
