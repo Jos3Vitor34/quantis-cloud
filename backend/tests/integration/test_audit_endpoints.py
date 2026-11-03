@@ -109,6 +109,16 @@ def stored_files(directory: Path) -> list[Path]:
 # --- Accepted uploads --------------------------------------------------------------------------
 
 
+@pytest.fixture
+def paused_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the background audit from running, to inspect a job as the upload left it."""
+
+    async def do_not_process(job_id: uuid.UUID) -> None:
+        return None
+
+    monkeypatch.setattr(audit_service, "process_audit_job", do_not_process)
+
+
 @pytest.mark.parametrize("tier", ["demo", "standard"])
 @pytest.mark.parametrize(
     ("filename", "content", "mime", "file_format"),
@@ -117,6 +127,7 @@ def stored_files(directory: Path) -> list[Path]:
         pytest.param("ledger.xlsx", xlsx_bytes(), XLSX_MIME, "XLSX", id="xlsx"),
     ],
 )
+@pytest.mark.usefixtures("paused_worker")
 async def test_a_valid_upload_creates_a_pending_job_owned_by_the_user(
     tier: str,
     filename: str,
@@ -149,16 +160,6 @@ async def test_a_valid_upload_creates_a_pending_job_owned_by_the_user(
     assert str(job.user_id) == session["user"]["id"]
     assert job.status == "PENDING"
     assert job.is_sample is False
-
-
-@pytest.fixture
-def paused_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the background audit from running, to inspect a job as the upload left it."""
-
-    async def do_not_process(job_id: uuid.UUID) -> None:
-        return None
-
-    monkeypatch.setattr(audit_service, "process_audit_job", do_not_process)
 
 
 @pytest.mark.usefixtures("paused_worker")

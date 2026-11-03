@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.models import User
-from app.services.audit_service import create_audit_job, run_in_worker_slot
+from app.services.audit_service import create_audit_job, worker_slot
 from app.services.storage_service import LocalStorageProvider
 
 VALID_CSV = b"invoice_id,amount\nINV-001,125.50\n"
@@ -89,7 +89,7 @@ async def test_no_job_is_added_when_the_upload_cannot_be_stored() -> None:
 # --- Background worker slots (US2, T028) -------------------------------------------------------
 
 
-async def test_audits_run_in_threads_at_most_audit_worker_concurrency_at_a_time(
+async def test_at_most_audit_worker_concurrency_audits_run_at_a_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("AUDIT_WORKER_CONCURRENCY", "2")
@@ -109,7 +109,11 @@ async def test_audits_run_in_threads_at_most_audit_worker_concurrency_at_a_time(
             running -= 1
         return n * 2
 
-    results = await asyncio.gather(*(run_in_worker_slot(work, n) for n in range(6)))
+    async def audit(n: int) -> int:
+        async with worker_slot():
+            return await asyncio.to_thread(work, n)
+
+    results = await asyncio.gather(*(audit(n) for n in range(6)))
 
     assert results == [0, 2, 4, 6, 8, 10]
     assert peak == 2

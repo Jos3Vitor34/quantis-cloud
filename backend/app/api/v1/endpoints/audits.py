@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_upload_storage
@@ -44,13 +44,14 @@ router = APIRouter(prefix="/audits", tags=["audits"])
 )
 async def create_audit_job(
     file: Annotated[UploadFile, File(description="Spreadsheet file (.csv or .xlsx).")],
+    background_tasks: BackgroundTasks,
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     storage: Annotated[StorageProvider, Depends(get_upload_storage)],
     # Comma-separated; stored on the job for the partial-duplicate detector (US2).
     key_columns: Annotated[str | None, Form(max_length=1000)] = None,
 ) -> AuditJob:
-    return await audit_service.create_audit_job(
+    job = await audit_service.create_audit_job(
         session,
         user=user,
         upload=file,
@@ -58,3 +59,6 @@ async def create_audit_job(
         settings=get_settings(),
         key_columns=key_columns,
     )
+    # Runs after the 202 is sent, with its own DB session; the job id is its whole payload.
+    background_tasks.add_task(audit_service.process_audit_job, job.id)
+    return job

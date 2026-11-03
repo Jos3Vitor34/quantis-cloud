@@ -54,8 +54,9 @@ def stored_files(directory: Path) -> list[Path]:
 
 
 async def reload(db_session: AsyncSession, job: AuditJob) -> AuditJob:
+    job_id = job.id  # read before expiring: an expired attribute would lazy-load (sync IO)
     db_session.expire_all()
-    fresh = await db_session.get(AuditJob, job.id)
+    fresh = await db_session.get(AuditJob, job_id)
     assert fresh is not None
     return fresh
 
