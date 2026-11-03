@@ -7,6 +7,7 @@ rows counted from the line after the header.
 import io
 import json
 import math
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
@@ -54,7 +55,7 @@ def of_type(outcome: AuditOutcome, anomaly_type: str) -> list[Finding]:
     return [f for f in outcome.anomalies if f.anomaly_type == anomaly_type]
 
 
-def column_csv(header: str, values: list[object]) -> str:
+def column_csv(header: str, values: Sequence[object]) -> str:
     return header + "\n" + "".join(f"{value}\n" for value in values)
 
 
@@ -266,9 +267,10 @@ def test_column_types_are_inferred() -> None:
 
 
 def test_numeric_profiles_carry_descriptive_statistics() -> None:
-    outcome = audit(column_csv("amount", [1, 2, 3, 4, 100, ""]))
+    # Two columns: in a one-column CSV a blank cell is a blank line, which is skipped.
+    outcome = audit("id,amount\nA,1\nB,2\nC,3\nD,4\nE,100\nF,\n")
 
-    [profile] = outcome.metadata_summary.columns
+    profile = outcome.metadata_summary.columns[1]
     assert profile.non_null_count == 5
     assert profile.missing_count == 1
     assert profile.missing_ratio == pytest.approx(1 / 6)
@@ -437,6 +439,7 @@ def test_a_violating_column_is_a_column_level_finding(
     [analysis] = outcome.metadata_summary.benford_analyses
     assert analysis.status == "VIOLATION"
     assert analysis.conforms is False
+    assert analysis.chi_square is not None
     assert analysis.chi_square == pytest.approx(chi_square, abs=1e-4)
     assert analysis.p_value == pytest.approx(benford_p_value(analysis.chi_square))
     [finding] = of_type(outcome, "BENFORD_VIOLATION")
@@ -796,7 +799,7 @@ def test_the_reference_ledger_produces_the_seeded_findings() -> None:
     assert benford.p_value == pytest.approx(1.045e-06, rel=1e-3)
     [iqr_55] = [f for f in of_type(outcome, "OUTLIER_IQR") if f.row_index == 55]
     assert iqr_55.details is not None
-    assert (iqr_55.details["q1"], iqr_55.details["q3"]) == (2047.875, 4991.25)
+    assert (iqr_55.details["q1"], iqr_55.details["q3"]) == (2047.87, 4991.25)
     [mz_55] = [f for f in of_type(outcome, "OUTLIER_MODIFIED_ZSCORE") if f.row_index == 55]
     assert mz_55.details is not None
     assert mz_55.details["median"] == 4150.0

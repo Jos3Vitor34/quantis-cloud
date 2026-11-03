@@ -193,7 +193,8 @@ def neutralize_formula_value(value: str) -> str:
     return f"'{value}" if is_formula_injection(value) else value
 
 
-def _header_text(raw: object) -> str:
+def header_text(raw: object) -> str:
+    """A header cell as text: trimmed, with whitespace/control runs collapsed to one space."""
     if raw is None or (isinstance(raw, float) and math.isnan(raw)):
         return ""
     return _WHITESPACE_OR_CONTROL.sub(" ", str(raw)).strip()
@@ -207,7 +208,7 @@ def sanitize_headers(raw_headers: Sequence[object]) -> list[str]:
     next_copy: dict[str, int] = {}
     headers: list[str] = []
     for position, raw in enumerate(raw_headers, start=1):
-        name = _header_text(raw)
+        name = header_text(raw)
         if not name or _PANDAS_PLACEHOLDER.fullmatch(name):
             name = f"column_{position}"
         name = neutralize_formula_value(name)[:MAX_HEADER_LENGTH]
