@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-03 (feature 002 Phase 3 / US1, T013–T022). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-03 (feature 002 Phase 4 / US2, T023–T029). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -59,7 +59,30 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-03)
 
-**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 3 / US1 complete — T013–T022 done (`c589078`..`17fb372` + review fixes `5e6ffef`, `b3c798d`), plus the post-Phase 3 sync T022a–T022b (`agy`'s spec commit `9e6d45d`, Red `365e31f`, then Green); next is Phase 4 / US2 (T023–T029, Red tests first). Do not start it without the user's go-ahead.**
+**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 4 / US2 implemented — T023–T029 done (Red `0bde6c1`, engine `8e4faee`, worker `8ceb0db`, review fixes `d443d8f`). The phase checkpoint still has open items that need a decision (§8, "Phase 4 open items"), above all a maximum column count. Next is Phase 5 / US3 (T030–T039); do not start it without the user's go-ahead.**
+
+Phase 4 added:
+- `services/statistical_engine.py`: `audit_spreadsheet(content, file_format, *, max_rows, is_demo, key_columns, max_persisted_anomalies) -> AuditOutcome`. It is pure and synchronous, uses `csv` + openpyxl (read-only, `data_only=False`, `reset_dimensions()`) rather than pandas, and raises `SpreadsheetAuditError` with user-safe text.
+  - Rows: the header is the first non-blank row; blank rows are skipped and not counted; `row_index` is the 1-based data row.
+  - Missing values: pandas' default `na_values` count as missing. An EMPTY column gives one column-level MISSING_VALUE.
+  - Statistics: Benford, IQR and Modified Z (with the zero-MAD fallback) follow research §4 exactly.
+  - Partial-duplicate keys: caller names match sanitized, then raw headers. The fallback is identifier header tokens, excluding NUMERIC columns with fractions (the builder's reading of "non-float"). The check runs only when 1 ≤ keys < columns.
+  - Findings are streamed into exact counters plus `heapq.nsmallest` (the cap). Observed values are cut to 500 chars and neutralized; `duplicate_row_indices` is capped at 100. DUPLICATE_PARTIAL has `column_name=None`, with the keys in `details`.
+  - The golden test pins `sample_data/demo_ledger_anomalies.csv`: 12 findings, χ²=42.5993. Q1 is 2047.87; the T003 commit message's 2047.875 was a typo.
+- `audit_service.process_audit_job(job_id)`:
+  1. Takes `worker_slot()`, a per-loop `Semaphore(AUDIT_WORKER_CONCURRENCY)`.
+  2. Claims the job with a conditional UPDATE PENDING→PROCESSING in a short session, then closes that session.
+  3. Reads the upload and runs the engine in `asyncio.to_thread`.
+  4. Writes COMPLETED, or FAILED with a user-safe message, in fresh sessions. A cancellation is marked FAILED under `shield` and re-raised. A DB error during the claim leaves the job PENDING.
+  5. Deletes the upload in `finally`.
+  It uses `get_sessionmaker()`; there is no `get_session_factory`.
+- `POST /api/v1/audits` calls `background_tasks.add_task(audit_service.process_audit_job, job.id)`.
+- Tests:
+  - `conftest.db_session` monkeypatches `app.services.audit_service.get_sessionmaker` so worker sessions share the rolled-back test connection.
+  - httpx's ASGI transport returns only after background tasks finish, so jobs are already processed when the upload response arrives.
+  - US1 tests that inspect a PENDING job use the `paused_worker` fixture.
+
+Phase 4 gates: 811 backend tests pass (1 POSIX-only skip), and ruff, ruff format and mypy are clean. A live upload to `uvicorn` + Postgres returned 202 in 0.25 s and the job completed with 63×7 and 12 anomalies; a blank-row CSV ended FAILED with "The spreadsheet has no data rows."; the upload dir was empty afterwards. Engine timings (no tracemalloc): 0.5 s for 10k×7 and 8.2 s for 100k×25 (SC-002 is < 45 s). Quickstart Scenario 2 itself needs the Phase 5 GET endpoints. Phase 4 was reviewed by a reviewer subagent: C2, I1, I2, I3, I5 and the streaming half of C1 are fixed in `d443d8f`; the rest is listed in §8. The frontend was not touched.
 
 T022b added three things:
 - The formula exemptions below.
@@ -164,13 +187,23 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
 - *Feature 002 (from the Phase 2 review)*:
-  - T019/T028: nothing sweeps the upload dir. A crash leaves `.*.part` or `<uuid>.csv|xlsx` files, and the Compose tmpfs is 256 MiB. Add a startup sweep of stale files when the worker lands. `LocalStorageProvider` does not check ownership or permissions of an existing `LOCAL_UPLOAD_DIR` (fine in the container; a pre-created `/tmp/uploads` on a shared Linux host is not).
-  - Staging/production: `GCSStorageProvider` raises `NotImplementedError`, so a valid upload there is an unstructured 500. This is the boundary `agy` ratified. Per the post-Phase 3 sync, the cloud storage milestone will map it to 503, which `openapi.yaml` does not list yet.
-  - T025/T028: turn NaN/Inf statistics into `None` before writing JSONB (Postgres rejects the `NaN` token). `column_name` is VARCHAR(255), so truncate sanitized headers and do not put joined key tuples in it.
+  - Staging/production: `GCSStorageProvider` raises `NotImplementedError`, so a valid upload there is an unstructured 500 (and the worker marks such a job FAILED with the internal-error message). This is the boundary `agy` ratified. Per the post-Phase 3 sync, the cloud storage milestone will map it to 503, which `openapi.yaml` does not list yet.
+- *Feature 002, Phase 4 open items (need a decision from the user or `agy`)*:
+  - **Maximum column count / cell count (reviewer C1, open).** There is still no bound. A 1.8 MiB demo CSV of 200k columns × 1 row peaked at about 2.4 GiB before the review fixes. It still builds 200k `ColumnProfile`s and a huge `metadata_summary`. One real cell at column `XFD` widens every XLSX row to 16,384. Needs a value, then a user-safe FAILED message.
+  - **Memory per job (I1, partly fixed).** A 17 MB, 100k × 25 numeric CSV still peaks around 229 MiB (Python heap). Two at once (`AUDIT_WORKER_CONCURRENCY=2`) plus the app baseline exceed a 512 MiB Cloud Run instance. The options are concurrency 1, lower caps, or columnar storage of the table.
+  - **Stranded jobs / upload sweep (I5, partly fixed).** Nothing recovers a job left PROCESSING by a crash, or a PENDING job whose claim failed. Nothing sweeps orphaned `.*.part` / `<uuid>.csv|xlsx` files (the Compose tmpfs is 256 MiB). A startup sweep is unsafe with two instances unless it is age-based. `LocalStorageProvider` does not check ownership or permissions of an existing `LOCAL_UPLOAD_DIR`.
+  - *For `agy`*:
+    - **I4:** the token heuristic puts `invoice_date` (via `invoice`) into the inferred key. A re-billed invoice with a new date is therefore not a partial duplicate. Should DATETIME/BOOLEAN columns be excluded? Should "non-float composite keys" also mean a fallback to all non-float columns when no tokens match? Today no fallback exists. The golden test pins the current keys.
+    - **M1:** FR-006's "spanning multiple orders of magnitude" eligibility clause is not implemented (research §4 drops it), so ID-like numeric columns can raise spurious Benford findings.
+    - **M2:** with `data_only=False` every real Excel formula is a CRITICAL finding, so a formula-heavy XLSX fills the 1,000-row cap.
+    - **M3:** FR-009 asks for counts "per category and column", but `AuditMetadataSummary` has no per-column counts.
+    - **M5:** CSV is comma-only; semicolon exports audit as one column.
+    - Excel error literals (`#DIV/0!`, `#VALUE!`) are not NA tokens, so they make a column CATEGORICAL.
+  - *Minor*:
+    - `row_index` counts non-blank data rows, so it drifts from the sheet's row number when there are blank rows (M4).
+    - Phase 5 report queries must order `column_name` with `COLLATE "C"` to match the engine's code-point ranking (M7).
 - *Feature 002 (from Phase 3)*:
-  - T027/T028: `key_columns` is now stored on `AuditJob` (T022b). The worker takes only `job_id`, reads `job.key_columns`, and records what was used in `metadata_summary.key_columns_used`. T018's "schedules background execution" moved to T029. Until T029 lands, jobs stay PENDING forever, and PENDING jobs created before it are never picked up.
   - Dev DB: migration `0002` was edited in place to add `key_columns`. A database that applied the old `0002` needs `alembic downgrade 0001` then `alembic upgrade head` (this drops its audit rows).
-  - Phase 4 engine: reuse `sanitize_headers` / `is_formula_injection` / `neutralize_formula_value` from `file_validator.py`. Consider a maximum column count (none is specified).
   - Memory: an accepted upload is held about 3× (the spooled temp file, the bytes in memory, and the tmpfs copy). Storage write errors (e.g. ENOSPC once the 256 MiB tmpfs fills) are bare 500s.
   - *Minor*: audit errors are raised as `AuthError`, which works but is now misnamed. A 25 MB upload slower than 120 s times out client-side, though the server may still create the job, so a retry duplicates it.
   - *For `agy`*: no 002 task implements the real GCS storage or the Cloud Tasks dispatcher that `plan.md`/`research.md` describe for production, and `GCS_UPLOAD_BUCKET` is not a setting yet.
