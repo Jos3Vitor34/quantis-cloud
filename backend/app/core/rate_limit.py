@@ -12,6 +12,7 @@ from app.core.exceptions import AuthError, ErrorCode
 DEMO_RATE_LIMIT_WINDOW_SECONDS = 3600
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600
 LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60
+AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS = 3600
 # Bounds memory against rotating (spoofed) client IPs: each key is a 64-char digest plus a deque.
 DEFAULT_MAX_KEYS = 10_000
 UNKNOWN_CLIENT = "unknown"
@@ -139,4 +140,14 @@ def enforce_login_rate_limit(request: Request) -> None:
         request.app.state.login_rate_limiter,
         error_code=ErrorCode.AUTH_RATE_LIMITED,
         detail="Too many sign-in attempts. Try again later.",
+    )
+
+
+def enforce_audit_upload_rate_limit(request: Request) -> None:
+    """Dependency for `POST /audits`; rejected uploads count too, like failed sign-ins."""
+    _enforce(
+        request,
+        request.app.state.audit_upload_rate_limiter,
+        error_code=ErrorCode.AUDIT_RATE_LIMITED,
+        detail="Too many spreadsheet uploads. Try again later.",
     )

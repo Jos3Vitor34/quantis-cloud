@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.database import get_engine
 from app.core.exceptions import AuthError, ErrorCode
 from app.core.rate_limit import (
+    AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
     DEMO_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
@@ -101,6 +102,10 @@ def create_app() -> FastAPI:
     app.state.login_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.LOGIN_RATE_LIMIT_PER_MINUTE,
         window_seconds=LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    app.state.audit_upload_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR,
+        window_seconds=AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
     )
 
     # Tokens travel in the Authorization header / JSON bodies, never cookies,
