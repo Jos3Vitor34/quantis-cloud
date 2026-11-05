@@ -1,12 +1,20 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../src/App";
-import type { AuditJobResponse } from "../src/types/audit";
+import type { AnomalyResponse, AuditJobResponse } from "../src/types/audit";
 import { API_BASE_URL } from "../src/types/auth";
 import type { ErrorResponse, TokenResponse } from "../src/types/auth";
+import {
+  anomaly,
+  CONFORMING_AMOUNTS,
+  DEVIATING_AMOUNTS,
+  job as fixtureJob,
+  report as fixtureReport,
+  summary,
+} from "./auditFixtures";
 
 const DEMO_URL = `${API_BASE_URL}/api/v1/auth/demo`;
 const LOGIN_URL = `${API_BASE_URL}/api/v1/auth/login`;
@@ -15,7 +23,7 @@ const AUDITS_URL = `${API_BASE_URL}/api/v1/audits`;
 const DEMO_CAP_BYTES = 5_242_880;
 
 type FetchMock = ReturnType<typeof vi.fn<typeof fetch>>;
-type Handler = (init: RequestInit | undefined) => Response | Promise<Response>;
+type Handler = (init: RequestInit | undefined, url: URL) => Response | Promise<Response>;
 
 function session(isDemo: boolean, accessToken = "access-token"): TokenResponse {
   const timestamp = new Date().toISOString();
@@ -74,20 +82,45 @@ function errorResponse(
   });
 }
 
-/** Answers each request by URL; anything unexpected fails the test instead of hanging. */
+function requestUrl(input: Parameters<typeof fetch>[0]): string {
+  return typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+}
+
+/**
+ * Answers each request by "METHOD url" or by bare url (any method), ignoring the query string;
+ * anything unexpected fails the request instead of hanging. The workspace lists audits as soon
+ * as it opens, so `GET /api/v1/audits` answers with an empty list unless a test overrides it.
+ */
 function routeFetch(fetchMock: FetchMock, routes: Record<string, Handler>): void {
+  const table: Record<string, Handler> = {
+    [DEMO_URL]: () => jsonResponse(session(true)),
+    [LOGIN_URL]: () => jsonResponse(session(false)),
+    [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [], total: 0 }),
+    ...routes,
+  };
   fetchMock.mockImplementation((input, init) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    const handler = routes[url];
+    const url = new URL(requestUrl(input));
+    const path = `${url.origin}${url.pathname}`;
+    const method = init?.method ?? "GET";
+    const handler = table[`${method} ${path}`] ?? table[path];
     if (handler === undefined) {
-      return Promise.reject(new Error(`unexpected request to ${url}`));
+      return Promise.reject(new Error(`unexpected request to ${method} ${url.href}`));
     }
-    return Promise.resolve(handler(init));
+    return Promise.resolve(handler(init, url));
   });
 }
 
 function uploadCalls(fetchMock: FetchMock): Parameters<typeof fetch>[] {
-  return fetchMock.mock.calls.filter(([target]) => target === AUDITS_URL);
+  return fetchMock.mock.calls.filter(
+    ([target, init]) => requestUrl(target) === AUDITS_URL && init?.method === "POST",
+  );
+}
+
+function getCalls(fetchMock: FetchMock, path: string): URL[] {
+  return fetchMock.mock.calls
+    .filter(([, init]) => (init?.method ?? "GET") === "GET")
+    .map(([target]) => new URL(requestUrl(target)))
+    .filter((url) => `${url.origin}${url.pathname}` === path);
 }
 
 function sentForm(call: Parameters<typeof fetch> | undefined): FormData {
@@ -350,5 +383,294 @@ describe("spreadsheet upload in the workspace", () => {
 
     expect(await uploadForm().findByRole("status")).toHaveTextContent(/ledger\.csv was uploaded/i);
     expect(uploadCalls(fetchMock)).toHaveLength(2);
+  });
+});
+
+// --- US3 (T039): job list, polling and report ---------------------------------------------------
+
+const POLL_INTERVAL_MS = 1_500;
+const TRAVEL = fixtureJob({
+  id: "7d1e4c52-3f0a-5b8e-9c2d-1a4b6e8f0c11",
+  user_id: null,
+  is_sample: true,
+  filename: "FY2026_Travel_Expense_Reimbursements.csv",
+  row_count: 420,
+  column_count: 8,
+  anomaly_count: 3,
+  created_at: "2026-10-12T09:15:00Z",
+});
+const PAYABLES = fixtureJob({
+  id: "2c9a7b13-8e4d-5f61-a0b2-c3d4e5f60718",
+  user_id: null,
+  is_sample: true,
+  filename: "Q3_2026_Accounts_Payable_Ledger.xlsx",
+  file_format: "XLSX",
+  row_count: 362,
+  column_count: 8,
+  anomaly_count: 14,
+  created_at: "2026-10-05T14:30:00Z",
+});
+const FINDINGS = [
+  anomaly("FORMULA_INJECTION", "CRITICAL", {
+    row_index: 206,
+    column_name: "description",
+    observed_value: "'=WEBSERVICE(\"http://expense-sync.example\")",
+  }),
+  anomaly("OUTLIER_IQR", "HIGH", { row_index: 89 }),
+  anomaly("MISSING_VALUE", "LOW", { row_index: 41, column_name: "merchant", observed_value: "" }),
+];
+
+function jobUrl(id: string): string {
+  return `${AUDITS_URL}/${id}`;
+}
+
+function reportUrl(id: string): string {
+  return `${AUDITS_URL}/${id}/report`;
+}
+
+/** Serves `findings` filtered and paged by the request's query, like the API does. */
+function reportHandler(
+  reportJob: AuditJobResponse,
+  findings: AnomalyResponse[],
+  benfordAnalysis = CONFORMING_AMOUNTS,
+): Handler {
+  return (_init, url) => {
+    const type = url.searchParams.get("anomaly_type");
+    const severity = url.searchParams.get("severity");
+    const limit = Number(url.searchParams.get("limit") ?? "100");
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    const matching = findings.filter(
+      (finding) =>
+        (type === null || finding.anomaly_type === type) &&
+        (severity === null || finding.severity === severity),
+    );
+    return jsonResponse(
+      fixtureReport(reportJob, matching.slice(offset, offset + limit), {
+        metadata_summary: summary({ benford_analyses: [benfordAnalysis] }),
+        total_anomalies: matching.length,
+        limit,
+        offset,
+      }),
+    );
+  };
+}
+
+function auditList() {
+  return within(screen.getByRole("navigation", { name: "Audits" }));
+}
+
+async function findReport(filename: string) {
+  return within(await screen.findByRole("region", { name: filename }));
+}
+
+function findingRows(): HTMLElement[] {
+  return within(screen.getByRole("table", { name: /findings/i }))
+    .getAllByRole("row")
+    .slice(1);
+}
+
+describe("audit reports in the workspace", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("opens the newest sample audit for a demo session", async () => {
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [TRAVEL, PAYABLES], total: 2 }),
+      [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, FINDINGS),
+    });
+
+    await openDemoWorkspace();
+
+    const travel = await auditList().findByRole("button", { name: /FY2026_Travel/ });
+    const payables = auditList().getByRole("button", { name: /Q3_2026_Accounts_Payable/ });
+    expect(travel).toHaveAttribute("aria-current", "true");
+    expect(payables).not.toHaveAttribute("aria-current");
+    expect(auditList().getAllByText("Sample")).toHaveLength(2);
+    const reportView = await findReport(TRAVEL.filename);
+    expect(
+      await reportView.findByRole("figure", { name: /leading digits of amount_usd/i }),
+    ).toHaveTextContent("Conforms to Benford's Law");
+    expect(findingRows()).toHaveLength(3);
+    expect(reportView.getByText("420")).toBeVisible();
+    const [request] = getCalls(fetchMock, reportUrl(TRAVEL.id));
+    expect(request?.search).toBe("?limit=25&offset=0");
+  });
+
+  it("opens another audit from the list", async () => {
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [TRAVEL, PAYABLES], total: 2 }),
+      [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, FINDINGS),
+      [reportUrl(PAYABLES.id)]: reportHandler(PAYABLES, FINDINGS.slice(0, 1), DEVIATING_AMOUNTS),
+    });
+    await openDemoWorkspace();
+    await findReport(TRAVEL.filename);
+
+    await userEvent.click(auditList().getByRole("button", { name: /Q3_2026_Accounts_Payable/ }));
+
+    const reportView = await findReport(PAYABLES.filename);
+    expect(
+      await reportView.findByText("Deviates from Benford's Law"),
+    ).toBeVisible();
+    expect(auditList().getByRole("button", { name: /Q3_2026_Accounts_Payable/ })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+  });
+
+  it("polls a running audit every 1.5 seconds until it completes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const running = fixtureJob({
+      status: "PROCESSING",
+      row_count: null,
+      column_count: null,
+      anomaly_count: 0,
+      completed_at: null,
+    });
+    const statusReplies = [running, fixtureJob()];
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [running], total: 1 }),
+      [jobUrl(running.id)]: () => jsonResponse(statusReplies.shift() ?? fixtureJob()),
+      [reportUrl(running.id)]: reportHandler(fixtureJob(), FINDINGS),
+    });
+    await openStandardWorkspace();
+
+    const reportView = await findReport(running.filename);
+    expect(reportView.getByText("The audit is running.")).toBeVisible();
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(1);
+    expect(getCalls(fetchMock, reportUrl(running.id))).toHaveLength(0);
+
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    expect(await screen.findByRole("table", { name: /findings/i })).toBeVisible();
+    expect(auditList().getByRole("button", { name: /ledger\.csv/ })).toHaveTextContent("Complete");
+
+    // Finished: no more polling.
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3);
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(2);
+    expect(getCalls(fetchMock, reportUrl(running.id))).toHaveLength(1);
+  });
+
+  it("selects and polls a job right after it is uploaded", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const pending = fixtureJob({
+      status: "PENDING",
+      row_count: null,
+      column_count: null,
+      anomaly_count: 0,
+      completed_at: null,
+      created_at: new Date().toISOString(),
+    });
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [TRAVEL], total: 1 }),
+      [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, FINDINGS),
+      [`POST ${AUDITS_URL}`]: () => jsonResponse(pending, { status: 202 }),
+      [jobUrl(pending.id)]: () => jsonResponse(fixtureJob()),
+      [reportUrl(pending.id)]: reportHandler(fixtureJob(), FINDINGS.slice(1)),
+    });
+    await openDemoWorkspace();
+    await findReport(TRAVEL.filename);
+
+    await userEvent.upload(fileInput(), csvFile());
+    await startAudit();
+
+    const uploaded = await auditList().findByRole("button", { name: /ledger\.csv/ });
+    expect(uploaded).toHaveAttribute("aria-current", "true");
+    expect(auditList().getAllByRole("button")[0]).toBe(uploaded);
+    expect((await findReport("ledger.csv")).getByText("The audit is pending.")).toBeVisible();
+
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await screen.findByRole("table", { name: /findings/i });
+    expect(findingRows()).toHaveLength(2);
+  });
+
+  it("explains why an audit failed", async () => {
+    const failed = fixtureJob({
+      status: "FAILED",
+      row_count: null,
+      column_count: null,
+      anomaly_count: 0,
+      error_message: "The spreadsheet has no data rows.",
+    });
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [failed], total: 1 }),
+    });
+    await openStandardWorkspace();
+
+    const reportView = await findReport(failed.filename);
+    expect(reportView.getByText("The spreadsheet has no data rows.")).toBeVisible();
+    expect(getCalls(fetchMock, reportUrl(failed.id))).toHaveLength(0);
+  });
+
+  it("filters findings by type and severity", async () => {
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [TRAVEL], total: 1 }),
+      [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, FINDINGS),
+    });
+    await openDemoWorkspace();
+    await screen.findByRole("table", { name: /findings/i });
+
+    await userEvent.selectOptions(screen.getByLabelText("Finding type"), "FORMULA_INJECTION");
+
+    await waitFor(() => {
+      expect(findingRows()).toHaveLength(1);
+    });
+    expect(findingRows()[0]).toHaveTextContent("Formula injection");
+    expect(getCalls(fetchMock, reportUrl(TRAVEL.id)).at(-1)?.search).toBe(
+      "?anomaly_type=FORMULA_INJECTION&limit=25&offset=0",
+    );
+
+    await userEvent.selectOptions(screen.getByLabelText("Severity"), "LOW");
+
+    expect(await screen.findByText("No findings match these filters.")).toBeVisible();
+    expect(getCalls(fetchMock, reportUrl(TRAVEL.id)).at(-1)?.search).toBe(
+      "?anomaly_type=FORMULA_INJECTION&severity=LOW&limit=25&offset=0",
+    );
+  });
+
+  it("pages through findings 25 at a time", async () => {
+    const many = Array.from({ length: 30 }, (_, index) =>
+      anomaly("MISSING_VALUE", "LOW", { row_index: index + 1 }),
+    );
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [TRAVEL], total: 1 }),
+      [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, many),
+    });
+    await openDemoWorkspace();
+    expect(await screen.findByText("Showing 1–25 of 30 findings")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Next page" }));
+
+    expect(await screen.findByText("Showing 26–30 of 30 findings")).toBeVisible();
+    expect(findingRows()).toHaveLength(5);
+    expect(getCalls(fetchMock, reportUrl(TRAVEL.id)).at(-1)?.search).toBe("?limit=25&offset=25");
+  });
+
+  it("invites a new user to upload when there are no audits yet", async () => {
+    routeFetch(fetchMock, {});
+    await openStandardWorkspace();
+
+    expect(await auditList().findByText(/no audits yet/i)).toBeVisible();
+  });
+
+  it("says when the audit list cannot be loaded", async () => {
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => new Response("Service Unavailable", { status: 503 }),
+    });
+    await openStandardWorkspace();
+
+    expect(await auditList().findByRole("alert")).toHaveTextContent(
+      /^Your audits could not be loaded\./,
+    );
   });
 });
