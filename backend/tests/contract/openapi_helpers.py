@@ -60,8 +60,14 @@ def normalize_schema(node: Any, components: dict[str, Any]) -> Any:
     normalized = {
         key: normalize_schema(value, components)
         for key, value in node.items()
-        if key not in PROSE_KEYS or key == "properties"
+        if key not in PROSE_KEYS and key != "properties"
     }
+    if "properties" in node:
+        # Property names are data, not prose: keep a field called `description` or `title`.
+        normalized["properties"] = {
+            name: normalize_schema(schema, components)
+            for name, schema in node["properties"].items()
+        }
     if "const" in normalized:  # Pydantic's spelling of a one-value enum
         normalized["enum"] = [normalized.pop("const")]
     # A schema's `required` is a list of names; a parameter's or request body's is a boolean.

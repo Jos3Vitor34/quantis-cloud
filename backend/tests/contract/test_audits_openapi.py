@@ -473,9 +473,12 @@ def test_generated_us3_component_schemas_match_the_spec_structurally(
 
 # --- T040: whole-API parity of the generated /openapi.json with the canonical spec --------------
 #
-# Structural constraints must match exactly. Prose (`title`, `description`, `example(s)`) is
-# worded differently by FastAPI and is not compared, and neither are the spec's `servers` and
-# `info.contact`: mirroring the production server in the app would make Swagger UI target it.
+# Structural constraints must match exactly. Not compared:
+# - prose (`title`, `description`, `example(s)`), which FastAPI words differently, including
+#   `info.description` and the descriptions in the top-level `tags` list (each operation's
+#   `tags` are compared);
+# - `servers` and `info.contact`: mirroring the spec's servers in the app would make the
+#   deployed Swagger UI send "Try it out" requests to them.
 
 FEATURE_002_CONTRACT = SPECS_DIR / "002-spreadsheet-audit-engine" / "contracts" / "openapi.yaml"
 SPEC_OPERATIONS = sorted(operations(SPEC))
@@ -558,3 +561,22 @@ def test_generated_security_schemes_match_the_spec_structurally(
     canonical = SPEC["components"]["securitySchemes"]
 
     assert normalize_schema(actual, {}) == normalize_schema(canonical, {})
+
+
+def test_normalize_schema_keeps_properties_named_like_prose_keys() -> None:
+    def schema(field_type: str) -> dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "description": {"type": field_type, "description": "Free text."},
+                "title": {"type": "string"},
+            },
+        }
+
+    normalized = normalize_schema(schema("string"), {})
+
+    assert normalized == {
+        "type": "object",
+        "properties": {"description": {"type": "string"}, "title": {"type": "string"}},
+    }
+    assert normalized != normalize_schema(schema("integer"), {})

@@ -390,16 +390,20 @@ describe("spreadsheet upload in the workspace", () => {
 
 const POLL_INTERVAL_MS = 1_500;
 
+// Fake time advanced per act() scope (see `advance`).
+const ACT_STEP_MS = 250;
+
 /**
  * Run fake timers inside act(), so the state updates they cause are flushed without warnings.
  *
- * React runs effects only when an act() scope ends, and each poll is scheduled by an effect, so
- * time advances one polling interval per scope: a single long scope would allow just one check.
+ * React runs effects only when an act() scope ends, and each poll is scheduled by an effect, so a
+ * poll scheduled mid-scope starts its timer at the scope's end. Short scopes keep that lag small:
+ * one scope per polling interval would let a shorter interval (say 1 s) pass the timing checks.
  */
 async function advance(ms: number): Promise<void> {
   let remaining = ms;
   do {
-    const step = Math.min(remaining, POLL_INTERVAL_MS);
+    const step = Math.min(remaining, ACT_STEP_MS);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(step);
     });
