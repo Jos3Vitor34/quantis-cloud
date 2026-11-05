@@ -20,7 +20,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.security import create_access_token
+from app.core.security import create_access_token, decode_access_token
 from app.models import Anomaly, AuditJob, User
 from app.schemas.audit import AuditMetadataSummary
 from app.services import audit_service
@@ -876,3 +876,536 @@ async def test_an_xlsx_upload_flags_only_dangerous_formulas(
     assert formulas == [
         (2, "link", "CRITICAL", '\'=HYPERLINK("https://evil.example","Click")'),
     ]
+
+
+# --- US3 (T031): polling, listing, reports, tenant isolation and demo samples -----------------
+
+SEVERITY_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+SAMPLE_FILENAMES = {
+    "Q3_2026_Accounts_Payable_Ledger.xlsx",
+    "FY2026_Travel_Expense_Reimbursements.csv",
+}
+ALL_ANOMALY_TYPES = {
+    "BENFORD_VIOLATION",
+    "OUTLIER_IQR",
+    "OUTLIER_MODIFIED_ZSCORE",
+    "DUPLICATE_EXACT",
+    "DUPLICATE_PARTIAL",
+    "FORMULA_INJECTION",
+    "MISSING_VALUE",
+}
+NOT_FOUND = {"detail": "Audit job not found.", "error_code": "AUDIT_JOB_NOT_FOUND"}
+
+
+def job_path(job_id: str | uuid.UUID, suffix: str = "") -> str:
+    return f"{AUDITS_PATH}/{job_id}{suffix}"
+
+
+def report_order(anomaly: dict[str, Any]) -> tuple[Any, ...]:
+    """The documented report order; Python compares str by code point, like COLLATE "C"."""
+    return (
+        SEVERITY_RANK[anomaly["severity"]],
+        anomaly["row_index"] is not None,
+        anomaly["row_index"] or 0,
+        anomaly["column_name"] is not None,
+        anomaly["column_name"] or "",
+        anomaly["anomaly_type"],
+        anomaly["id"],
+    )
+
+
+async def upload_reference_ledger(client: httpx.AsyncClient, token: str) -> str:
+    response = await post_upload(client, token, "ledger.csv", SAMPLE_LEDGER.read_bytes())
+    assert response.status_code == 202
+    job_id: str = response.json()["id"]
+    return job_id
+
+
+async def get_report(
+    client: httpx.AsyncClient, token: str, job_id: str, **params: Any
+) -> dict[str, Any]:
+    response = await client.get(job_path(job_id, "/report"), headers=bearer(token), params=params)
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def list_jobs(client: httpx.AsyncClient, token: str) -> dict[str, Any]:
+    response = await client.get(AUDITS_PATH, headers=bearer(token))
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def user_of(db_session: AsyncSession, token: str) -> User:
+    user = await db_session.get(User, decode_access_token(token).sub)
+    assert user is not None
+    return user
+
+
+async def insert_job(
+    db_session: AsyncSession,
+    user: User | None,
+    *,
+    created_at: datetime | None = None,
+    anomalies: list[dict[str, Any]] | None = None,
+) -> AuditJob:
+    """A COMPLETED job written straight to the database (owned by `user`, or a sample)."""
+    job = AuditJob(
+        user_id=None if user is None else user.id,
+        is_sample=user is None,
+        filename="ledger.csv",
+        file_format="CSV",
+        file_size_bytes=100,
+        status="COMPLETED",
+        row_count=10,
+        column_count=3,
+        anomaly_count=len(anomalies or []),
+        completed_at=datetime.now(UTC),
+    )
+    if created_at is not None:
+        job.created_at = job.updated_at = created_at
+    db_session.add(job)
+    await db_session.flush()
+    db_session.add_all(
+        Anomaly(audit_job_id=job.id, observed_value="1", expected_or_threshold="0", **fields)
+        for fields in anomalies or []
+    )
+    await db_session.flush()
+    return job
+
+
+# Polling ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("paused_worker")
+async def test_the_owner_polls_a_pending_job(client: httpx.AsyncClient) -> None:
+    session = await standard_session(client)
+    uploaded = (await post_upload(client, session["access_token"], "ledger.csv", VALID_CSV)).json()
+
+    response = await client.get(job_path(uploaded["id"]), headers=bearer(session["access_token"]))
+
+    assert response.status_code == 200
+    assert response.json() == uploaded
+    assert response.json()["status"] == "PENDING"
+
+
+async def test_the_owner_polls_a_completed_job(client: httpx.AsyncClient) -> None:
+    session = await standard_session(client)
+    job_id = await upload_reference_ledger(client, session["access_token"])
+
+    response = await client.get(job_path(job_id), headers=bearer(session["access_token"]))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "COMPLETED"
+    assert (body["row_count"], body["column_count"], body["anomaly_count"]) == (63, 7, 12)
+    assert body["completed_at"] is not None
+    assert body["error_message"] is None
+    assert "metadata_summary" not in body
+
+
+async def test_polling_a_failed_job_returns_its_user_safe_message(
+    client: httpx.AsyncClient,
+) -> None:
+    session = await demo_session(client)
+    uploaded = await post_upload(client, session["access_token"], "ledger.csv", b"id,amount\n,\n")
+
+    response = await client.get(
+        job_path(uploaded.json()["id"]), headers=bearer(session["access_token"])
+    )
+
+    assert response.json()["status"] == "FAILED"
+    assert response.json()["error_message"] == "The spreadsheet has no data rows."
+
+
+# Reports ----------------------------------------------------------------------------------------
+
+
+async def test_the_full_report_of_a_completed_job(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await standard_session(client)
+    job_id = await upload_reference_ledger(client, session["access_token"])
+
+    report = await get_report(client, session["access_token"], job_id)
+
+    job = await reload_job(db_session, job_id)
+    status = await client.get(job_path(job_id), headers=bearer(session["access_token"]))
+    assert report["job"] == status.json()
+    assert report["metadata_summary"] == job.metadata_summary
+    assert (report["total_anomalies"], report["limit"], report["offset"]) == (12, 100, 0)
+    assert len(report["anomalies"]) == 12
+    assert {a["audit_job_id"] for a in report["anomalies"]} == {job_id}
+    assert report["anomalies"] == sorted(report["anomalies"], key=report_order)
+    [formula] = [a for a in report["anomalies"] if a["anomaly_type"] == "FORMULA_INJECTION"]
+    assert formula["observed_value"] == "'=CMD|' /C calc'!A0"
+
+
+@pytest.mark.usefixtures("paused_worker")
+async def test_the_report_of_an_unfinished_job_has_no_findings(client: httpx.AsyncClient) -> None:
+    session = await standard_session(client)
+    uploaded = (await post_upload(client, session["access_token"], "ledger.csv", VALID_CSV)).json()
+
+    report = await get_report(client, session["access_token"], uploaded["id"])
+
+    assert report == {
+        "job": uploaded,
+        "metadata_summary": None,
+        "anomalies": [],
+        "total_anomalies": 0,
+        "limit": 100,
+        "offset": 0,
+    }
+
+
+@pytest.mark.parametrize("anomaly_type", ["MISSING_VALUE", "DUPLICATE_PARTIAL", "OUTLIER_IQR"])
+async def test_the_report_filters_by_anomaly_type(
+    anomaly_type: str, client: httpx.AsyncClient
+) -> None:
+    session = await standard_session(client)
+    job_id = await upload_reference_ledger(client, session["access_token"])
+    full = await get_report(client, session["access_token"], job_id)
+
+    report = await get_report(client, session["access_token"], job_id, anomaly_type=anomaly_type)
+
+    expected = [a for a in full["anomalies"] if a["anomaly_type"] == anomaly_type]
+    assert expected
+    assert report["anomalies"] == expected
+    assert report["total_anomalies"] == len(expected)
+    # The summary always describes the whole dataset, whatever the filter.
+    assert report["metadata_summary"] == full["metadata_summary"]
+    assert report["metadata_summary"]["total_detected_anomalies"] == 12
+
+
+async def test_the_report_filters_by_severity(client: httpx.AsyncClient) -> None:
+    session = await standard_session(client)
+    job_id = await upload_reference_ledger(client, session["access_token"])
+    full = await get_report(client, session["access_token"], job_id)
+
+    report = await get_report(client, session["access_token"], job_id, severity="CRITICAL")
+
+    expected = [a for a in full["anomalies"] if a["severity"] == "CRITICAL"]
+    assert expected
+    assert report["anomalies"] == expected
+    assert report["total_anomalies"] == len(expected)
+
+
+async def test_the_report_combines_type_and_severity_filters(client: httpx.AsyncClient) -> None:
+    session = await standard_session(client)
+    token = session["access_token"]
+    job_id = await upload_reference_ledger(client, token)
+    full = await get_report(client, token, job_id)
+    last = full["anomalies"][-1]
+
+    report = await get_report(
+        client, token, job_id, anomaly_type=last["anomaly_type"], severity=last["severity"]
+    )
+    mismatched = await get_report(
+        client, token, job_id, anomaly_type="FORMULA_INJECTION", severity="LOW"
+    )
+
+    expected = [
+        a
+        for a in full["anomalies"]
+        if (a["anomaly_type"], a["severity"]) == (last["anomaly_type"], last["severity"])
+    ]
+    assert report["anomalies"] == expected
+    assert report["total_anomalies"] == len(expected)
+    assert (mismatched["anomalies"], mismatched["total_anomalies"]) == ([], 0)
+
+
+async def test_the_report_paginates_with_limit_and_offset(client: httpx.AsyncClient) -> None:
+    session = await standard_session(client)
+    job_id = await upload_reference_ledger(client, session["access_token"])
+    full = await get_report(client, session["access_token"], job_id)
+
+    pages = [
+        await get_report(client, session["access_token"], job_id, limit=5, offset=offset)
+        for offset in (0, 5, 10, 15)
+    ]
+
+    assert [len(page["anomalies"]) for page in pages] == [5, 5, 2, 0]
+    assert [a for page in pages for a in page["anomalies"]] == full["anomalies"]
+    assert {page["total_anomalies"] for page in pages} == {12}
+    assert [(page["limit"], page["offset"]) for page in pages] == [
+        (5, 0),
+        (5, 5),
+        (5, 10),
+        (5, 15),
+    ]
+
+
+async def test_the_report_pages_through_filtered_findings(client: httpx.AsyncClient) -> None:
+    session = await standard_session(client)
+    token = session["access_token"]
+    job_id = await upload_reference_ledger(client, token)
+    full = await get_report(client, token, job_id, anomaly_type="MISSING_VALUE")
+
+    second = await get_report(
+        client, token, job_id, anomaly_type="MISSING_VALUE", limit=1, offset=1
+    )
+
+    assert len(full["anomalies"]) > 1
+    assert second["anomalies"] == full["anomalies"][1:2]
+    assert second["total_anomalies"] == full["total_anomalies"]
+
+
+async def test_report_order_is_severity_row_column_by_code_point_then_type(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await standard_session(client)
+    owner = await user_of(db_session, session["access_token"])
+    rows = [
+        ("CRITICAL", 9, "z", "MISSING_VALUE"),
+        ("HIGH", None, "b", "OUTLIER_IQR"),
+        ("HIGH", 1, None, "DUPLICATE_EXACT"),
+        # Code-point order ("C" collation): upper case sorts before lower case.
+        ("HIGH", 1, "B", "OUTLIER_IQR"),
+        ("HIGH", 1, "a", "MISSING_VALUE"),
+        ("HIGH", 1, "a", "OUTLIER_IQR"),
+        ("HIGH", 2, "A", "OUTLIER_IQR"),
+        ("MEDIUM", 1, "a", "OUTLIER_IQR"),
+        ("LOW", None, None, "MISSING_VALUE"),
+    ]
+    keys = ("severity", "row_index", "column_name", "anomaly_type")
+    expected = [dict(zip(keys, row, strict=True)) for row in rows]
+    # Inserted in reverse, so a report that kept insertion order would fail.
+    job = await insert_job(db_session, owner, anomalies=list(reversed(expected)))
+
+    report = await get_report(client, session["access_token"], str(job.id))
+
+    assert [{key: a[key] for key in keys} for a in report["anomalies"]] == expected
+
+
+# Listing ----------------------------------------------------------------------------------------
+
+
+async def test_a_standard_user_lists_only_their_own_jobs_newest_first(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    other = await standard_session(client)
+    other_job = await upload_reference_ledger(client, other["access_token"])
+    session = await standard_session(client)
+    owner = await user_of(db_session, session["access_token"])
+    now = datetime.now(UTC)
+    older = await insert_job(db_session, owner, created_at=now - timedelta(hours=2))
+    newer = await insert_job(db_session, owner, created_at=now - timedelta(hours=1))
+    await insert_job(db_session, None)  # a sample: never listed for standard users
+
+    body = await list_jobs(client, session["access_token"])
+
+    assert [item["id"] for item in body["items"]] == [str(newer.id), str(older.id)]
+    assert body["total"] == 2
+    assert other_job not in {item["id"] for item in body["items"]}
+
+
+async def test_a_new_standard_user_has_no_jobs(client: httpx.AsyncClient) -> None:
+    session = await standard_session(client)
+
+    assert await list_jobs(client, session["access_token"]) == {"items": [], "total": 0}
+
+
+async def test_a_demo_user_lists_their_uploads_then_the_sample_audits(
+    client: httpx.AsyncClient,
+) -> None:
+    other = await demo_session(client)
+    other_job = await upload_reference_ledger(client, other["access_token"])
+    session = await demo_session(client)
+    job_id = await upload_reference_ledger(client, session["access_token"])
+
+    body = await list_jobs(client, session["access_token"])
+
+    assert body["total"] == 3
+    assert body["items"][0]["id"] == job_id
+    samples = body["items"][1:]
+    assert {item["filename"] for item in samples} == SAMPLE_FILENAMES
+    assert all(item["is_sample"] and item["user_id"] is None for item in samples)
+    assert other_job not in {item["id"] for item in body["items"]}
+
+
+# Tenant isolation (BOLA / IDOR) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", ["", "/report"])
+async def test_a_user_cannot_read_another_users_job(suffix: str, client: httpx.AsyncClient) -> None:
+    owner = await standard_session(client)
+    job_id = await upload_reference_ledger(client, owner["access_token"])
+    intruder = await standard_session(client)
+
+    response = await client.get(job_path(job_id, suffix), headers=bearer(intruder["access_token"]))
+    unknown = await client.get(
+        job_path(uuid.uuid4(), suffix), headers=bearer(intruder["access_token"])
+    )
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+    # Indistinguishable from a job that does not exist.
+    assert (unknown.status_code, unknown.json()) == (404, NOT_FOUND)
+
+
+@pytest.mark.parametrize("suffix", ["", "/report"])
+async def test_a_demo_user_cannot_read_another_demo_sessions_job(
+    suffix: str, client: httpx.AsyncClient
+) -> None:
+    owner = await demo_session(client)
+    job_id = await upload_reference_ledger(client, owner["access_token"])
+    intruder = await demo_session(client)
+
+    response = await client.get(job_path(job_id, suffix), headers=bearer(intruder["access_token"]))
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+@pytest.mark.parametrize("suffix", ["", "/report"])
+async def test_a_standard_user_cannot_read_a_sample_audit(
+    suffix: str, client: httpx.AsyncClient
+) -> None:
+    demo = await demo_session(client)
+    sample_id = (await list_jobs(client, demo["access_token"]))["items"][0]["id"]
+    session = await standard_session(client)
+
+    response = await client.get(
+        job_path(sample_id, suffix), headers=bearer(session["access_token"])
+    )
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+@pytest.mark.parametrize("suffix", ["", "/report"])
+async def test_a_demo_user_cannot_read_a_standard_users_job(
+    suffix: str, client: httpx.AsyncClient
+) -> None:
+    owner = await standard_session(client)
+    job_id = await upload_reference_ledger(client, owner["access_token"])
+    demo = await demo_session(client)
+
+    response = await client.get(job_path(job_id, suffix), headers=bearer(demo["access_token"]))
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+# Preloaded demo sample audits -------------------------------------------------------------------
+
+
+async def sample_jobs(db_session: AsyncSession) -> list[AuditJob]:
+    db_session.expire_all()
+    result = await db_session.scalars(
+        select(AuditJob).where(AuditJob.is_sample.is_(True)).order_by(AuditJob.filename)
+    )
+    return list(result)
+
+
+async def test_demo_sessions_see_the_two_seeded_sample_audits(client: httpx.AsyncClient) -> None:
+    session = await demo_session(client)
+
+    body = await list_jobs(client, session["access_token"])
+
+    assert body["total"] == 2
+    assert {item["filename"] for item in body["items"]} == SAMPLE_FILENAMES
+    assert {item["file_format"] for item in body["items"]} == {"XLSX", "CSV"}
+    for item in body["items"]:
+        assert (item["is_sample"], item["user_id"], item["status"]) == (True, None, "COMPLETED")
+        assert uuid.UUID(item["id"]).version == 5
+        assert item["anomaly_count"] > 0
+        assert item["row_count"] and item["column_count"]
+
+
+async def test_sample_audit_seeding_is_idempotent(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    first = await demo_session(client)
+    first_ids = [item["id"] for item in (await list_jobs(client, first["access_token"]))["items"]]
+    second = await demo_session(client)
+    second_items = (await list_jobs(client, second["access_token"]))["items"]
+    await client.get(job_path(first_ids[0]), headers=bearer(first["access_token"]))
+
+    assert [item["id"] for item in second_items] == first_ids
+    samples = await sample_jobs(db_session)
+    assert len(samples) == 2
+    for sample in samples:
+        persisted = await job_anomalies(db_session, str(sample.id))
+        assert len(persisted) == sample.anomaly_count
+
+
+async def test_a_demo_user_polls_and_reads_the_sample_audit_reports(
+    client: httpx.AsyncClient,
+) -> None:
+    session = await demo_session(client)
+    token = session["access_token"]
+    items = (await list_jobs(client, token))["items"]
+
+    for item in items:
+        status = await client.get(job_path(item["id"]), headers=bearer(token))
+        report = await get_report(client, token, item["id"], limit=1000)
+
+        assert status.json() == item
+        assert report["job"] == item
+        summary = AuditMetadataSummary.model_validate(report["metadata_summary"])
+        assert summary.total_detected_anomalies == item["anomaly_count"]
+        assert report["total_anomalies"] == summary.persisted_anomaly_count
+        assert len(report["anomalies"]) == report["total_anomalies"]
+        assert report["anomalies"] == sorted(report["anomalies"], key=report_order)
+        # Realistic samples: several detectors fire on each, with a Benford analysis to chart.
+        assert len({a["anomaly_type"] for a in report["anomalies"]}) >= 3
+        assert any(analysis.eligible for analysis in summary.benford_analyses)
+
+
+async def test_the_sample_audits_show_every_kind_of_finding_between_them(
+    client: httpx.AsyncClient,
+) -> None:
+    session = await demo_session(client)
+    token = session["access_token"]
+    items = (await list_jobs(client, token))["items"]
+
+    kinds: set[str] = set()
+    for item in items:
+        report = await get_report(client, token, item["id"], limit=1000)
+        kinds |= {a["anomaly_type"] for a in report["anomalies"]}
+
+    assert kinds == ALL_ANOMALY_TYPES
+
+
+async def test_standard_users_do_not_trigger_sample_seeding(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await standard_session(client)
+
+    await list_jobs(client, session["access_token"])
+
+    assert await sample_jobs(db_session) == []
+
+
+# Expired demo sessions ---------------------------------------------------------------------------
+
+
+async def expired_demo_user(db_session: AsyncSession) -> tuple[User, str]:
+    started = datetime.now(UTC) - timedelta(minutes=61)
+    user = User(
+        email=f"demo-{uuid.uuid4()}@demo.quantis.local",
+        hashed_password="locked",
+        is_demo=True,
+        created_at=started,
+        updated_at=started,
+    )
+    db_session.add(user)
+    await db_session.flush()
+    # A token that has not expired yet, for a user whose demo hour is over.
+    token = create_access_token(
+        user_id=user.id, email=user.email, is_demo=True, expires_in=timedelta(minutes=15)
+    )
+    return user, token
+
+
+@pytest.mark.parametrize("suffix", [None, "", "/report"])
+async def test_an_expired_demo_session_cannot_list_poll_or_read_its_jobs(
+    suffix: str | None, client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    user, token = await expired_demo_user(db_session)
+    job = await insert_job(db_session, user)
+    path = AUDITS_PATH if suffix is None else job_path(job.id, suffix)
+
+    response = await client.get(path, headers=bearer(token))
+
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "AUTH_DEMO_SESSION_EXPIRED"
+    assert response.headers["WWW-Authenticate"] == "Bearer"

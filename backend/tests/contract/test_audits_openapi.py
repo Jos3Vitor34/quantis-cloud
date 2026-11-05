@@ -222,3 +222,247 @@ def test_generated_component_schemas_are_all_declared_by_the_spec(
     assert set(generated["components"]["schemas"]) <= set(SPEC["components"]["schemas"]) | {
         "ErrorCode"
     }
+
+
+# --- US3 (T030): polling, listing and report retrieval ----------------------------------------
+
+JOB_PATH = "/api/v1/audits/{job_id}"
+REPORT_PATH = "/api/v1/audits/{job_id}/report"
+REGISTER_PATH = "/api/v1/auth/register"
+LOGIN_PATH = "/api/v1/auth/login"
+SAMPLE_LEDGER = Path(__file__).resolve().parents[3] / "sample_data" / "demo_ledger_anomalies.csv"
+US3_OPERATIONS = [(AUDITS_PATH, "get"), (JOB_PATH, "get"), (REPORT_PATH, "get")]
+UNKNOWN_JOB_ID = "00000000-0000-4000-8000-000000000000"
+
+
+async def standard_headers(client: httpx.AsyncClient) -> dict[str, str]:
+    credentials = {"email": "contract-us3@quantis.io", "password": "Audit2026!"}
+    assert (await client.post(REGISTER_PATH, json=credentials)).status_code == 201
+    token = (await client.post(LOGIN_PATH, json=credentials)).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def completed_job(client: httpx.AsyncClient) -> tuple[dict[str, str], str]:
+    """A standard user's job for the reference ledger, audited before the upload returns."""
+    headers = await standard_headers(client)
+    response = await client.post(
+        AUDITS_PATH, headers=headers, **upload("ledger.csv", SAMPLE_LEDGER.read_bytes())
+    )
+    assert response.status_code == 202
+    return headers, response.json()["id"]
+
+
+async def test_job_list_conforms_to_audit_job_list_response(client: httpx.AsyncClient) -> None:
+    headers, _ = await completed_job(client)
+
+    response = await client.get(AUDITS_PATH, headers=headers)
+
+    assert response.status_code == 200
+    assert_conforms(response, AUDITS_PATH, "get")
+    assert response.json()["total"] == 1
+
+
+async def test_demo_job_list_with_sample_audits_conforms(client: httpx.AsyncClient) -> None:
+    response = await client.get(AUDITS_PATH, headers=await demo_headers(client))
+
+    assert response.status_code == 200
+    assert_conforms(response, AUDITS_PATH, "get")
+    assert [item["is_sample"] for item in response.json()["items"]] == [True, True]
+
+
+async def test_job_list_without_a_token_conforms_to_error_response(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get(AUDITS_PATH)
+
+    assert response.status_code == 401
+    assert_conforms(response, AUDITS_PATH, "get")
+
+
+async def test_job_status_conforms_to_audit_job_response(client: httpx.AsyncClient) -> None:
+    headers, job_id = await completed_job(client)
+
+    response = await client.get(f"{AUDITS_PATH}/{job_id}", headers=headers)
+
+    assert response.status_code == 200
+    assert_conforms(response, JOB_PATH, "get")
+    assert response.json()["status"] == "COMPLETED"
+
+
+@pytest.mark.parametrize(
+    ("job_id", "with_token", "status_code"),
+    [
+        pytest.param(UNKNOWN_JOB_ID, False, 401, id="no-token"),
+        pytest.param(UNKNOWN_JOB_ID, True, 404, id="unknown-job"),
+        pytest.param("not-a-uuid", True, 422, id="malformed-id"),
+    ],
+)
+async def test_job_status_errors_conform_to_error_response(
+    job_id: str, with_token: bool, status_code: int, client: httpx.AsyncClient
+) -> None:
+    headers = await demo_headers(client) if with_token else {}
+
+    response = await client.get(f"{AUDITS_PATH}/{job_id}", headers=headers)
+
+    assert response.status_code == status_code
+    assert_conforms(response, JOB_PATH, "get")
+
+
+async def test_report_conforms_to_audit_report_response(client: httpx.AsyncClient) -> None:
+    headers, job_id = await completed_job(client)
+
+    response = await client.get(f"{AUDITS_PATH}/{job_id}/report", headers=headers)
+
+    assert response.status_code == 200
+    assert_conforms(response, REPORT_PATH, "get")
+    body = response.json()
+    assert body["metadata_summary"] is not None
+    assert (body["total_anomalies"], body["limit"], body["offset"]) == (12, 100, 0)
+
+
+async def test_filtered_report_conforms_to_audit_report_response(
+    client: httpx.AsyncClient,
+) -> None:
+    headers, job_id = await completed_job(client)
+
+    response = await client.get(
+        f"{AUDITS_PATH}/{job_id}/report",
+        headers=headers,
+        params={"anomaly_type": "MISSING_VALUE", "severity": "LOW", "limit": 1, "offset": 1},
+    )
+
+    assert response.status_code == 200
+    assert_conforms(response, REPORT_PATH, "get")
+
+
+@pytest.mark.parametrize(
+    "sample_index", [pytest.param(0, id="first-sample"), pytest.param(1, id="second-sample")]
+)
+async def test_sample_audit_reports_conform_to_audit_report_response(
+    sample_index: int, client: httpx.AsyncClient
+) -> None:
+    headers = await demo_headers(client)
+    sample_id = (await client.get(AUDITS_PATH, headers=headers)).json()["items"][sample_index]["id"]
+
+    response = await client.get(
+        f"{AUDITS_PATH}/{sample_id}/report", headers=headers, params={"limit": 1000}
+    )
+
+    assert response.status_code == 200
+    assert_conforms(response, REPORT_PATH, "get")
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"anomaly_type": "NOT_A_TYPE"}, id="anomaly-type"),
+        pytest.param({"severity": "SEVERE"}, id="severity"),
+        pytest.param({"limit": 0}, id="limit-below-minimum"),
+        pytest.param({"limit": 1001}, id="limit-above-maximum"),
+        pytest.param({"offset": -1}, id="negative-offset"),
+        pytest.param({"limit": "ten"}, id="limit-not-an-integer"),
+    ],
+)
+async def test_invalid_report_query_parameters_conform_to_error_response(
+    params: dict[str, Any], client: httpx.AsyncClient
+) -> None:
+    headers, job_id = await completed_job(client)
+
+    response = await client.get(f"{AUDITS_PATH}/{job_id}/report", headers=headers, params=params)
+
+    assert response.status_code == 422
+    assert_conforms(response, REPORT_PATH, "get")
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize(
+    ("job_id", "with_token", "status_code"),
+    [
+        pytest.param(UNKNOWN_JOB_ID, False, 401, id="no-token"),
+        pytest.param(UNKNOWN_JOB_ID, True, 404, id="unknown-job"),
+        pytest.param("not-a-uuid", True, 422, id="malformed-id"),
+    ],
+)
+async def test_report_errors_conform_to_error_response(
+    job_id: str, with_token: bool, status_code: int, client: httpx.AsyncClient
+) -> None:
+    headers = await demo_headers(client) if with_token else {}
+
+    response = await client.get(f"{AUDITS_PATH}/{job_id}/report", headers=headers)
+
+    assert response.status_code == status_code
+    assert_conforms(response, REPORT_PATH, "get")
+
+
+async def test_a_missing_job_is_reported_as_audit_job_not_found(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get(
+        f"{AUDITS_PATH}/{UNKNOWN_JOB_ID}", headers=await demo_headers(client)
+    )
+
+    assert response.json() == {
+        "detail": "Audit job not found.",
+        "error_code": "AUDIT_JOB_NOT_FOUND",
+    }
+
+
+# --- The generated /openapi.json vs the canonical US3 operations -------------------------------
+
+
+@pytest.mark.parametrize(("path", "method"), US3_OPERATIONS)
+def test_generated_openapi_declares_the_us3_operations(
+    path: str, method: str, generated: dict[str, Any]
+) -> None:
+    operation = operations(generated)[(path, method)]
+
+    assert operation["operationId"] == SPEC["paths"][path][method]["operationId"]
+    assert operation.get("security") == SPEC["paths"][path][method]["security"]
+
+
+@pytest.mark.parametrize(("path", "method"), US3_OPERATIONS)
+def test_generated_us3_operations_document_the_spec_responses(
+    path: str, method: str, generated: dict[str, Any]
+) -> None:
+    operation = operations(generated)[(path, method)]
+    documented = SPEC["paths"][path][method]["responses"]
+
+    assert set(operation["responses"]) == set(documented)
+    for status_code, response in documented.items():
+        actual = operation["responses"][status_code]["content"]["application/json"]["schema"]
+        assert actual == response["content"]["application/json"]["schema"], status_code
+
+
+@pytest.mark.parametrize(("path", "method"), US3_OPERATIONS)
+def test_generated_us3_parameters_match_the_spec(
+    path: str, method: str, generated: dict[str, Any]
+) -> None:
+    def by_name(spec: dict[str, Any], node: list[dict[str, Any]]) -> dict[str, Any]:
+        components = spec["components"]["schemas"]
+        return {param["name"]: normalize_schema(param, components) for param in node}
+
+    actual = operations(generated)[(path, method)].get("parameters", [])
+    documented = SPEC["paths"][path][method].get("parameters", [])
+
+    assert by_name(generated, actual) == by_name(SPEC, documented)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AuditJobListResponse",
+        "AuditReportResponse",
+        "AuditMetadataSummary",
+        "AnomalyResponse",
+        "ColumnProfile",
+        "BenfordColumnAnalysis",
+        "BenfordDigitStat",
+    ],
+)
+def test_generated_us3_component_schemas_match_the_spec_structurally(
+    name: str, generated: dict[str, Any]
+) -> None:
+    schemas = generated["components"]["schemas"]
+    canonical = SPEC["components"]["schemas"]
+
+    assert normalize_schema(schemas[name], schemas) == normalize_schema(canonical[name], canonical)
