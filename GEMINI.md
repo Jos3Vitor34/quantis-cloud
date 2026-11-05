@@ -83,22 +83,33 @@ quantis-cloud/
 │   └── skills/                # Project-specific Spec Kit & workflow skills
 ├── .specify/                  # Spec Kit configuration, scripts, templates, and constitution.md
 ├── specs/                     # Single Source of Truth
-│   ├── domain.md              # Canonical domain entities & invariants (User, RefreshToken, etc.)
+│   ├── domain.md              # Canonical domain entities & invariants (User, RefreshToken, AuditJob, Anomaly)
 │   ├── openapi.yaml           # Canonical OpenAPI 3.1 REST contract
-│   └── 001-auth-and-demo-session/
-│       ├── spec.md            # Feature 001 requirements, user stories, & clarifications
+│   ├── 001-auth-and-demo-session/
+│   │   ├── spec.md            # Feature 001 requirements, user stories, & clarifications
+│   │   ├── plan.md            # Technical architecture, structure, & Constitution check
+│   │   ├── research.md        # Phase 0 architectural & security decisions
+│   │   ├── data-model.md      # ERD, table definitions, state machines, & validation rules
+│   │   ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
+│   │   ├── tasks.md           # 53 dependency-ordered TDD implementation tasks (T001–T051 + T039a–b)
+│   │   ├── checklists/
+│   │   │   └── requirements.md
+│   │   └── contracts/
+│   │       └── openapi.yaml   # Feature 001 OpenAPI 3.1 contract (subset of specs/openapi.yaml)
+│   └── 002-spreadsheet-audit-engine/
+│       ├── spec.md            # Feature 002 requirements, user stories, & clarifications
 │       ├── plan.md            # Technical architecture, structure, & Constitution check
-│       ├── research.md        # Phase 0 architectural & security decisions
-│       ├── data-model.md      # ERD, table definitions, state machines, & validation rules
+│       ├── research.md        # Phase 0 statistical & ingestion security decisions
+│       ├── data-model.md      # ERD, AuditJob & Anomaly tables, & validation rules
 │       ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
-│       ├── tasks.md           # 53 dependency-ordered TDD implementation tasks (T001–T051 + T039a–b)
+│       ├── tasks.md           # 47 dependency-ordered TDD implementation tasks (T001–T043 + T022a–b + T029a–b)
 │       ├── checklists/
 │       │   └── requirements.md
 │       └── contracts/
-│           └── openapi.yaml   # Feature 001 OpenAPI 3.1 contract (mirrored in specs/openapi.yaml)
-├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Phases 1–4 complete)
-├── frontend/                  # React + TypeScript + Vite + Tailwind (Phases 1–4 complete)
-├── sample_data/               # (Planned) Datasets with intentional anomalies for demo/tests
+│           └── openapi.yaml   # Feature 002 OpenAPI 3.1 contract (mirrored in specs/openapi.yaml)
+├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Features 001 & 002 complete)
+├── frontend/                  # React + TypeScript + Vite + Tailwind (Features 001 & 002 complete)
+├── sample_data/               # Reference datasets with intentional anomalies for demo/tests
 ├── .env.example               # Environment variables template
 ├── .pre-commit-config.yaml    # Gitleaks & Ruff hooks
 └── docker-compose.yml         # Local stack (API + Web + Local Postgres 16)
@@ -137,13 +148,15 @@ quantis-cloud/
 
 ### Active & Pending Work (Feature `002-spreadsheet-audit-engine`)
 - **Feature `001-auth-and-demo-session` (`T001`–`T051` + `T039a`–`T039b`)**: 100% Complete & Signed Off (53/53 tasks).
-- **Feature `002-spreadsheet-audit-engine` Completed Phases (`33 / 47` tasks completed)**:
+- **Feature `002-spreadsheet-audit-engine` (`T001`–`T043` + `T022a`–`T022b` + `T029a`–`T029b`)**: 100% Complete & Signed Off (47/47 tasks).
   - **Phase 1: Setup (`T001`–`T004` — Complete)**: Added `pandas`, `numpy`, `openpyxl`, `python-multipart`, `.env.example` audit defaults, `sample_data/demo_ledger_anomalies.csv`, and `/tmp/uploads` Docker configuration.
   - **Phase 2: Foundational (`T005`–`T012` — Complete & Signed Off)**: Extended `Settings` (`backend/app/core/config.py`) with audit settings and demo-vs-standard cap validators, extended `ErrorCode` (`AUDIT_*`) and scoped `test_auth_openapi.py` to the `/api/v1/auth/*` slice, implemented `AuditJob` and `Anomaly` SQLAlchemy 2.0 models and Alembic migration `0002`, created 1:1 Pydantic v2 audit schemas (`backend/app/schemas/audit.py`), implemented `LocalStorageProvider` and `GCSStorageProvider` hook (`backend/app/services/storage_service.py`), and mirrored TypeScript interfaces in `frontend/src/types/audit.ts`.
   - **Phase 3: User Story 1 — Tiered Spreadsheet Ingestion & Structural Validation (`T013`–`T022` + `T022a`–`T022b` — Complete & Signed Off)**: Implemented contract/unit/integration tests (`T013`–`T015`), `file_validator.py` (`T016`) with off-loop magic-byte/ZIP-bomb inspection and $O(N)$ case-preserving header deduplication, `UploadBodySizeGuard` (`upload_guard.py`) pre-auth streaming cap (`25 MB + 64 KiB`), `enforce_audit_upload_rate_limit` (`T017`, `20/hr/IP`), `create_audit_job` (`T018`) with orphan file cleanup on DB commit failure, `POST /api/v1/audits` (`T019`), `uploadAuditSpreadsheet` + `AuditUploadForm` (`T020`–`T022`), and Post-Phase 3 architectural sync (`T022a`–`T022b`).
-  - **Phase 4: User Story 2 — Deterministic Statistical Auditing Engine (`T023`–`T029` + `T029a`–`T029b` — Complete & Signed Off)**: Implemented `statistical_engine.py` (`T025`–`T027`: `ColumnProfile`, closed-form $df = 8$ Benford's Law, Tukey's IQR, MAD Modified Z-Score with $\text{MAD} = 0$ standard Z fallback, Exact & Partial Duplicates, and streamed `heapq.nsmallest` 1,000-row anomaly cap), `process_audit_job(job_id)` (`T028`), `BackgroundTasks` dispatch (`T029`), and the 6 Post-Phase 4 architectural rulings (`T029a`–`T029b`: tiered column caps `100`/`50`, temporal exclusion in inferred keys, Benford sequential/ID suppression, XLSX benign vs. dangerous formula handling, `AUDIT_WORKER_CONCURRENCY = 1`, and `csv.Sniffer` delimiter auto-detection; 934 backend tests passing).
+  - **Phase 4: User Story 2 — Deterministic Statistical Auditing Engine (`T023`–`T029` + `T029a`–`T029b` — Complete & Signed Off)**: Implemented `statistical_engine.py` (`T025`–`T027`: `ColumnProfile`, closed-form $df = 8$ Benford's Law, Tukey's IQR, MAD Modified Z-Score with $\text{MAD} = 0$ standard Z fallback, Exact & Partial Duplicates, and streamed `heapq.nsmallest` 1,000-row anomaly cap), `process_audit_job(job_id)` (`T028`), `BackgroundTasks` dispatch (`T029`), and the 6 Post-Phase 4 architectural rulings (`T029a`–`T029b`: tiered column caps `100`/`50`, temporal exclusion in inferred keys, Benford sequential/ID suppression, XLSX benign vs. dangerous formula handling, `AUDIT_WORKER_CONCURRENCY = 1`, and `csv.Sniffer` delimiter auto-detection).
+  - **Phase 5: User Story 3 — Fast Job Polling & Tenant-Isolated Audit Report Retrieval (`T030`–`T039` — Complete & Signed Off)**: Implemented contract/integration tests (`T030`–`T031`), idempotent demo sample seeding (`T032` in `demo_seed.py`), tenant-isolated service queries (`T033` with deferred JSONB columns on status/list queries and `COLLATE "C"` ordering), `GET /api/v1/audits*` endpoints (`T034`), frontend API client (`T035`), `BenfordChart` (`T036`), `AnomalyTable` (`T037`), `WorkspacePage` integration (`T038`), and `WorkspaceAuditFlow.test.tsx` (`T039`).
+  - **Phase 6: Polish & Cross-Cutting Concerns (`T040`–`T043` — Complete & Signed Off)**: Verified whole-API OpenAPI 3.1 parity (`test_audits_openapi.py` + `rate_limited_response` declaring `Retry-After` on all four `429` endpoints), resolved frontend polling timer nits (`checkNow` immediate check on "Check again" + `250ms` `act()` timer advancement in `WorkspaceAuditFlow.test.tsx`), standardized `127.0.0.1` Postgres loopback in `.env.example` and test harness (`~37s` suite execution), and passed all static analysis gates (`1,041` backend tests passing + `153` frontend tests passing) and live Quickstart Scenarios 1–3 (`p95 < 10ms` status polling).
 - **Next Active Phase**:
-  - **Phase 5: User Story 3 — Fast Job Polling & Tenant-Isolated Audit Report Retrieval (`T030`–`T039`, P3)**: Implement Red-phase contract/integration tests (`T030`–`T031`), idempotent demo sample seeding (`T032`), tenant-isolated service queries (`T033`), `GET /api/v1/audits*` endpoints (`T034`), frontend API client (`T035`), `BenfordChart` (`T036`), `AnomalyTable` (`T037`), `WorkspacePage` integration (`T038`), and `WorkspaceAuditFlow.test.tsx` (`T039`).
+  - Merge `feat/002-spreadsheet-ingestion` into `main` and begin Feature `003` specification (`AI Executive Advisor & Highlighted Excel Export` or Cloud Infrastructure/Webhook integration).
 
 ---
 
