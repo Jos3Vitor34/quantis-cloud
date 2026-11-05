@@ -47,6 +47,11 @@ function jsonResponse(
   });
 }
 
+/** Calls to the auth API; the workspace also lists audits as soon as it opens. */
+function authCalls(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): unknown[] {
+  return fetchMock.mock.calls.filter(([target]) => typeof target !== "string" || !target.includes("/api/v1/audits"));
+}
+
 function renderApp(path = "/"): void {
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -82,7 +87,7 @@ describe("1-click recruiter demo flow", () => {
     await userEvent.click(screen.getByRole("button", { name: DEMO_BUTTON }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(authCalls(fetchMock)).toHaveLength(1);
     });
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe(DEMO_URL);
@@ -134,7 +139,7 @@ describe("1-click recruiter demo flow", () => {
     await userEvent.click(pendingButton);
     resolveRequest(jsonResponse(demoSession()));
     expect(await screen.findByRole("heading", { name: /sample audit workspace/i })).toBeVisible();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(authCalls(fetchMock)).toHaveLength(1);
   });
 
   it("keeps tokens out of web storage", async () => {
@@ -280,7 +285,7 @@ describe("standard sign-in", () => {
     await userEvent.click(screen.getByRole("button", SIGN_IN));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(authCalls(fetchMock)).toHaveLength(1);
     });
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe(LOGIN_URL);
@@ -389,7 +394,7 @@ describe("standard sign-in", () => {
     await userEvent.click(pending);
     resolveRequest(jsonResponse(standardSession()));
     expect(await screen.findByRole("heading", { name: /your workspace/i })).toBeVisible();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(authCalls(fetchMock)).toHaveLength(1);
   });
 
   it("reports an unreachable server and keeps what was typed", async () => {

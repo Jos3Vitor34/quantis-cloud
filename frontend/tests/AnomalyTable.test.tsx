@@ -92,7 +92,10 @@ describe("AnomalyTable", () => {
   });
 
   it("pages forward and back", async () => {
-    const props = renderTable({ total: 60, limit: 25, offset: 25 });
+    const page = Array.from({ length: 25 }, (_, index) =>
+      anomaly("MISSING_VALUE", "LOW", { row_index: 26 + index }),
+    );
+    const props = renderTable({ anomalies: page, total: 60, limit: 25, offset: 25 });
 
     expect(screen.getByText("Showing 26–50 of 60 findings")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));

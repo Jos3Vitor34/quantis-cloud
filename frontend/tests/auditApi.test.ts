@@ -31,7 +31,7 @@ describe("audit query client", () => {
       throw new Error("fetch was not called");
     }
     const [input, init] = call;
-    return { url: typeof input === "string" ? input : String(input), init };
+    return { url: typeof input === "string" ? input : input instanceof URL ? input.href : input.url, init };
   }
 
   it("lists audit jobs with the access token", async () => {

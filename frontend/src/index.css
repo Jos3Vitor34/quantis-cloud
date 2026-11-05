@@ -8,6 +8,8 @@
   --color-pen-deep: #173ba3;
   --color-flag: #f3d98b;
   --color-error: #9b1c1c;
+  /* Tint behind error-red text: high-severity findings (6.3:1 with --color-error). */
+  --color-alarm: #f6d6d1;
 
   --font-display: Georgia, "Iowan Old Style", "Times New Roman", serif;
   --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
