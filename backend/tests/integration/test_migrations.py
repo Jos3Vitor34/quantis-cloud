@@ -24,7 +24,8 @@ from app.core.config import get_settings
 from app.models import Base
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-ADMIN_URL = "postgresql+asyncpg://quantis:quantis@localhost:5432/postgres"
+# 127.0.0.1, not localhost: see ADMIN_DATABASE_URL in tests/conftest.py.
+ADMIN_URL = "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/postgres"
 JWT_SECRET = "integration-test-only-key"
 
 

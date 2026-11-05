@@ -23,9 +23,11 @@ from app.core.config import get_settings
 from app.models import Base
 from tests.utils import build_app
 
-ADMIN_DATABASE_URL = "postgresql+asyncpg://quantis:quantis@localhost:5432/postgres"
+# 127.0.0.1, not localhost: Compose publishes Postgres on IPv4 loopback only, and on Windows a
+# connect to `localhost` tries ::1 first and waits ~2 s before falling back to IPv4.
+ADMIN_DATABASE_URL = "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/postgres"
 TEST_DATABASE_NAME = "quantis_test"
-TEST_DATABASE_URL = f"postgresql+asyncpg://quantis:quantis@localhost:5432/{TEST_DATABASE_NAME}"
+TEST_DATABASE_URL = f"postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/{TEST_DATABASE_NAME}"
 TEST_JWT_SECRET = secrets.token_urlsafe(48)
 
 # `app.main` builds its module-level `app` at import time, which needs valid settings.
