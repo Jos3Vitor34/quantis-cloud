@@ -1,6 +1,7 @@
-from typing import Annotated
+import uuid
+from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_upload_storage
@@ -8,12 +9,17 @@ from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.rate_limit import enforce_audit_upload_rate_limit
 from app.models import AuditJob, User
-from app.schemas.audit import AuditJobResponse
+from app.models.anomaly import AnomalySeverity, AnomalyType
+from app.schemas.audit import AuditJobListResponse, AuditJobResponse, AuditReportResponse
 from app.schemas.auth import ErrorResponse
 from app.services import audit_service
 from app.services.storage_service import StorageProvider
 
 router = APIRouter(prefix="/audits", tags=["audits"])
+
+# GET /audits/{job_id}/report paging (openapi.yaml: limit 1..1000, default 100).
+DEFAULT_REPORT_PAGE_SIZE = 100
+MAX_REPORT_PAGE_SIZE = 1000
 
 
 @router.post(
@@ -62,3 +68,90 @@ async def create_audit_job(
     # Runs after the 202 is sent, with its own DB session; the job id is its whole payload.
     background_tasks.add_task(audit_service.process_audit_job, job.id)
     return job
+
+
+# Shared by the read routes. Another tenant's job is a 404 too, so its existence never leaks.
+UNAUTHORIZED_RESPONSE: dict[int | str, dict[str, Any]] = {
+    401: {
+        "model": ErrorResponse,
+        "description": "Missing, malformed, or expired access token, or demo session expired.",
+    }
+}
+NOT_FOUND_RESPONSE: dict[int | str, dict[str, Any]] = {
+    404: {
+        "model": ErrorResponse,
+        "description": "Audit job not found or belongs to another tenant.",
+    }
+}
+
+
+def _validation_error_response(description: str) -> dict[int | str, dict[str, Any]]:
+    # Declaring 422 replaces FastAPI's default HTTPValidationError entry (see app.main).
+    return {422: {"model": ErrorResponse, "description": description}}
+
+
+@router.get(
+    "",
+    operation_id="listAuditJobs",
+    summary="List audit jobs visible to the current authenticated user",
+    response_model=AuditJobListResponse,
+    responses=UNAUTHORIZED_RESPONSE,
+)
+async def list_audit_jobs(
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AuditJobListResponse:
+    jobs = await audit_service.list_user_audit_jobs(session, user)
+    return AuditJobListResponse(
+        items=[AuditJobResponse.model_validate(job) for job in jobs], total=len(jobs)
+    )
+
+
+@router.get(
+    "/{job_id}",
+    operation_id="getAuditJobStatus",
+    summary="Poll the status and summary of a specific audit job",
+    response_model=AuditJobResponse,
+    responses={
+        **UNAUTHORIZED_RESPONSE,
+        **NOT_FOUND_RESPONSE,
+        **_validation_error_response("Path parameter validation error."),
+    },
+)
+async def get_audit_job_status(
+    job_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> AuditJob:
+    return await audit_service.get_audit_job_for_user(session, user, job_id)
+
+
+@router.get(
+    "/{job_id}/report",
+    operation_id="getAuditJobReport",
+    summary="Retrieve the full deterministic statistical report and anomalies for an audit job",
+    response_model=AuditReportResponse,
+    responses={
+        **UNAUTHORIZED_RESPONSE,
+        **NOT_FOUND_RESPONSE,
+        **_validation_error_response("Query or path parameter validation error."),
+    },
+)
+async def get_audit_job_report(
+    job_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    anomaly_type: Annotated[AnomalyType | None, Query()] = None,
+    severity: Annotated[AnomalySeverity | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_REPORT_PAGE_SIZE)] = DEFAULT_REPORT_PAGE_SIZE,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> AuditReportResponse:
+    return await audit_service.get_audit_report_for_user(
+        session,
+        user,
+        job_id,
+        anomaly_type=anomaly_type,
+        severity=severity,
+        limit=limit,
+        offset=offset,
+    )

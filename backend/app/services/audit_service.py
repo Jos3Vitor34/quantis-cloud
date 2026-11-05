@@ -1,4 +1,5 @@
-"""Audit job lifecycle: creating jobs from uploads (US1) and auditing them in the background (US2).
+"""Audit job lifecycle: creating jobs from uploads (US1), auditing them in the background (US2),
+and reading them back with tenant isolation (US3).
 
 The worker (`process_audit_job`) takes only the job id: everything else, including the caller's
 `key_columns`, is read from the job row. It runs after the upload response, so it opens its own
@@ -14,16 +15,24 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import cast
 
-from fastapi import UploadFile
-from sqlalchemy import null, update
+from fastapi import UploadFile, status
+from sqlalchemy import ColumnElement, case, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_sessionmaker
+from app.core.exceptions import AuthError, ErrorCode
 from app.models import Anomaly, AuditJob, User
+from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.models.audit_job import AuditFileFormat
 from app.models.base import utcnow
-from app.services import statistical_engine
+from app.schemas.audit import (
+    AnomalyResponse,
+    AuditJobResponse,
+    AuditMetadataSummary,
+    AuditReportResponse,
+)
+from app.services import demo_seed, statistical_engine
 from app.services.file_validator import max_upload_bytes, validate_uploaded_spreadsheet
 from app.services.storage_service import StorageProvider, get_storage_provider, upload_key
 
@@ -88,6 +97,97 @@ async def create_audit_job(
         await storage.delete(key)
         raise
     return job
+
+
+# --- Reading jobs and reports (US3) -------------------------------------------------------------
+
+JOB_NOT_FOUND_DETAIL = "Audit job not found."
+# The engine's persistence order (statistical_engine._rank_key), so a report page lists the
+# same findings first that the engine kept first. COLLATE "C" compares by code point, as Python
+# does; the database's default collation would order "a" before "B".
+_SEVERITY_ORDER = case(
+    {severity: rank for rank, severity in enumerate(("CRITICAL", "HIGH", "MEDIUM", "LOW"))},
+    value=Anomaly.severity,
+)
+REPORT_ORDER = (
+    _SEVERITY_ORDER.asc(),
+    Anomaly.row_index.asc().nulls_first(),
+    Anomaly.column_name.collate("C").asc().nulls_first(),
+    Anomaly.anomaly_type.collate("C").asc(),
+    Anomaly.id.asc(),
+)
+
+
+def _visible_to(user: User) -> ColumnElement[bool]:
+    """Jobs the user may read: their own, plus the shared samples for demo sessions (FR-010)."""
+    owned = AuditJob.user_id == user.id
+    return or_(owned, AuditJob.is_sample.is_(True)) if user.is_demo else owned
+
+
+async def list_user_audit_jobs(session: AsyncSession, user: User) -> list[AuditJob]:
+    """The user's jobs (and, for demo sessions, the sample audits), newest first."""
+    if user.is_demo:
+        await demo_seed.ensure_demo_sample_audits(session)
+    jobs = await session.scalars(
+        select(AuditJob)
+        .where(_visible_to(user))
+        .order_by(AuditJob.created_at.desc(), AuditJob.id.desc())
+    )
+    return list(jobs)
+
+
+async def get_audit_job_for_user(session: AsyncSession, user: User, job_id: uuid.UUID) -> AuditJob:
+    """The job, or 404 `AUDIT_JOB_NOT_FOUND` whether it is missing or someone else's."""
+    if user.is_demo:
+        await demo_seed.ensure_demo_sample_audits(session)
+    job = await session.scalar(select(AuditJob).where(AuditJob.id == job_id, _visible_to(user)))
+    if job is None:
+        raise AuthError(
+            ErrorCode.AUDIT_JOB_NOT_FOUND,
+            JOB_NOT_FOUND_DETAIL,
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    return job
+
+
+async def get_audit_report_for_user(
+    session: AsyncSession,
+    user: User,
+    job_id: uuid.UUID,
+    *,
+    anomaly_type: AnomalyType | None = None,
+    severity: AnomalySeverity | None = None,
+    limit: int,
+    offset: int,
+) -> AuditReportResponse:
+    """The job, its whole-dataset summary, and one page of its persisted findings.
+
+    `total_anomalies` counts the persisted findings that match the filters; the summary keeps
+    the exact totals of the whole dataset.
+    """
+    job = await get_audit_job_for_user(session, user, job_id)
+    filters = [Anomaly.audit_job_id == job.id]
+    if anomaly_type is not None:
+        filters.append(Anomaly.anomaly_type == anomaly_type)
+    if severity is not None:
+        filters.append(Anomaly.severity == severity)
+
+    total = await session.scalar(select(func.count()).select_from(Anomaly).where(*filters))
+    page = await session.scalars(
+        select(Anomaly).where(*filters).order_by(*REPORT_ORDER).limit(limit).offset(offset)
+    )
+    summary = job.metadata_summary
+    return AuditReportResponse(
+        job=AuditJobResponse.model_validate(job),
+        metadata_summary=None if summary is None else AuditMetadataSummary.model_validate(summary),
+        anomalies=[AnomalyResponse.model_validate(anomaly) for anomaly in page],
+        total_anomalies=total or 0,
+        limit=limit,
+        offset=offset,
+    )
+
+
+# --- Background audit (US2) ---------------------------------------------------------------------
 
 
 @asynccontextmanager

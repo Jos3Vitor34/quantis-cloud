@@ -439,7 +439,10 @@ def test_generated_us3_parameters_match_the_spec(
 ) -> None:
     def by_name(spec: dict[str, Any], node: list[dict[str, Any]]) -> dict[str, Any]:
         components = spec["components"]["schemas"]
-        return {param["name"]: normalize_schema(param, components) for param in node}
+        return {
+            param["name"]: {**param, "schema": normalize_schema(param["schema"], components)}
+            for param in node
+        }
 
     actual = operations(generated)[(path, method)].get("parameters", [])
     documented = SPEC["paths"][path][method].get("parameters", [])
