@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-03 (feature 002 Phase 4 / US2, T023–T029b). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-05 (feature 002 Phase 4 / US2, T023–T029b + post-T029b review fixes). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -59,7 +59,7 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-03)
 
-**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 4 / US2 implemented — T023–T029 done (Red `0bde6c1`, engine `8e4faee`, worker `8ceb0db`, review fixes `d443d8f`), plus `agy`'s post-Phase 4 rulings T029a (Red `07f19c9`) and T029b (Green). Next is Phase 5 / US3 (T030–T039); do not start it without the user's go-ahead.**
+**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 4 / US2 implemented — T023–T029 done (Red `0bde6c1`, engine `8e4faee`, worker `8ceb0db`, review fixes `d443d8f`), plus `agy`'s post-Phase 4 rulings T029a (Red `07f19c9`) and T029b (Green). The post-T029b review fixes are in. Next is Phase 5 / US3 (T030–T039): on hold until `agy` delivers the Phase 5 kickoff specs (user instruction, 2026-11-05).**
 
 T029b (`agy`'s six post-Phase 4 rulings) added:
 - **Column caps**: `MAX_COLUMNS_STANDARD=100`, `MAX_COLUMNS_DEMO=50` (demo ≤ standard validated). `audit_spreadsheet(..., max_columns=100)` fails in `_collect` as soon as one row's used width exceeds the cap, before padding or profiling: "Spreadsheet exceeds the maximum allowed column limit of {n:,} columns for standard accounts." / "... demo sessions.". The worker passes the tier's cap.
@@ -70,6 +70,14 @@ T029b (`agy`'s six post-Phase 4 rulings) added:
 - **CSV delimiter**: `csv.Sniffer` on the first 4,096 characters, `,;\t`, comma fallback. Only the sniffed *delimiter* is used, not the whole dialect: a quote-free sample makes the Sniffer set `doublequote=False`, which splits later `"He said ""hi"", ok"` fields (pinned by a test).
 
 T029b gates: 934 backend tests pass (1 POSIX-only skip), and ruff, ruff format and mypy are clean. A 50k × 25 XLSX with a formula column audits in about 10 s (read twice), so the 100k cap stays within SC-002. The frontend was not touched.
+
+The post-T029b review (reviewer subagent, `b890726..6077fb8`) found nothing critical; its fix commit (`[Review]`) adds:
+- **Single XLSX read without formulas**: `_has_formula_elements` streams every `.xml` part of the zip (1 MiB chunks, regex `<(prefix:)?f`) and the `data_only=True` view is opened only when a formula exists. A missed formula is still classified by `_xlsx_text`, so dangerous ones stay CRITICAL. 100k × 25 formula-free: 31.4 s → 17.9 s (16.9 s before T029b).
+- **Wide padded rows**: `_xlsx_rows(..., max_columns=)` cuts a row to `max_columns + 1` cells when every stored cell past them is blank (`_has_value_past` visits only non-`None` cells via `itertools.compress`). A row with a value further right is kept whole and `_collect` fails it. 2,000 rows with a styled empty XFD cell: 3.55 s → 0.61 s. The two views are zipped with `strict=True` and a per-row width check.
+- `sh` and `bash` added to the command vectors (research §3 lists them; `pwsh` stays).
+- The Benford sequence check uses `np.allclose(..., atol=0.0)`, so float noise in a constant column is not a "sequence".
+
+Review-fix gates: 945 backend tests pass (1 POSIX-only skip), and ruff, ruff format and mypy are clean. The frontend was not touched.
 
 Phase 4 added:
 - `services/statistical_engine.py`: `audit_spreadsheet(content, file_format, *, max_rows, is_demo, key_columns, max_persisted_anomalies) -> AuditOutcome`. It is pure and synchronous, uses `csv` + openpyxl (read-only, `data_only=False`, `reset_dimensions()`) rather than pandas, and raises `SpreadsheetAuditError` with user-safe text.
@@ -207,6 +215,12 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
     - XLSX headers keep the text rule: a header starting with `=` is still a CRITICAL column-level finding.
     - Excel error literals (`#DIV/0!`, `#VALUE!`) are not NA tokens, so they make a column CATEGORICAL.
     - Semicolon CSVs with decimal commas (`1,5`) split correctly but the values are not parsed as numbers.
+  - *For `agy`* (from the post-T029b review, not implemented):
+    - Excel saves an `=IF(cond, value, "")` blank as `<v></v>`, and openpyxl reads it as "no cached value", so the cell is profiled as text and the column turns CATEGORICAL (no outliers, no MISSING_VALUE). Treating a present-but-empty `<v>` as missing needs raw-XML parsing or an openpyxl parser hook.
+    - One gap (a filtered export of 5000..5199 without 5100) defeats the arithmetic-sequence check, and headers such as `voucher`, `check`, `seq` or `line` are not identifier tokens. The reviewer suggests "≥ 95% of sorted-unique steps equal the modal step".
+    - The command words are matched as whole words anywhere in a formula, so `=VLOOKUP("cmd",A:B,2)` or `"sh"` text inside a benign formula is CRITICAL. `=_xlfn.IMAGE(A1)` (remote fetch) and plain `=REGISTER(...)` are not in the ruling's list.
+    - Blank (or styled, value-less) rows are skipped and not counted toward `max_rows`, so CPU is bounded only by the 250 MiB uncompressed cap. A physical-row bound would need a spec decision.
+  - *Minor (review)*: a `DataTableFormula` without a cached value becomes `str(obj)`, whose repr holds a memory address. `audit_spreadsheet`'s `max_columns` defaults to 100 instead of being keyword-required like `max_rows`.
   - *Minor*:
     - `row_index` counts non-blank data rows, so it drifts from the sheet's row number when there are blank rows (M4).
     - Phase 5 report queries must order `column_name` with `COLLATE "C"` to match the engine's code-point ranking (M7).
