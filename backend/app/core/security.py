@@ -12,6 +12,8 @@ from app.core.config import get_settings
 
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_TYPE = "access"  # noqa: S105 - claim value, not a credential
+# Tolerated clock drift between instances when checking `iat`/`exp`.
+CLOCK_SKEW_LEEWAY_SECONDS = 5
 REQUIRED_CLAIMS = ("sub", "email", "is_demo", "iat", "exp", "jti", "type")
 
 _password_hash = PasswordHash((Argon2Hasher(time_cost=3, memory_cost=65536, parallelism=4),))
@@ -90,6 +92,7 @@ def decode_access_token(token: str) -> AccessTokenClaims:
             get_settings().JWT_SECRET_KEY,
             algorithms=[JWT_ALGORITHM],
             options={"require": list(REQUIRED_CLAIMS)},
+            leeway=CLOCK_SKEW_LEEWAY_SECONDS,
         )
     except jwt.ExpiredSignatureError as exc:
         raise TokenExpiredError from exc

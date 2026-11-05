@@ -27,7 +27,16 @@ services:
       REFRESH_TOKEN_EXPIRE_DAYS: "7"
       DEMO_SESSION_TTL_MINUTES: "60"
       DEMO_RATE_LIMIT_PER_HOUR: "10"
+      LOCAL_UPLOAD_DIR: /tmp/uploads
       PORT: "8000"
+    # In-memory upload directory, like /tmp on Cloud Run: files never outlive the container.
+    # Sticky world-writable so the non-root runtime user can write to it.
+    volumes:
+      - type: tmpfs
+        target: /tmp/uploads
+        tmpfs:
+          size: 268435456
+          mode: 01777
     ports:
       - "8000:8000"
     depends_on:

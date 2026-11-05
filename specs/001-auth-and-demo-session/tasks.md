@@ -119,17 +119,17 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 
 ### Tests for User Story 3 (Red Phase - Write First & Verify Fail) ⚠️
 
-- [ ] T040 [P] [US3] Write contract tests validating `POST /api/v1/auth/refresh` (`200`, `401`, `422`) and `POST /api/v1/auth/logout` (`200`, `401`, `422`) schemas against `specs/openapi.yaml` in `backend/tests/contract/test_auth_openapi.py`
-- [ ] T041 [P] [US3] Write unit tests for atomic single-use refresh token rotation (`revoked_at = now_utc`), replay rejection of rotated/revoked/expired tokens, demo session 1-hour TTL refresh expiration enforcement, and explicit token revocation on logout in `backend/tests/unit/test_auth_service.py`
-- [ ] T042 [P] [US3] Write integration tests for `POST /api/v1/auth/refresh` (rotation, replay rejection, demo TTL boundary rejection) and `POST /api/v1/auth/logout` in `backend/tests/integration/test_auth_endpoints.py`
+- [x] T040 [P] [US3] Write contract tests validating `POST /api/v1/auth/refresh` (`200`, `401`, `422`) and `POST /api/v1/auth/logout` (`200`, `401`, `422`) schemas against `specs/openapi.yaml` in `backend/tests/contract/test_auth_openapi.py`
+- [x] T041 [P] [US3] Write unit tests for atomic single-use refresh token rotation (`revoked_at = now_utc`), replay rejection of rotated/revoked/expired tokens, demo session 1-hour TTL refresh expiration enforcement, and explicit token revocation on logout in `backend/tests/unit/test_auth_service.py`
+- [x] T042 [P] [US3] Write integration tests for `POST /api/v1/auth/refresh` (rotation, replay rejection, demo TTL boundary rejection) and `POST /api/v1/auth/logout` in `backend/tests/integration/test_auth_endpoints.py`
 
 ### Implementation for User Story 3 (Green & Refactor Phase)
 
-- [ ] T043 [P] [US3] Implement `RefreshRequest` (`refresh_token: Non-empty str (min_length=16, max_length=256)`) and `LogoutRequest` (`refresh_token: Non-empty str (min_length=16, max_length=256)`) Pydantic v2 schemas in `backend/app/schemas/auth.py`
-- [ ] T044 [US3] Implement `refresh_session` (atomic verification of `revoked_at IS NULL` and `now_utc < expires_at`, demo 1h TTL check `now_utc < user.created_at + timedelta(hours=1)`, setting `revoked_at = now_utc` on used token, and issuing new `access_token` + `RefreshToken`) and `logout_session` (setting `revoked_at = now_utc`) in `backend/app/services/auth_service.py`
-- [ ] T045 [US3] Implement `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout` endpoints in `backend/app/api/v1/endpoints/auth.py`
-- [ ] T046 [US3] Implement automatic `401` interceptor token refresh rotation and `logoutSession` client logic in `frontend/src/services/authApi.ts` and `frontend/src/context/AuthContext.tsx`
-- [ ] T047 [US3] Write frontend tests for automatic refresh token rotation and explicit logout session clearing in `frontend/tests/AuthFlow.test.tsx`
+- [x] T043 [P] [US3] Implement `RefreshRequest` (`refresh_token: Non-empty str (min_length=16, max_length=256)`) and `LogoutRequest` (`refresh_token: Non-empty str (min_length=16, max_length=256)`) Pydantic v2 schemas in `backend/app/schemas/auth.py`
+- [x] T044 [US3] Implement `refresh_session` (atomic verification of `revoked_at IS NULL` and `now_utc < expires_at`, demo 1h TTL check `now_utc < user.created_at + timedelta(hours=1)`, setting `revoked_at = now_utc` on used token, and issuing new `access_token` + `RefreshToken`) and `logout_session` (setting `revoked_at = now_utc`) in `backend/app/services/auth_service.py`
+- [x] T045 [US3] Implement `POST /api/v1/auth/refresh` and `POST /api/v1/auth/logout` endpoints in `backend/app/api/v1/endpoints/auth.py`
+- [x] T046 [US3] Implement automatic `401` interceptor token refresh rotation and `logoutSession` client logic in `frontend/src/services/authApi.ts` and `frontend/src/context/AuthContext.tsx`
+- [x] T047 [US3] Write frontend tests for automatic refresh token rotation and explicit logout session clearing in `frontend/tests/AuthFlow.test.tsx`
 
 **Checkpoint**: All 3 user stories (`US1`, `US2`, `US3`) are complete and independently verified.
 
@@ -139,10 +139,10 @@ description: "Dependency-ordered task list for Feature 001: Authentication, User
 
 **Purpose**: Enforce Constitution Principle I, II, III, and V quality gates across the full stack and verify end-to-end compliance with `quickstart.md` and `specs/openapi.yaml`.
 
-- [ ] T048 [P] Verify 100% OpenAPI schema parity between FastAPI generated `/openapi.json`, `specs/001-auth-and-demo-session/contracts/openapi.yaml`, and canonical `specs/openapi.yaml` (confirming `422` responses map to `ErrorResponse` with `VALIDATION_ERROR` and zero raw FastAPI `HTTPValidationError` schemas remain) in `backend/tests/contract/test_auth_openapi.py`
-- [ ] T049 [P] Execute backend static analysis and formatting gates (`ruff check .`, `ruff format --check .`, `mypy app tests`) and resolve any findings across `backend/app/` and `backend/tests/`
-- [ ] T050 [P] Execute frontend static analysis and test gates (`npm run lint`, `npx tsc --noEmit`, `npx vitest run`) and resolve any findings across `frontend/src/` and `frontend/tests/`
-- [ ] T051 Execute full `pytest` suite (`unit`, `contract`, `integration`) and validate all end-to-end scenarios documented in `specs/001-auth-and-demo-session/quickstart.md`
+- [x] T048 [P] Verify 100% OpenAPI schema parity between FastAPI generated `/openapi.json`, `specs/001-auth-and-demo-session/contracts/openapi.yaml`, and canonical `specs/openapi.yaml` (confirming `422` responses map to `ErrorResponse` with `VALIDATION_ERROR` and zero raw FastAPI `HTTPValidationError` schemas remain) in `backend/tests/contract/test_auth_openapi.py`
+- [x] T049 [P] Execute backend static analysis and formatting gates (`ruff check .`, `ruff format --check .`, `mypy app tests`) and resolve any findings across `backend/app/` and `backend/tests/`
+- [x] T050 [P] Execute frontend static analysis and test gates (`npm run lint`, `npx tsc --noEmit`, `npx vitest run`) and resolve any findings across `frontend/src/` and `frontend/tests/`
+- [x] T051 Execute full `pytest` suite (`unit`, `contract`, `integration`) and validate all end-to-end scenarios documented in `specs/001-auth-and-demo-session/quickstart.md`
 
 ---
 

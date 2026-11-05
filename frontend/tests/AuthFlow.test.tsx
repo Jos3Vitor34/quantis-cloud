@@ -1,11 +1,20 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../src/App";
+import { AuthProvider, useAuth } from "../src/context/AuthContext";
+import { getCurrentUser } from "../src/services/authApi";
+import { describeError } from "../src/services/describeError";
 import { API_BASE_URL } from "../src/types/auth";
-import type { ErrorResponse, TokenResponse, UserResponse } from "../src/types/auth";
+import type {
+  ErrorResponse,
+  MessageResponse,
+  TokenResponse,
+  UserResponse,
+} from "../src/types/auth";
 
 const DEMO_URL = `${API_BASE_URL}/api/v1/auth/demo`;
 const DEMO_BUTTON = /1-click recruiter demo/i;
@@ -27,12 +36,20 @@ function demoSession(createdAt: Date = new Date()): TokenResponse {
   };
 }
 
-function jsonResponse(body: TokenResponse | UserResponse | ErrorResponse, init: ResponseInit = {}): Response {
+function jsonResponse(
+  body: TokenResponse | UserResponse | ErrorResponse | MessageResponse,
+  init: ResponseInit = {},
+): Response {
   return new Response(JSON.stringify(body), {
     status: 200,
     headers: { "Content-Type": "application/json" },
     ...init,
   });
+}
+
+/** Calls to the auth API; the workspace also lists audits as soon as it opens. */
+function authCalls(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): unknown[] {
+  return fetchMock.mock.calls.filter(([target]) => typeof target !== "string" || !target.includes("/api/v1/audits"));
 }
 
 function renderApp(path = "/"): void {
@@ -70,7 +87,7 @@ describe("1-click recruiter demo flow", () => {
     await userEvent.click(screen.getByRole("button", { name: DEMO_BUTTON }));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(authCalls(fetchMock)).toHaveLength(1);
     });
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe(DEMO_URL);
@@ -122,7 +139,7 @@ describe("1-click recruiter demo flow", () => {
     await userEvent.click(pendingButton);
     resolveRequest(jsonResponse(demoSession()));
     expect(await screen.findByRole("heading", { name: /sample audit workspace/i })).toBeVisible();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(authCalls(fetchMock)).toHaveLength(1);
   });
 
   it("keeps tokens out of web storage", async () => {
@@ -268,7 +285,7 @@ describe("standard sign-in", () => {
     await userEvent.click(screen.getByRole("button", SIGN_IN));
 
     await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(authCalls(fetchMock)).toHaveLength(1);
     });
     const [url, init] = fetchMock.mock.calls[0] ?? [];
     expect(url).toBe(LOGIN_URL);
@@ -377,7 +394,7 @@ describe("standard sign-in", () => {
     await userEvent.click(pending);
     resolveRequest(jsonResponse(standardSession()));
     expect(await screen.findByRole("heading", { name: /your workspace/i })).toBeVisible();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(authCalls(fetchMock)).toHaveLength(1);
   });
 
   it("reports an unreachable server and keeps what was typed", async () => {
@@ -578,5 +595,493 @@ describe("registration", () => {
 
     expect(await screen.findByRole("status")).toBeVisible();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+// --- US3: automatic session renewal and server-side sign-out ------------------------------------
+
+const REFRESH_URL = `${API_BASE_URL}/api/v1/auth/refresh`;
+const LOGOUT_URL = `${API_BASE_URL}/api/v1/auth/logout`;
+const ME_URL = `${API_BASE_URL}/api/v1/auth/me`;
+const LOGGED_OUT: MessageResponse = { message: "Session terminated successfully." };
+
+function renewedSession(): TokenResponse {
+  return {
+    ...standardSession(),
+    access_token: "renewed-access-token",
+    refresh_token: "renewed-refresh-token",
+  };
+}
+
+type Handler = (init: RequestInit | undefined) => Response | Promise<Response>;
+
+/** Answers each request by URL; anything unexpected fails the test instead of hanging. */
+function routeFetch(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>, routes: Record<string, Handler>) {
+  fetchMock.mockImplementation((input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const handler = routes[url];
+    if (handler === undefined) {
+      return Promise.reject(new Error(`unexpected request to ${url}`));
+    }
+    return Promise.resolve(handler(init));
+  });
+}
+
+function bearerOf(init: RequestInit | undefined): string | null {
+  return new Headers(init?.headers).get("Authorization");
+}
+
+/** `/me` accepts only the renewed access token; the original one has expired. */
+const profileForRenewedToken: Handler = (init) =>
+  bearerOf(init) === "Bearer renewed-access-token"
+    ? jsonResponse(standardUser())
+    : errorResponse(401, "Access token has expired.", "AUTH_TOKEN_EXPIRED");
+
+function callsTo(fetchMock: { mock: { calls: Parameters<typeof fetch>[] } }, url: string) {
+  return fetchMock.mock.calls.filter(([target]) => target === url);
+}
+
+function bodyOf(call: Parameters<typeof fetch> | undefined): unknown {
+  const body = call?.[1]?.body;
+  if (typeof body !== "string") {
+    throw new Error("expected a JSON string body");
+  }
+  return JSON.parse(body);
+}
+
+/** Stands in for any screen that makes authenticated calls. */
+function Probe() {
+  const { session, signIn, signOut, authorizedRequest } = useAuth();
+  const [outcome, setOutcome] = useState("nothing loaded");
+
+  async function loadProfile(): Promise<string> {
+    try {
+      const user = await authorizedRequest((accessToken) => getCurrentUser(accessToken));
+      return `loaded ${user.email}`;
+    } catch (caught) {
+      return `failed: ${describeError(caught)}`;
+    }
+  }
+
+  return (
+    <div>
+      <p>{session === null ? "signed out" : `signed in as ${session.user.email}`}</p>
+      <p>{outcome}</p>
+      <button
+        type="button"
+        onClick={() => {
+          void signIn({ email: EMAIL, password: PASSWORD });
+        }}
+      >
+        Sign in
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void loadProfile().then(setOutcome);
+        }}
+      >
+        Load profile
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void Promise.all([loadProfile(), loadProfile()]).then((results) => {
+            setOutcome(results.join(" | "));
+          });
+        }}
+      >
+        Load profile twice
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void signOut();
+        }}
+      >
+        Sign out
+      </button>
+    </div>
+  );
+}
+
+async function renderSignedInProbe(): Promise<void> {
+  render(
+    <MemoryRouter>
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>
+    </MemoryRouter>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await screen.findByText(`signed in as ${EMAIL}`);
+}
+
+describe("automatic session renewal", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  const LOAD = { name: "Load profile" };
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sends the current access token and does not renew while it is accepted", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: () => jsonResponse(standardUser()),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+
+    expect(await screen.findByText(`loaded ${EMAIL}`)).toBeVisible();
+    expect(bearerOf(callsTo(fetchMock, ME_URL)[0]?.[1])).toBe("Bearer standard-access-token");
+    expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(0);
+  });
+
+  it("renews the session after an expired-token 401 and retries the request once", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: profileForRenewedToken,
+      [REFRESH_URL]: () => jsonResponse(renewedSession()),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+
+    expect(await screen.findByText(`loaded ${EMAIL}`)).toBeVisible();
+    const refreshCalls = callsTo(fetchMock, REFRESH_URL);
+    expect(refreshCalls).toHaveLength(1);
+    expect(refreshCalls[0]?.[1]?.method).toBe("POST");
+    expect(bearerOf(refreshCalls[0]?.[1])).toBeNull();
+    expect(bodyOf(refreshCalls[0])).toEqual({ refresh_token: "standard-refresh-token" });
+    const meCalls = callsTo(fetchMock, ME_URL);
+    expect(meCalls.map(([, init]) => bearerOf(init))).toEqual([
+      "Bearer standard-access-token",
+      "Bearer renewed-access-token",
+    ]);
+    // The user never left their screen.
+    expect(screen.getByText(`signed in as ${EMAIL}`)).toBeVisible();
+  });
+
+  it("keeps the rotated tokens, so the next renewal presents the newest refresh token", async () => {
+    let renewals = 0;
+    let liveAccessToken: string | null = null; // null: every access token has expired
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: (init) =>
+        liveAccessToken !== null && bearerOf(init) === `Bearer ${liveAccessToken}`
+          ? jsonResponse(standardUser())
+          : errorResponse(401, "Access token has expired.", "AUTH_TOKEN_EXPIRED"),
+      [REFRESH_URL]: () => {
+        renewals += 1;
+        liveAccessToken = `access-${String(renewals)}`;
+        return jsonResponse({
+          ...standardSession(),
+          access_token: liveAccessToken,
+          refresh_token: `refresh-${String(renewals)}`,
+        });
+      },
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+    await screen.findByText(`loaded ${EMAIL}`);
+    liveAccessToken = null; // fifteen minutes later, the renewed access token has expired too
+    await userEvent.click(screen.getByRole("button", LOAD));
+    await waitFor(() => {
+      expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(2);
+    });
+
+    const bodies = callsTo(fetchMock, REFRESH_URL).map((call) => bodyOf(call));
+    expect(bodies).toEqual([
+      { refresh_token: "standard-refresh-token" },
+      { refresh_token: "refresh-1" },
+    ]);
+  });
+
+  it("shares one renewal between simultaneous 401s, because a refresh token works only once", async () => {
+    let resolveRefresh: (response: Response) => void = () => undefined;
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: profileForRenewedToken,
+      [REFRESH_URL]: () =>
+        new Promise<Response>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", { name: "Load profile twice" }));
+    await waitFor(() => {
+      expect(callsTo(fetchMock, ME_URL)).toHaveLength(2);
+    });
+    resolveRefresh(jsonResponse(renewedSession()));
+
+    expect(await screen.findByText(`loaded ${EMAIL} | loaded ${EMAIL}`)).toBeVisible();
+    expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(1);
+    expect(callsTo(fetchMock, ME_URL)).toHaveLength(4);
+  });
+
+  it("gives up after one retry instead of looping on a persistent 401", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: () => errorResponse(401, "Invalid access token.", "AUTH_TOKEN_INVALID"),
+      [REFRESH_URL]: () => jsonResponse(renewedSession()),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+
+    expect(await screen.findByText("failed: Invalid access token.")).toBeVisible();
+    expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(1);
+    expect(callsTo(fetchMock, ME_URL)).toHaveLength(2);
+  });
+
+  it("ends the session when the refresh token is refused", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: profileForRenewedToken,
+      [REFRESH_URL]: () =>
+        errorResponse(401, "Refresh token has been revoked.", "AUTH_TOKEN_REVOKED"),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+
+    expect(await screen.findByText("failed: Refresh token has been revoked.")).toBeVisible();
+    expect(screen.getByText("signed out")).toBeVisible();
+    expect(callsTo(fetchMock, ME_URL)).toHaveLength(1); // no retry without a new token
+  });
+
+  it("keeps the session when the renewal could not reach the server", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: profileForRenewedToken,
+      [REFRESH_URL]: () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+
+    expect(await screen.findByText(/failed: unable to reach/i)).toBeVisible();
+    expect(screen.getByText(`signed in as ${EMAIL}`)).toBeVisible();
+  });
+
+  it("ends an expired demo session without trying to renew it", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: () => errorResponse(401, "Demo session has expired.", "AUTH_DEMO_SESSION_EXPIRED"),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+
+    expect(await screen.findByText("failed: Demo session has expired.")).toBeVisible();
+    expect(screen.getByText("signed out")).toBeVisible();
+    expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(0);
+  });
+
+  it.each([
+    ["a server error", errorResponse(500, "Boom.", "VALIDATION_ERROR")],
+    ["a rate limit", errorResponse(429, "Slow down.", "AUTH_RATE_LIMITED")],
+  ])("does not renew the session for %s", async (_name, failure) => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: () => failure.clone(),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+
+    expect(await screen.findByText(/^failed:/)).toBeVisible();
+    expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(0);
+    expect(screen.getByText(`signed in as ${EMAIL}`)).toBeVisible();
+  });
+
+  it("rejects authenticated requests made without a session, without calling the server", async () => {
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <Probe />
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+
+    expect(await screen.findByText(/^failed:/)).toBeVisible();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps renewed tokens out of web storage", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: profileForRenewedToken,
+      [REFRESH_URL]: () => jsonResponse(renewedSession()),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+    await screen.findByText(`loaded ${EMAIL}`);
+
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("signs out with the newest refresh token when a renewal is still in flight", async () => {
+    let resolveRefresh: (response: Response) => void = () => undefined;
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: profileForRenewedToken,
+      [REFRESH_URL]: () =>
+        new Promise<Response>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+      [LOGOUT_URL]: () => jsonResponse(LOGGED_OUT),
+    });
+    await renderSignedInProbe();
+    await userEvent.click(screen.getByRole("button", LOAD));
+    await waitFor(() => {
+      expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(1);
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(callsTo(fetchMock, LOGOUT_URL)).toHaveLength(0); // waits for the rotation to land
+    resolveRefresh(jsonResponse(renewedSession()));
+
+    await screen.findByText("signed out");
+    // Revoking the already-rotated token would leave its successor alive on the server.
+    expect(bodyOf(callsTo(fetchMock, LOGOUT_URL)[0])).toEqual({
+      refresh_token: "renewed-refresh-token",
+    });
+  });
+});
+
+describe("signing out", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function openWorkspaceAsStandardUser(): Promise<void> {
+    renderApp();
+    await fillCredentials(EMAIL, PASSWORD);
+    await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    await screen.findByRole("heading", { name: /your workspace/i });
+  }
+
+  it("revokes the refresh token on the server, then returns to the login page", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [LOGOUT_URL]: () => jsonResponse(LOGGED_OUT),
+    });
+    await openWorkspaceAsStandardUser();
+
+    await userEvent.click(screen.getByRole("button", { name: /^sign out$/i }));
+
+    expect(await screen.findByRole("button", { name: DEMO_BUTTON })).toBeVisible();
+    const logoutCalls = callsTo(fetchMock, LOGOUT_URL);
+    expect(logoutCalls).toHaveLength(1);
+    expect(logoutCalls[0]?.[1]?.method).toBe("POST");
+    expect(bodyOf(logoutCalls[0])).toEqual({ refresh_token: "standard-refresh-token" });
+    expect(emailField()).toHaveValue("");
+  });
+
+  it("keeps the workspace open until the server has answered", async () => {
+    let resolveLogout: (response: Response) => void = () => undefined;
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [LOGOUT_URL]: () =>
+        new Promise<Response>((resolve) => {
+          resolveLogout = resolve;
+        }),
+    });
+    await openWorkspaceAsStandardUser();
+
+    await userEvent.click(screen.getByRole("button", { name: /^sign out$/i }));
+
+    // aria-disabled, not `disabled`: keyboard focus must stay on the button.
+    const pending = screen.getByRole("button", { name: /signing out/i });
+    expect(pending).toHaveAttribute("aria-disabled", "true");
+    expect(pending).toHaveFocus();
+    expect(screen.getByRole("heading", { name: /your workspace/i })).toBeVisible();
+    resolveLogout(jsonResponse(LOGGED_OUT));
+    expect(await screen.findByRole("button", { name: DEMO_BUTTON })).toBeVisible();
+  });
+
+  it("sends one logout however often the button is pressed", async () => {
+    let resolveLogout: (response: Response) => void = () => undefined;
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [LOGOUT_URL]: () =>
+        new Promise<Response>((resolve) => {
+          resolveLogout = resolve;
+        }),
+    });
+    await openWorkspaceAsStandardUser();
+
+    await userEvent.click(screen.getByRole("button", { name: /^sign out$/i }));
+    await userEvent.click(screen.getByRole("button", { name: /signing out/i }));
+    resolveLogout(jsonResponse(LOGGED_OUT));
+
+    await screen.findByRole("button", { name: DEMO_BUTTON });
+    expect(callsTo(fetchMock, LOGOUT_URL)).toHaveLength(1);
+  });
+
+  it("revokes a demo session too", async () => {
+    routeFetch(fetchMock, {
+      [`${API_BASE_URL}/api/v1/auth/demo`]: () => jsonResponse(demoSession()),
+      [LOGOUT_URL]: () => jsonResponse(LOGGED_OUT),
+    });
+    renderApp();
+    await userEvent.click(screen.getByRole("button", { name: DEMO_BUTTON }));
+
+    await userEvent.click(await screen.findByRole("button", { name: /end demo session/i }));
+
+    expect(await screen.findByRole("button", { name: DEMO_BUTTON })).toBeVisible();
+    expect(bodyOf(callsTo(fetchMock, LOGOUT_URL)[0])).toEqual({
+      refresh_token: "refresh-token-value",
+    });
+  });
+
+  it("still signs the user out when the server cannot be reached", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [LOGOUT_URL]: () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    await openWorkspaceAsStandardUser();
+
+    await userEvent.click(screen.getByRole("button", { name: /^sign out$/i }));
+
+    expect(await screen.findByRole("button", { name: DEMO_BUTTON })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: /your workspace/i })).toBeNull();
+  });
+
+  it("still signs the user out when the server no longer recognizes the token", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [LOGOUT_URL]: () => errorResponse(401, "Refresh token is invalid.", "AUTH_TOKEN_INVALID"),
+    });
+    await openWorkspaceAsStandardUser();
+
+    await userEvent.click(screen.getByRole("button", { name: /^sign out$/i }));
+
+    expect(await screen.findByRole("button", { name: DEMO_BUTTON })).toBeVisible();
   });
 });

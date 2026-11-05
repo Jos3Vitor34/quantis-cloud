@@ -1,0 +1,124 @@
+// Mirrors the audit schemas in specs/openapi.yaml (components.schemas). Keep in sync by hand;
+// backend/tests/unit/test_audit_schemas.py guards the server side of the contract.
+
+export type AuditFileFormat = "CSV" | "XLSX";
+
+export type AuditJobStatus = "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED";
+
+export type AnomalyType =
+  | "BENFORD_VIOLATION"
+  | "OUTLIER_IQR"
+  | "OUTLIER_MODIFIED_ZSCORE"
+  | "DUPLICATE_EXACT"
+  | "DUPLICATE_PARTIAL"
+  | "FORMULA_INJECTION"
+  | "MISSING_VALUE";
+
+export type AnomalySeverity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+
+export type ColumnInferredType = "NUMERIC" | "CATEGORICAL" | "DATETIME" | "BOOLEAN" | "EMPTY";
+
+export type BenfordStatus = "CONFORMS" | "VIOLATION" | "INSUFFICIENT_SAMPLE_SIZE";
+
+/** Job summary as returned by POST /api/v1/audits and the polling/list endpoints. */
+export interface AuditJobResponse {
+  id: string;
+  /** null for shared, preloaded demo sample jobs. */
+  user_id: string | null;
+  is_sample: boolean;
+  filename: string;
+  file_format: AuditFileFormat;
+  file_size_bytes: number;
+  status: AuditJobStatus;
+  /** Populated once the job is COMPLETED. */
+  row_count: number | null;
+  column_count: number | null;
+  anomaly_count: number;
+  /** User-safe failure reason when status is FAILED. */
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface AuditJobListResponse {
+  items: AuditJobResponse[];
+  total: number;
+}
+
+export interface ColumnProfile {
+  /** Sanitized, deduplicated column identifier. */
+  name: string;
+  /** Header text before sanitization. */
+  raw_name: string;
+  inferred_type: ColumnInferredType;
+  non_null_count: number;
+  missing_count: number;
+  missing_ratio: number;
+  unique_count: number;
+  mean: number | null;
+  median: number | null;
+  std_dev: number | null;
+  min_value: number | null;
+  max_value: number | null;
+  iqr: number | null;
+  mad: number | null;
+}
+
+export interface BenfordDigitStat {
+  /** Leading digit, 1 to 9. */
+  digit: number;
+  observed_count: number;
+  observed_ratio: number;
+  expected_ratio: number;
+  expected_count: number;
+}
+
+export interface BenfordColumnAnalysis {
+  column_name: string;
+  eligible: boolean;
+  sample_size: number;
+  chi_square: number | null;
+  p_value: number | null;
+  critical_value: number;
+  conforms: boolean | null;
+  status: BenfordStatus;
+  digit_distribution: BenfordDigitStat[];
+}
+
+export interface AuditMetadataSummary {
+  sheet_name: string | null;
+  sanitized_headers: string[];
+  key_columns_used: string[];
+  /** Exact total, even when more than the persisted cap (1,000). */
+  total_detected_anomalies: number;
+  persisted_anomaly_count: number;
+  anomaly_counts_by_type: Record<string, number>;
+  anomaly_counts_by_severity: Record<string, number>;
+  columns: ColumnProfile[];
+  benford_analyses: BenfordColumnAnalysis[];
+}
+
+export interface AnomalyResponse {
+  id: string;
+  audit_job_id: string;
+  anomaly_type: AnomalyType;
+  severity: AnomalySeverity;
+  /** 1-based data row; null for column-level findings. */
+  row_index: number | null;
+  column_name: string | null;
+  /** Already formula-neutralized by the server. */
+  observed_value: string;
+  expected_or_threshold: string;
+  details: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface AuditReportResponse {
+  job: AuditJobResponse;
+  metadata_summary: AuditMetadataSummary | null;
+  anomalies: AnomalyResponse[];
+  total_anomalies: number;
+  limit: number;
+  offset: number;
+}

@@ -3,7 +3,7 @@ import uuid
 from sqlalchemy import DateTime, Table
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from app.models.base import Base, CreatedAtMixin, TimestampMixin
+from app.models.base import Base, CreatedAtMixin, TimestampMixin, sql_in
 
 
 class _ScratchBase(DeclarativeBase):
@@ -58,3 +58,12 @@ def test_timestamp_mixin_adds_auto_updating_updated_at() -> None:
     assert updated_at.nullable is False
     assert updated_at.server_default is not None
     assert updated_at.onupdate is not None
+
+
+def test_sql_in_renders_a_check_body_with_sql_string_literals() -> None:
+    assert sql_in("status", ("PENDING", "FAILED")) == "status IN ('PENDING', 'FAILED')"
+
+
+def test_sql_in_escapes_single_quotes_the_sql_way() -> None:
+    # Python's repr() would switch to double quotes, which PostgreSQL reads as an identifier.
+    assert sql_in("label", ("it's",)) == "label IN ('it''s')"

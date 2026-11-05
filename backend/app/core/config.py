@@ -1,4 +1,5 @@
 import os
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
@@ -22,8 +23,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=ENV_FILE, extra="ignore")
 
     ENV: Literal["local", "staging", "production"] = "local"
-    DATABASE_URL: str
-    JWT_SECRET_KEY: str
+    DATABASE_URL: str = Field(repr=False)
+    JWT_SECRET_KEY: str = Field(repr=False)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, gt=0)
     # Capped at 60: the demo hard TTL of created_at + 1h is a domain invariant.
@@ -34,6 +35,33 @@ class Settings(BaseSettings):
     # How long a request may wait for one of the two Argon2id slots before it gets a 429.
     PASSWORD_OP_TIMEOUT_SECONDS: float = Field(default=2.0, gt=0)
     CORS_ORIGINS: list[str] = ["http://localhost:5173"]
+
+    # --- Feature 002: spreadsheet ingestion & audit worker ---
+    # /tmp/uploads on Linux containers; the OS temp dir on a Windows host.
+    LOCAL_UPLOAD_DIR: Path = Path(tempfile.gettempdir()) / "uploads"
+    MAX_UPLOAD_BYTES_STANDARD: int = Field(default=26_214_400, gt=0)  # 25 MB
+    MAX_UPLOAD_BYTES_DEMO: int = Field(default=5_242_880, gt=0)  # 5 MB
+    MAX_ROWS_STANDARD: int = Field(default=100_000, gt=0)
+    MAX_ROWS_DEMO: int = Field(default=25_000, gt=0)
+    # A wide table is the costliest to audit; the worker fails a job past these caps.
+    MAX_COLUMNS_STANDARD: int = Field(default=100, gt=0)
+    MAX_COLUMNS_DEMO: int = Field(default=50, gt=0)
+    MAX_XLSX_UNCOMPRESSED_BYTES: int = Field(default=262_144_000, gt=0)  # 250 MiB
+    MAX_PERSISTED_ANOMALIES_PER_JOB: int = Field(default=1_000, gt=0)
+    AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR: int = Field(default=20, gt=0)
+    # One 100k-row audit (~229 MiB peak) at a time keeps a 512 MiB Cloud Run instance safe.
+    AUDIT_WORKER_CONCURRENCY: int = Field(default=1, gt=0)
+
+    @model_validator(mode="after")
+    def demo_caps_do_not_exceed_standard_caps(self) -> Self:
+        # Demo is the restricted tier (domain.md); a larger demo cap is a misconfiguration.
+        if self.MAX_UPLOAD_BYTES_DEMO > self.MAX_UPLOAD_BYTES_STANDARD:
+            raise ValueError("MAX_UPLOAD_BYTES_DEMO must not exceed MAX_UPLOAD_BYTES_STANDARD")
+        if self.MAX_ROWS_DEMO > self.MAX_ROWS_STANDARD:
+            raise ValueError("MAX_ROWS_DEMO must not exceed MAX_ROWS_STANDARD")
+        if self.MAX_COLUMNS_DEMO > self.MAX_COLUMNS_STANDARD:
+            raise ValueError("MAX_COLUMNS_DEMO must not exceed MAX_COLUMNS_STANDARD")
+        return self
 
     @model_validator(mode="after")
     def reject_local_env_on_cloud_run(self) -> Self:

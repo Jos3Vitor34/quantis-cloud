@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-10-29 (commit `f9f35a4`, end of Phase 4 incl. T039a–T039b hardening; checkpoint signed off). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-05 (feature 002 Phase 6 / Polish, T040–T043 + review fixes; feature 002 tasks complete). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -12,8 +12,8 @@
 - System Context: `GEMINI.md` (architect's view; parts are stale — see §8)
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
-- API Contracts: `specs/openapi.yaml` (byte-identical to `specs/001-auth-and-demo-session/contracts/openapi.yaml`; keep them in sync)
-- Active Tasks: `specs/001-auth-and-demo-session/tasks.md`
+- API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
+- Active Tasks: `specs/002-spreadsheet-audit-engine/tasks.md` (feature 001's `tasks.md` is complete)
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
 ## 3. Core Technical Invariants
@@ -52,9 +52,156 @@
 
 Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `alembic upgrade head` and `uvicorn app.main:app --reload --port 8000` from `backend/`. Backend tooling runs from the repo-root `.venv` (Python 3.12; installed with `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`). Install the git hook once per clone with `uvx pre-commit install`. End-to-end scenarios live in `quickstart.md`.
 
-## 6. Current Project State (as of 2026-10-29)
+### End-to-End & Browser Verification (Playwright MCP)
+- With the local stack running (`docker compose up -d postgres`, `uvicorn` on `:8000`, and Vite `npm run dev` on `:5173`):
+  - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
+  - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
-**Phase: Phase 4 (US2) complete — 41 / 53 tasks done (T001–T039b).** The checkpoint passed: quickstart Scenario 2 run by hand against Compose Postgres + `uvicorn` (register 201 with the normalized e-mail and no tokens, duplicate 409 `AUTH_EMAIL_ALREADY_EXISTS`, login 200 with `expires_in: 900` and `is_demo: false`; wrong password, unknown e-mail and demo account all return the identical 401), and the `/` and `/register` flows were exercised in Edge via Playwright (validation, 409/401 handling, focus, keyboard-only submit, CORS preflight, no horizontal scroll at 390px). Phase 4 review was a self-review by the builder, not a separate reviewer subagent. `POST /auth/register`, `POST /auth/login`, `POST /auth/demo` and `GET /auth/me` work end to end. The UI has a sign-in form on `/` and a `/register` page; a standard user lands on `/workspace` ("Your workspace", "Sign out"). The post-Phase 4 hardening (T039a–T039b) is in: `/register` (10/hr/IP) and `/login` (10/min/IP) are rate limited (`429 AUTH_RATE_LIMITED` + `Retry-After`), waiting for an Argon2id slot times out after 2.0s (`429`, `Retry-After: 5`), `SlidingWindowRateLimiter` is capped at `max_keys=10_000`, `UserLoginRequest.email` matches the spec pattern, and 422 details never echo a regex (verified: 294 backend tests, 63 frontend tests, and a Playwright flood of the sign-in form that stopped exactly at the 10th attempt). Refresh and logout do not exist yet, and `sample_data/` does not exist.
+## 6. Current Project State (as of 2026-11-05)
+
+**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): all tasks done, T001–T043. Phase 6 / Polish is T040–T043 plus `agy`'s two Phase 5 nits (`60aa3a2`, `02e7d7d`, `bf026a9`, review fixes `8cb4e79`). `agy` approved Phase 5 (0 blockers) on 2026-11-05. Next: `agy`'s sign-off on Phase 6. The four post-T029b items `agy` filed as "Phase 6 hardening" (§8) have no task in `tasks.md` and were not implemented; they need tasks from `agy`.**
+
+Phase 6 added:
+- **`agy` nits**:
+  - "Check again" (shown after polling gives up) now checks at once. A `checkNow` state sets the next poll's delay to 0 and is cleared by each reply and by `restartPolling`; polling then resumes every 1.5 s.
+  - `WorkspaceAuditFlow` advances fake timers through `advance(ms)`, which wraps `vi.advanceTimersByTimeAsync` in `act()` and moves 250 ms per scope (`ACT_STEP_MS`). React runs effects only when an `act()` scope ends, so one long scope allows a single poll, and 1.5 s scopes let a 1 s interval pass (review finding, mutation-tested).
+  - No act() warnings reproduced locally before or after.
+- **T040**:
+  - New whole-API parity tests in `test_audits_openapi.py`:
+    - exact operation set;
+    - per operation: operationId, tags, security, JSON and multipart request bodies, parameters, response codes, content and headers;
+    - exact component-schema set (plus `ErrorCode`);
+    - security schemes;
+    - the 002 contract copy byte-identical to the canonical spec.
+  - Not compared: prose, `info.description`, the top-level `tags` descriptions, `servers` and `info.contact`. Mirroring `servers` would make the deployed Swagger UI target them.
+  - The tests found that the four 429s (register, login, demo, upload) did not document `Retry-After`. `app/api/v1/responses.py::rate_limited_response` now declares it as an integer header.
+  - `normalize_schema` sorts `required` only when it is a list, and keeps every key of a `properties` map (a field named `description` was dropped before).
+- **T043**:
+  - The test harness (`conftest.py`, `test_migrations.py`) and `.env.example` now use `127.0.0.1:5432`. Compose binds IPv4 loopback only, and on Windows `localhost` tries `::1` first and waits ~2 s per new connection (asyncpg: 2,072 ms vs 6 ms). The full suite went from 13 min 10 s to ~37 s.
+  - A live uvicorn with a `localhost` `DATABASE_URL` showed a ~2 s status poll whenever its pool opened a connection (a poll overlapping a running audit).
+
+Phase 6 gates: 1041 backend tests pass (1 POSIX-only skip), ruff/format/mypy clean; 153 frontend tests, eslint/tsc clean.
+
+Quickstart Scenarios 1–3 were run as written with curl against live uvicorn + Postgres on `127.0.0.1` (script in the session scratchpad); all 30 checks passed:
+- **Scenario 1:** 202 in 0.04 s; spoofed `MZ` → 422 `AUDIT_FILE_INVALID`; a 6 MB demo upload → 413 `AUDIT_FILE_TOO_LARGE`.
+- **Scenario 2:** COMPLETED 63×7 with 12 anomalies covering all 7 types; slowest poll 17 ms; the formula value is neutralized.
+- **Scenario 3:** the demo list has its own upload plus 2 samples; a standard user gets 404 `AUDIT_JOB_NOT_FOUND` for the demo's job and for a sample, on both the status and report paths.
+
+SC-003: 200 polls of a completed job had p95 8–9 ms, and first polls right after an upload took 9–25 ms. Through `localhost`, curl adds ~210 ms (happy-eyeballs) and httpx ~2 s per connection.
+
+Phase 6 was reviewed by a reviewer subagent: no critical findings. The Important item (act step size) and minors #2 (prose-named properties) and #4 (exclusion comment) are fixed in `8cb4e79`. Minor #5 needs no fix: `checkNow` stays set if its request is cancelled by hiding the tab, so the check runs at once on return. The Playwright MCP / browser pass was not repeated in Phase 6 (the only UI change is the "Check again" timing, covered by vitest).
+
+`agy`'s Phase 5 kickoff named some paths differently from `tasks.md` (`tests/api/...`, `frontend/src/api/auditApi.ts`, `frontend/src/__tests__/...`, `specs/002-spreadsheet-auditing/`). The builder followed `tasks.md`: `backend/tests/{contract,integration}/`, `frontend/src/services/auditApi.ts`, `frontend/tests/`.
+
+Phase 5 added:
+- `services/demo_seed.py`:
+  - Two read-only sample audits: `Q3_2026_Accounts_Payable_Ledger.xlsx` (362×8, 14 findings, Benford VIOLATION χ²=329.93 from invoices split under a $5,000 approval limit) and `FY2026_Travel_Expense_Reimbursements.csv` (422×8, 11 findings, Benford CONFORMS χ²=6.84).
+  - The spreadsheets are generated from fixed `random.Random` seeds (one-decade log-uniform amounts, so only the planted outliers pass Tukey's fences) and audited by the real engine. Between them they cover all 7 anomaly types.
+  - Job ids are `uuid5(SAMPLE_NAMESPACE, filename)`; anomaly ids are `uuid5(job_id, rank)`. Inserts use `ON CONFLICT DO NOTHING`; a job and its anomalies commit together.
+  - `ensure_demo_sample_audits(session)` runs on every demo read. Usually it is one PK count; when samples are missing it builds them (cached per process, `to_thread`) and commits the request session.
+- `audit_service`:
+  - `list_user_audit_jobs`, `get_audit_job_for_user(..., with_summary=False)` and `get_audit_report_for_user`.
+  - Visibility is `_visible_to(user)`: own jobs, plus `is_sample` for demo users. Anything else is 404 `AUDIT_JOB_NOT_FOUND` ("Audit job not found.").
+  - The list and status queries `defer` `metadata_summary` and `key_columns`.
+  - `REPORT_ORDER` mirrors `statistical_engine._rank_key`: a severity `case()`, `row_index NULLS FIRST`, `column_name COLLATE "C" NULLS FIRST`, `anomaly_type COLLATE "C"`, then `id`.
+  - `total_anomalies` is the filtered persisted count; `metadata_summary` keeps the dataset totals. A non-COMPLETED job's report has `metadata_summary=None` and no anomalies.
+- `endpoints/audits.py`: GET `/audits` (`listAuditJobs`, no 422), `/audits/{job_id}` (`getAuditJobStatus`) and `/audits/{job_id}/report` (`getAuditJobReport`; `limit` 1–1000, default 100; `offset` ≥ 0). Declaring 422 as `ErrorResponse` replaces FastAPI's default.
+- Frontend:
+  - `services/auditApi.ts`: `listAuditJobs`, `getAuditJobStatus`, `getAuditJobReport(token, id, {anomalyType, severity, limit, offset})`.
+  - `components/auditLabels.tsx`: labels, `SeverityBadge`, `SampleBadge`, and `Breakable` (`<wbr>` after `_`, `-`, `.`).
+  - `components/BenfordChart.tsx`: HTML/CSS bars for the observed share, ink ticks for Benford's expectation, hover/focus labels per digit, and a `<details>` digit table.
+  - `components/AnomalyTable.tsx`: type/severity selects and paging (`aria-disabled`, `aria-live` range).
+  - `pages/WorkspacePage.tsx` (`AuditWorkspace`):
+    - The list is loaded on mount and the newest job is auto-selected; uploads are prepended and selected.
+    - Status polling runs every 1.5 s while PENDING/PROCESSING. Failures back off ×2 up to 30 s. It pauses while the tab is hidden and gives up after 5 min with "Check again".
+    - The report is keyed by job, filters and offset (25 per page), so stale responses are dropped.
+    - The report shows figures, severity counts, Benford charts, the column profile and findings.
+  - `--color-alarm` (#f6d6d1) was added for HIGH badges.
+- Tests:
+  - Backend: contract (US3 responses, parameters, components), integration (polling, reports, filters, paging, code-point order, BOLA ×4 on both paths, seeding, expired demo, deferred summary), and `tests/unit/test_demo_seed.py`.
+  - Frontend: `auditApi`, `BenfordChart`, `AnomalyTable`, `WorkspaceAuditFlow` (fake timers with `shouldAdvanceTime`) and `tests/auditFixtures.ts`.
+  - `WorkspaceAuditFlow.routeFetch` routes by `METHOD url` and ignores the query string. It answers `GET /audits` with an empty list by default, because the workspace lists audits on open. `AuthFlow` call counts now count auth calls only.
+
+Phase 5 gates: 1025 backend tests pass (1 POSIX-only skip; 945 before Phase 5), ruff/format/mypy clean; 153 frontend tests, eslint/tsc clean. An Edge Playwright script (`playwright-core` in the scratchpad, `channel: "msedge"`) ran against live uvicorn + Vite + Postgres and passed 11 of 12 checks:
+- the demo shows both samples, with the newest auto-selected;
+- conforming and deviating Benford charts render;
+- the type filter works and the neutralized formula value is shown;
+- an upload is polled to COMPLETED with 12 findings;
+- keyboard selection works;
+- there is no horizontal scroll at 390px;
+- a standard user gets 404 for a sample (11 ms).
+
+The one failure is the known favicon 404 (§8). Quickstart Scenarios 2 and 3 are covered by that script, but were not run as written with curl. Phase 5 was reviewed by a reviewer subagent: no critical findings. The fixes are in `e85a854`: the two Important items (one failed poll stopped polling; unbounded polling that ignored visibility) and minors #3, #7, #8 and #10. The rest is listed in §8.
+
+T029b (`agy`'s six post-Phase 4 rulings) added:
+- **Column caps**: `MAX_COLUMNS_STANDARD=100`, `MAX_COLUMNS_DEMO=50` (demo ≤ standard validated). `audit_spreadsheet(..., max_columns=100)` fails in `_collect` as soon as one row's used width exceeds the cap, before padding or profiling: "Spreadsheet exceeds the maximum allowed column limit of {n:,} columns for standard accounts." / "... demo sessions.". The worker passes the tier's cap.
+- **Inferred keys**: `_is_inferred_key` = identifier token, no `TEMPORAL_TOKENS` token, type not DATETIME/BOOLEAN/EMPTY, no fractions. No fallback. The reference ledger now infers `["invoice_id", "vendor_code"]`. Caller keys are not filtered.
+- **Benford**: ineligible (`INSUFFICIENT_SAMPLE_SIZE`, no finding) when < 30 positive values, when the header has an identifier or temporal token, or when the positive values are an arithmetic sequence (row order, or sorted unique values when ≥ 90% unique; `np.allclose`, non-zero step).
+- **XLSX formulas**: the workbook is read twice (`data_only=False` and `True`) and zipped cell by cell (`_xlsx_cell`). Dangerous formulas (`file_validator.is_dangerous_xlsx_formula`) keep their text → CRITICAL. Benign formulas use the cached value; with none cached they become `_InertText` (a `str` subclass that `_is_formula` skips; profiled as text). Text cells starting with `+`/`-`/`@` are still flagged; text starting with `=` only when dangerous. CSV is unchanged (every trigger is CRITICAL).
+- **Worker**: `AUDIT_WORKER_CONCURRENCY` defaults to 1.
+- **CSV delimiter**: `csv.Sniffer` on the first 4,096 characters, `,;\t`, comma fallback. Only the sniffed *delimiter* is used, not the whole dialect: a quote-free sample makes the Sniffer set `doublequote=False`, which splits later `"He said ""hi"", ok"` fields (pinned by a test).
+
+T029b gates: 934 backend tests pass (1 POSIX-only skip), and ruff, ruff format and mypy are clean. A 50k × 25 XLSX with a formula column audits in about 10 s (read twice), so the 100k cap stays within SC-002. The frontend was not touched.
+
+The post-T029b review (reviewer subagent, `b890726..6077fb8`) found nothing critical; its fix commit (`[Review]`) adds:
+- **Single XLSX read without formulas**: `_has_formula_elements` streams every `.xml` part of the zip (1 MiB chunks, regex `<(prefix:)?f`) and the `data_only=True` view is opened only when a formula exists. A missed formula is still classified by `_xlsx_text`, so dangerous ones stay CRITICAL. 100k × 25 formula-free: 31.4 s → 17.9 s (16.9 s before T029b).
+- **Wide padded rows**: `_xlsx_rows(..., max_columns=)` cuts a row to `max_columns + 1` cells when every stored cell past them is blank (`_has_value_past` visits only non-`None` cells via `itertools.compress`). A row with a value further right is kept whole and `_collect` fails it. 2,000 rows with a styled empty XFD cell: 3.55 s → 0.61 s. The two views are zipped with `strict=True` and a per-row width check.
+- `sh` and `bash` added to the command vectors (research §3 lists them; `pwsh` stays).
+- The Benford sequence check uses `np.allclose(..., atol=0.0)`, so float noise in a constant column is not a "sequence".
+
+Review-fix gates: 945 backend tests pass (1 POSIX-only skip), and ruff, ruff format and mypy are clean. The frontend was not touched.
+
+Phase 4 added:
+- `services/statistical_engine.py`: `audit_spreadsheet(content, file_format, *, max_rows, is_demo, key_columns, max_persisted_anomalies) -> AuditOutcome`. It is pure and synchronous, uses `csv` + openpyxl (read-only, `data_only=False`, `reset_dimensions()`) rather than pandas, and raises `SpreadsheetAuditError` with user-safe text.
+  - Rows: the header is the first non-blank row; blank rows are skipped and not counted; `row_index` is the 1-based data row.
+  - Missing values: pandas' default `na_values` count as missing. An EMPTY column gives one column-level MISSING_VALUE.
+  - Statistics: Benford, IQR and Modified Z (with the zero-MAD fallback) follow research §4 exactly.
+  - Partial-duplicate keys: caller names match sanitized, then raw headers. The fallback is identifier header tokens, excluding NUMERIC columns with fractions (the builder's reading of "non-float"). The check runs only when 1 ≤ keys < columns.
+  - Findings are streamed into exact counters plus `heapq.nsmallest` (the cap). Observed values are cut to 500 chars and neutralized; `duplicate_row_indices` is capped at 100. DUPLICATE_PARTIAL has `column_name=None`, with the keys in `details`.
+  - The golden test pins `sample_data/demo_ledger_anomalies.csv`: 12 findings, χ²=42.5993. Q1 is 2047.87; the T003 commit message's 2047.875 was a typo.
+- `audit_service.process_audit_job(job_id)`:
+  1. Takes `worker_slot()`, a per-loop `Semaphore(AUDIT_WORKER_CONCURRENCY)`.
+  2. Claims the job with a conditional UPDATE PENDING→PROCESSING in a short session, then closes that session.
+  3. Reads the upload and runs the engine in `asyncio.to_thread`.
+  4. Writes COMPLETED, or FAILED with a user-safe message, in fresh sessions. A cancellation is marked FAILED under `shield` and re-raised. A DB error during the claim leaves the job PENDING.
+  5. Deletes the upload in `finally`.
+  It uses `get_sessionmaker()`; there is no `get_session_factory`.
+- `POST /api/v1/audits` calls `background_tasks.add_task(audit_service.process_audit_job, job.id)`.
+- Tests:
+  - `conftest.db_session` monkeypatches `app.services.audit_service.get_sessionmaker` so worker sessions share the rolled-back test connection.
+  - httpx's ASGI transport returns only after background tasks finish, so jobs are already processed when the upload response arrives.
+  - US1 tests that inspect a PENDING job use the `paused_worker` fixture.
+
+Phase 4 gates: 811 backend tests pass (1 POSIX-only skip), and ruff, ruff format and mypy are clean. A live upload to `uvicorn` + Postgres returned 202 in 0.25 s and the job completed with 63×7 and 12 anomalies; a blank-row CSV ended FAILED with "The spreadsheet has no data rows."; the upload dir was empty afterwards. Engine timings (no tracemalloc): 0.5 s for 10k×7 and 8.2 s for 100k×25 (SC-002 is < 45 s). Quickstart Scenario 2 itself needs the Phase 5 GET endpoints. Phase 4 was reviewed by a reviewer subagent: C2, I1, I2, I3, I5 and the streaming half of C1 are fixed in `d443d8f`; the rest is listed in §8. The frontend was not touched.
+
+T022b added three things:
+- The formula exemptions below.
+- `AuditJob.key_columns`: `JSONB(none_as_null=True)`, nullable, added in place to migration `0002`. `audit_service.parse_key_columns` splits the form field on commas, trims, drops empties, and returns `None` when nothing is left. The value is stored as SQL `NULL`, not JSON `null`.
+- A `StarletteHTTPException` handler in `create_app()`: malformed multipart (400), 404 and 405 now return `ErrorResponse` with `error_code="VALIDATION_ERROR"` (the code `agy` chose), and `exc.headers` (e.g. `Allow`) is kept.
+
+T022b gates: 704 backend tests pass (1 POSIX-only skip), and ruff, ruff format and mypy are clean. The frontend was not touched.
+
+Phase 3 added `POST /api/v1/audits` (`createAuditJob`, 202 `AuditJobResponse`):
+- `services/file_validator.py`:
+  - `validate_uploaded_spreadsheet` reads the upload in 64 KiB chunks up to the tier cap and returns 413 `AUDIT_FILE_TOO_LARGE` past it.
+  - It then checks, in a worker thread: the extension of the sanitized basename; for CSV, magic bytes and C0 control bytes in the first 4 KiB, plus a header row and a data row; for XLSX, the `PK\x03\x04` signature, `[Content_Types].xml` and `xl/worksheets/sheet*.xml`, and declared uncompressed size ≤ 250 MiB. Any failure is 422 `AUDIT_FILE_INVALID`.
+  - It also holds `sanitize_filename`, `sanitize_headers`, `is_formula_injection` and `neutralize_formula_value`. `sanitize_headers` is case-preserving `_2`/`_3` dedup in linear time, with a `column_{i}` fallback, `'`-prefixed formula headers (domain.md) and 255-char names. Signed numbers and currency (`-$1,200.00`, `+12.5%`, also with whitespace after the sign: `- 125.50`) and lone `-`/`+` zero-balance placeholders (also whitespace-padded) are exempt from formula detection (T022b); `--125`, `-2+3`, `- cmd` are flagged.
+- `core/upload_guard.py`: `UploadBodySizeGuard` answers `POST /api/v1/audits` with 413 before multipart parsing once Content-Length, or the streamed bytes, exceed the standard cap + 64 KiB. FastAPI spools the whole form before any dependency runs, so this is the only pre-auth bound.
+- `enforce_audit_upload_rate_limit`: 20/h/IP, every attempt counts, `app.state.audit_upload_rate_limiter`.
+- `audit_service.create_audit_job`: validates, saves under `upload_key`, then commits the PENDING job. The file is deleted if the commit fails.
+- `deps.get_upload_storage`.
+- `tests/contract/openapi_helpers.py`: shared by both contract modules.
+- Frontend: `services/auditApi.ts` (`uploadAuditSpreadsheet`, 120 s timeout; `authApi` now exports `requestJson(url, init, timeoutMs)`), and `components/AuditUploadForm.tsx`. The form, mounted in `WorkspacePage`, has a drop tray, a file picker, the tier badge, optional key columns, client-side type and size pre-checks, and goes through `authorizedRequest`. `TextField` gained `type="text"` and `maxLength`.
+
+Gates: 661 backend tests pass (1 POSIX-only skip), 119 frontend tests, ruff/format/mypy/eslint/tsc clean. Quickstart Scenario 1 was run with curl against live `uvicorn`: 202 in 0.26 s, 413 for 6 MB demo, 422 for `MZ`, and 413 in 0.23 s for an unauthenticated 30 MB body. An Edge Playwright script passed 11/11: keyboard focus, upload, 422 alert, client-side 6 MB refusal, drag-and-drop, no horizontal scroll at 390px. The Playwright MCP still needs Chrome. Phase 3 was reviewed by a reviewer subagent: no critical findings; the body-size, quadratic-dedup, event-loop and cleanup-test findings are fixed.
+
+Phase 2 summary: T005–T012 (`4c315ca`..`a836000` + review fix `b4ffd62`). Phase 2 added: 9 audit settings in `Settings` (`LOCAL_UPLOAD_DIR` defaults to `<OS temp>/uploads`; demo caps may not exceed standard caps); four `AUDIT_*` codes in `ErrorCode` (canonical enum order); `AuditJob`/`Anomaly` models whose enum columns are VARCHAR + CHECK built from `Literal` aliases (`AuditFileFormat`, `AuditJobStatus`, `AnomalyType`, `AnomalySeverity`, reused by `schemas/audit.py`) and `ck_audit_jobs_sample_ownership` (sample ⇔ `user_id IS NULL`); migration `0002` (applied to the dev DB); `schemas/audit.py` (JSON-Schema parity with the spec is unit-tested); `services/storage_service.py` (`LocalStorageProvider` keyed only by `upload_key(job_id, format)` = `<uuid>.csv|.xlsx`, atomic 0600 writes; `GCSStorageProvider` is a stub raising `NotImplementedError`, returned for staging/production); `frontend/src/types/audit.ts` + `AUDIT_*` in the frontend `ErrorCode` and `authApi`'s `KNOWN_ERROR_CODES`. Gates: 522 backend tests pass (1 POSIX-only skip), 107 frontend tests, ruff/format/mypy/eslint/tsc clean. Phase 2 was reviewed by a reviewer subagent (no critical; the CHECK-parity and `sql_in` quoting findings are fixed in `b4ffd62`).
+
+Phase 1 summary: T001–T004 (`af0ef3e`, `e40e4d1`, `fa2a55a`, `0ad95ad` + fix `[T003]`). Added pandas 2.3.3 / numpy 2.5.4 / openpyxl 3.1.5 / python-multipart 0.0.33 (+ pandas-stubs; mypy ignores missing imports for `openpyxl.*` only), upload/worker defaults in `.env.example`, `/tmp/uploads` (image: quantis-owned 0700; Compose: 256 MiB sticky tmpfs + `LOCAL_UPLOAD_DIR`), and `sample_data/demo_ledger_anomalies.csv`. That CSV's expected findings (Benford χ²=42.5993 on `amount`; IQR + Modified Z outliers at rows 55/56; exact dup row 62; partial dup rows 13/63 under both explicit and inferred keys; missing cells 58–60; formula cell row 61) are listed in the `[T003]` commit messages — turn them into a golden test when the engine lands. Phase 1 was reviewed by a reviewer subagent (no critical issues; both important findings fixed).
+
+Feature 001 history follows.
+
+**Phase: Phase 6 (Polish) complete — 53 / 53 tasks done (T001–T051 + T039a–T039b); feature 001 is implemented.** Phase 6 gates: 390 backend tests, 95 frontend tests, ruff/format/mypy/eslint/tsc clean; quickstart Scenarios 1–3 run against live `uvicorn` + Postgres (all pass). T048 parity (`tests/contract/test_auth_openapi.py`) made `/demo` and `/me` drop their spurious `422` and `TokenResponse.token_type` required. Phase 5 summary follows. All six `/api/v1/auth/*` endpoints now work end to end. `POST /auth/refresh` rotates single-use refresh tokens: the row is read with `SELECT ... FOR UPDATE`, so parallel presentations of one token queue on the lock and only the first wins; the rest get `401 AUTH_TOKEN_REVOKED` (verified by 2- and 8-way concurrent service tests on separate connections, a mutation check that removing the lock lets all 8 succeed, and 8 parallel `POST /refresh` calls against live `uvicorn` + Postgres giving one 200 and seven 401s). `POST /auth/logout` revokes the token and is idempotent (an already-revoked token returns 200 and keeps its first `revoked_at`; an unknown one is `401 AUTH_TOKEN_INVALID`). Neither endpoint needs an access token or is rate limited (not in the spec). In the UI, `AuthContext` exposes `authorizedRequest(call)` (renews once on a 401 and retries once; concurrent 401s share one renewal; a refused renewal ends the session; an unreachable server keeps it; `AUTH_DEMO_SESSION_EXPIRED` ends it without renewing) and `signOut()` (waits for an in-flight renewal, calls `POST /logout` with the newest refresh token, always clears local state). "Sign out" / "End demo session" show a pending label while the call runs. Nothing in the UI calls `authorizedRequest` yet: the first authenticated feature screen should use it instead of passing `session.accessToken` around. Verified: 381 backend tests, 95 frontend tests, ruff/format/mypy/eslint/tsc clean; Edge via a Playwright script (12/12: UI sign-out and demo end call `POST /logout` 200, replaying the token gives `401 AUTH_TOKEN_REVOKED`, keyboard-only sign-out, no horizontal scroll at 390px). The Playwright MCP could not be used this time (it launches Chrome, which is not installed; Edge is). Phase 5 review was a self-review by the builder, not a separate reviewer subagent, and no quickstart scenario was run by hand. `sample_data/` does not exist.
 
 ### Repository contents
 | Path | What it is |
@@ -64,12 +211,12 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 | `.agents/skills/` | Gemini-side skills: Spec Kit set plus `data-model-architect`, `gcp-infra-iam-spec`, `security-audit-reviewer`, `spec-feature-architect`, `spec-verifier`, `vertex-prompt-engineer`. `.agents/rules` mandates Context7 doc lookups. |
 | `.claude/skills/` | Claude-side Spec Kit skills (`speckit-analyze/checklist/clarify/constitution/converge/implement/plan/specify/tasks/taskstoissues`). |
 | `specs/` | `domain.md`, `openapi.yaml`, and `001-auth-and-demo-session/`. |
-| `backend/` | `app/core/{config,database,security,exceptions,rate_limit}.py`, `app/models/{base,user,refresh_token}.py`, `app/schemas/{user,auth}.py`, `app/services/auth_service.py`, `app/api/{deps.py,v1/{router.py,endpoints/auth.py}}`, `app/main.py` (`create_app()` + module-level `app`), `alembic/` (async env, migration `0001`), `tests/{unit,contract,integration}` + `conftest.py`/`utils.py` (contract tests validate live responses against `specs/openapi.yaml` with `jsonschema`), `pyproject.toml` (strict ruff/mypy, pytest-asyncio auto mode), `Dockerfile`. |
+| `backend/` | `app/core/{config,database,security,exceptions,rate_limit}.py`, `app/models/{base,user,refresh_token}.py`, `app/schemas/{user,auth}.py`, `app/services/auth_service.py`, `app/api/{deps.py,v1/{router.py,endpoints/auth.py}}`, `app/main.py` (`create_app()` + module-level `app`), `alembic/` (async env, migration `0001`), `tests/{unit,contract,integration}` (rotation, logout and concurrent-replay service tests are in `integration/test_auth_sessions.py` since they need Postgres; `unit/` stays DB-free) + `conftest.py`/`utils.py` (contract tests validate live responses against `specs/openapi.yaml` with `jsonschema`), `pyproject.toml` (strict ruff/mypy, pytest-asyncio auto mode), `Dockerfile`. |
 | `frontend/` | React 18 + TS strict + Vite + Tailwind v4 (`@tailwindcss/vite`) + Vitest/RTL/jsdom, ESLint `strictTypeChecked` (`no-explicit-any`), `Dockerfile` + `nginx.conf` (SPA fallback on 8080). `src/{App.tsx,main.tsx,types/auth.ts,services/{authApi,describeError}.ts,validation/auth.ts,context/AuthContext.tsx,components/{DemoSessionBanner,TextField}.tsx,pages/{LoginPage,RegisterPage,WorkspacePage}.tsx}` with tests in `tests/` (`AuthFlow`, `authApi`, `DemoSessionBanner`, `types`). Tokens are held in memory only (no web storage). |
 | `.env.example`, `docker-compose.yml`, `.pre-commit-config.yaml` | Env template; Compose with `postgres:16-alpine`, `quantis-api` (:8000), `quantis-web` (:5173); gitleaks `v8.30.1` + ruff `v0.17.3` hooks (ruff scoped to `backend/`). |
 | `.venv/` | Git-ignored; **Python 3.12.15** with `backend[dev]` installed (editable). |
 
-Git history on `main`: governance/tooling, the six Phase 1 setup commits (`a012b76`..`32b7acc`), and the Phase 2 commits (`419581c`..`1a5beca`), the Phase 2 review fixes, two pre-flight commits (422 `ErrorResponse` envelope, `K_SERVICE` guard + `staging` ENV), the Phase 3 commits (T021–T030), the `[Review]` fix commits, and the Phase 4 commits (T031–T039b; `3d93623`..`f9f35a4`, with `agy`'s spec commit `56fdc36` between T039 and T039a). Working tree was clean at last sync.
+Git history on `main`: governance/tooling, the six Phase 1 setup commits (`a012b76`..`32b7acc`), and the Phase 2 commits (`419581c`..`1a5beca`), the Phase 2 review fixes, two pre-flight commits (422 `ErrorResponse` envelope, `K_SERVICE` guard + `staging` ENV), the Phase 3 commits (T021–T030), the `[Review]` fix commits, and the Phase 4 commits (T031–T039b; `3d93623`..`f9f35a4`, with `agy`'s spec commit `56fdc36` between T039 and T039a), then docs/tooling commits and `0b3ceaf` (post-audit hardening HIGH-02 to LOW-02). The Phase 5 commits are `3bbd022` (T040–T042 Red tests, which fail on their own by design), `6d0725c` (T043–T045), `3bcdeeb` (T046–T047) and the docs sync. Working tree was clean at last sync.
 
 ### Feature `001-auth-and-demo-session` — design status
 Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, research, plan (Constitution check all PASS), data model, quickstart and the 51-task list are all done. Spec status header still says "Draft", though the requirements checklist is fully ticked.
@@ -80,10 +227,10 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 | 2 Foundational | T007–T020 | 14 ✅ | config, DB session, `User`/`RefreshToken` models, Alembic `0001`, `security.py` (tests T013 first), schemas, `get_current_user`, app factory, `conftest.py`, TS types |
 | 3 US1 (P1, MVP) | T021–T030 | 10 ✅ | Demo login: Red tests → rate limiter → `create_demo_session` → `/demo` + `/me` → Demo UI |
 | 4 US2 (P2) | T031–T039 + T039a–T039b | 11 / 11 ✅ | Register + login (`T031`–`T039`) and post-Phase 4 hardening (`T039a` Red tests → `T039b` Green: rate limits, Argon2id timeout, 422 sanitization) |
-| 5 US3 (P3) | T040–T047 | 0 | Refresh rotation + logout: tests → schemas → service → endpoints → 401 interceptor |
-| 6 Polish | T048–T051 | 0 | OpenAPI parity test, ruff/mypy/eslint/tsc/pytest/vitest gates, quickstart validation |
+| 5 US3 (P3) | T040–T047 | 8 / 8 ✅ | Refresh rotation (row-locked, single use) + idempotent logout: tests → schemas → service → endpoints → 401 interceptor + server-side sign-out |
+| 6 Polish | T048–T051 | 4 / 4 ✅ | OpenAPI parity test, backend and frontend quality gates, full test run, quickstart validation |
 
-**Next action**: Phase 5 (US3), Red tests `T040`–`T042` first, then `T043` onward. The frontend task T046 (401 interceptor) touches `frontend/src/` and requires the `frontend-design` skill per §9.
+**Next action (001, done)**: the 404/405 `error_code` question was resolved in feature 002 (T022b: `VALIDATION_ERROR`). `README.md` now holds the setup, test and API summary.
 
 ## 7. Contract Digest (verify against `specs/` before coding)
 
@@ -106,8 +253,8 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 ## 8. Known Gaps, Gotchas & Open Questions
 
 **Environment**
-- Python 3.12 `.venv` is in place (recreated by `agy`). Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
-- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@localhost:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` has migration `0001` applied; demo rows from manual runs are harmless).
+- Python 3.12 `.venv` is in place. Windows Smart App Control blocks the `python.exe` launcher of any venv made by `uv venv` (os error 4551), so `.venv` was rebuilt on 2026-11-02 with `& "$env:APPDATA\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv --copies --without-pip .venv`, then `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`. Run tools as `..\.venv\Scripts\python.exe -m pytest|ruff|mypy` from `backend/`. Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
+- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` is at migration `0002`; demo rows from manual runs are harmless). Use `127.0.0.1`, not `localhost`, both for the database and for API calls (`http://127.0.0.1:8000`). Compose publishes Postgres on IPv4 loopback only, and Windows tries `::1` first: about 2 s per new connection for asyncpg/httpx, and about 210 ms for curl. *For `agy`*: `specs/002-spreadsheet-audit-engine/quickstart.md` (and 001's) still show `localhost` URLs. The upload limiter (20/h/IP) is in memory, so repeated manual runs need a uvicorn restart (or `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR`).
 - Stop dev servers by PID (`Get-CimInstance Win32_Process | Where CommandLine -match 'uvicorn app.main|vite'` then `Stop-Process`). `Get-NetTCPConnection` returns nothing in this environment, so a port check can wrongly look free while a stale `uvicorn` keeps serving old code on :8000.
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
@@ -118,23 +265,57 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - `get_settings()` and `get_engine()`/`get_sessionmaker()` are `lru_cache`d; tests that change env must call `cache_clear()`.
 - `AuthError(error_code, detail, status_code=401, headers=None)` in `core/exceptions.py` is the way to raise `ErrorResponse` errors; `create_app()` renders it. `RequestValidationError` is rendered the same way (`VALIDATION_ERROR`).
 - `CORS_ORIGINS` is a JSON array in the environment (pydantic-settings decodes lists as JSON).
+- Never run two pytest processes that use `db_session` at once: each run drops and recreates the shared `quantis_test` database, so a partial run started during a full run breaks it with spurious failures and errors. The full suite takes ~8 minutes.
+- Alembic's `compare_metadata` ignores CHECK constraints; `test_migration_check_constraints_match_the_models` covers them by comparing a migrated DB with a `create_all` DB. Keep migrations' CHECK text in sync with `sql_in(...)` in the models.
 
 **Under-specified items to resolve before or during the relevant task**
 - *Rate limiter* (T024) is settled: in-memory per-instance sliding window, IP hash `sha256(f"{ip}:{JWT_SECRET_KEY}")` (`research.md:66`, `plan.md:41`); up to 2× burst under `max-instances=2` is accepted. The `X-Forwarded-For` first hop is client-spoofable and the key map is unbounded against rotating spoofed IPs; both are logged as known debt in `plan.md` (Complexity Tracking). The limiter lives on `app.state.demo_rate_limiter`, created per `create_app()`.
 - *Password complexity* is in `openapi.yaml` as a `pattern` (`^(?=.*[A-Za-z])(?=.*\d).{8,128}$`) and mirrored in `UserRegisterRequest` (which needs `regex_engine="python-re"` because of the lookaheads) and in `frontend/src/validation/auth.ts`.
 - *`VALIDATION_ERROR`* is now emitted by the `RequestValidationError` handler in `create_app()` (pre-flight commit A). T048 parity must also make FastAPI's generated `/openapi.json` drop its raw `HTTPValidationError` 422 entries.
-- *Logout* with an unknown/invalid token returns `401` per OpenAPI, while an already-revoked token behavior is unspecified (T042).
+- *Logout of an already-revoked token* was unspecified; the builder chose `200` (idempotent, first `revoked_at` kept). Confirm with `agy` and, if agreed, add it to the `/logout` description in `specs/openapi.yaml` (both copies).
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
-- *T044 (demo clamps on `/refresh`)*: T025 added `demo_access_lifetime` and `new_demo_refresh_token` in `auth_service.py`, which clamp to `created_at + DEMO_SESSION_TTL_MINUTES` and raise `AUTH_DEMO_SESSION_EXPIRED` instead of issuing a zero or negative lifetime. Reuse them in `/refresh`.
+- *Feature 002 (from the Phase 2 review)*:
+  - Staging/production: `GCSStorageProvider` raises `NotImplementedError`, so a valid upload there is an unstructured 500 (and the worker marks such a job FAILED with the internal-error message). This is the boundary `agy` ratified. Per the post-Phase 3 sync, the cloud storage milestone will map it to 503, which `openapi.yaml` does not list yet.
+- *Feature 002, Phase 4 open items*. `agy`'s rulings (T029a/T029b) resolved C1 (column caps), I1 (concurrency 1), I4 (temporal key exclusion), M1 (Benford ID/sequence suppression), M2 (benign XLSX formulas), M3 (FR-009 now says "by type and severity") and M5 (delimiter sniffing). Still open:
+  - **Stranded jobs / upload sweep (I5, partly fixed).** Nothing recovers a job left PROCESSING by a crash, or a PENDING job whose claim failed. Nothing sweeps orphaned `.*.part` / `<uuid>.csv|xlsx` files (the Compose tmpfs is 256 MiB). A startup sweep is unsafe with two instances unless it is age-based. `LocalStorageProvider` does not check ownership or permissions of an existing `LOCAL_UPLOAD_DIR`.
+  - *For `agy`* (raised with T029b; implemented as ruled):
+    - Benford suppression by header token also drops common amount headers: `invoice_amount` (`invoice`), `amount_due` (`due`), `account_balance` (`account`), `posted_amount` (`posted`). These are typical Benford targets.
+    - The ruling lists `[` as an external reference, so structured table references (`=SUM(Table1[Amount])`, `=[@Qty]*[@Price]`) are flagged CRITICAL. `!` is matched only as part of DDE (`|`); plain `=Sheet2!B4` is benign (builder's reading of research §3, "`!` preceded by a program/topic").
+    - A benign XLSX formula without a cached value (any openpyxl-written workbook) is profiled as text, so a numeric column with one such cell becomes CATEGORICAL.
+    - XLSX headers keep the text rule: a header starting with `=` is still a CRITICAL column-level finding.
+    - Excel error literals (`#DIV/0!`, `#VALUE!`) are not NA tokens, so they make a column CATEGORICAL.
+    - Semicolon CSVs with decimal commas (`1,5`) split correctly but the values are not parsed as numbers.
+  - *For `agy`* (from the post-T029b review, not implemented; on 2026-11-05 `agy` filed all four as Phase 6 hardening/polish):
+    - Excel saves an `=IF(cond, value, "")` blank as `<v></v>`, and openpyxl reads it as "no cached value", so the cell is profiled as text and the column turns CATEGORICAL (no outliers, no MISSING_VALUE). Treating a present-but-empty `<v>` as missing needs raw-XML parsing or an openpyxl parser hook.
+    - One gap (a filtered export of 5000..5199 without 5100) defeats the arithmetic-sequence check, and headers such as `voucher`, `check`, `seq` or `line` are not identifier tokens. The reviewer suggests "≥ 95% of sorted-unique steps equal the modal step".
+    - The command words are matched as whole words anywhere in a formula, so `=VLOOKUP("cmd",A:B,2)` or `"sh"` text inside a benign formula is CRITICAL. `=_xlfn.IMAGE(A1)` (remote fetch) and plain `=REGISTER(...)` are not in the ruling's list.
+    - Blank (or styled, value-less) rows are skipped and not counted toward `max_rows`, so CPU is bounded only by the 250 MiB uncompressed cap. A physical-row bound would need a spec decision.
+  - *Minor (review)*: a `DataTableFormula` without a cached value becomes `str(obj)`, whose repr holds a memory address. `audit_spreadsheet`'s `max_columns` defaults to 100 instead of being keyword-required like `max_rows`.
+  - *Minor*:
+    - `row_index` counts non-blank data rows, so it drifts from the sheet's row number when there are blank rows (M4).
+- *Feature 002, Phase 5 open items* (from the Phase 5 review; none blocks Phase 6):
+  - `ensure_demo_sample_audits` commits the caller's request session (safe today: GETs have no pending writes). Seeding in its own `get_sessionmaker()` session would also need a `demo_seed` patch in `conftest.db_session`.
+  - The sample check runs on every demo read, including each 1.5 s poll (one PK count). A process-level "seeded" flag was declined: the test harness rolls the samples back between tests while such a flag would stay set.
+  - Only the selected job is polled. A job that is uploaded and then left for another one shows its old status until it is selected again.
+  - Each eligible Benford chart adds 9 tab stops (one per digit bar); the `<details>` table holds the same data.
+  - Uploaded anomalies get `uuid4` ids, so if two findings ever shared (severity, row, column, type) the report's id tie-break would differ from the engine's order. No current detector produces such a pair.
+  - Untested: switching jobs mid-poll, a stale report response after a fast filter change, and two concurrent seeders on separate connections (the savepoint harness cannot do this; the 001 refresh-race tests show how).
+  - Seeded samples are never refreshed: `ON CONFLICT DO NOTHING` keeps the first version even if the engine or `AuditMetadataSummary` changes. Deleting the two sample rows (cascades to their anomalies) re-seeds them on the next demo read.
+  - Engine thresholds carry float noise into `expected_or_threshold`, for example `Within [-5291.86125, 10595.228749999998]`.
+  - SC-003 (poll < 200 ms p95) was measured once (11 ms) on an idle server. It was not measured while a 100k-row audit holds the GIL in the same process.
+- *Feature 002 (from Phase 3)*:
+  - Dev DB: migration `0002` was edited in place to add `key_columns`. A database that applied the old `0002` needs `alembic downgrade 0001` then `alembic upgrade head` (this drops its audit rows).
+  - Memory: an accepted upload is held about 3× (the spooled temp file, the bytes in memory, and the tmpfs copy). Storage write errors (e.g. ENOSPC once the 256 MiB tmpfs fills) are bare 500s.
+  - *Minor*: audit errors are raised as `AuthError`, which works but is now misnamed. A 25 MB upload slower than 120 s times out client-side, though the server may still create the job, so a retry duplicates it.
+  - *For `agy`*: no 002 task implements the real GCS storage or the Cloud Tasks dispatcher that `plan.md`/`research.md` describe for production, and `GCS_UPLOAD_BUCKET` is not a setting yet.
 - *Pydantic gotcha*: in `Annotated[str, ...]` put `Field(pattern=..., max_length=...)` before a `BeforeValidator`; after it, Pydantic still enforces `pattern` but drops it from the generated JSON schema (breaks T048 parity). See `LoginEmail` in `schemas/auth.py`.
 - *Minor (polish)*: `describeError` rounds `Retry-After` up to whole minutes, so the 5-second pool-busy 429 reads "Try again in about 1 minute". `frontend/index.html` declares no favicon (the browser's `/favicon.ico` request 404s). The registered e-mail handed to `/` lives in router history state, so it re-appears (with the "Account created" notice) after a reload.
 - *For `agy`*: `ENV` still defaults to `local`, but `Settings` now fails fast when `K_SERVICE` (set by Cloud Run) is present with `ENV=local`, so a deploy that forgets `ENV` cannot start. Still set `ENV` explicitly in the Cloud Run spec.
-- *404/405 `error_code` parity*: FastAPI's default 404/405 bodies are `{"detail": ...}` with no `error_code`. Add handlers for Starlette's `HTTPException` so every error is an `ErrorResponse` (before T048 parity).
-- *Phase 5 (T043 / T046) session exit*: the workspace's "End demo session" and "Sign out" buttons only clear client state; the refresh token stays valid server-side (until the 1h demo cutoff, or 7 days for standard users). Wire both to `POST /logout`. A reload also loses the in-memory session (accepted, see `plan.md` debt). Standard-user refresh tokens are issued on every login and never deleted.
+- *Session UX (polish)*: a reload loses the in-memory session (accepted, see `plan.md` debt). When a renewal is refused the user is sent back to `/` with no explanation ("Your session has ended" notice is not built). Refresh tokens (standard users: one per login and per rotation) are revoked or expired but never deleted. `refresh_session` does not revoke the rest of the token family when a rotated token is replayed (single-use only, as specified).
 - *For `agy`*: expired demo users and their refresh tokens are never deleted (escalated at the Phase 3 review; no 001 task covers it). The first `POST /demo` after a server start took ~2.4s locally (lazy engine/connection plus Argon2), close to the 3s target, and a Cloud Run + Neon cold start will exceed it; the frontend times out at 15s.
-- *Optional hardening (reviewer minor)*: PyJWT `iat` has no leeway, so clock skew across two Cloud Run instances could reject a fresh token (`leeway=5`); `ErrorCode` lives in `schemas`, which `core` imports (layer inversion); the engine is never disposed on shutdown (lifespan hook); no DB CHECK enforces the non-empty Argon2id `hashed_password`.
+- *Optional hardening (reviewer minor)*: no DB CHECK enforces the non-empty Argon2id `hashed_password` (the other reviewer items — `iat` leeway, `ErrorCode` in `core`, engine disposal on shutdown — landed in `0b3ceaf`).
 - *ORM gotcha*: `User` and `RefreshToken` declare no `relationship()`, so the unit of work cannot infer FK order. Flush the parent row before adding its child (see `create_demo_session`), or ask `agy` to add the relationship.
 - *Maintenance*: after changing backend dependencies run `uv lock` in `backend/` and commit `uv.lock` (the Dockerfile uses `uv sync --frozen --no-dev`; `jsonschema`/`pyyaml` are dev-only). Keep `ruff==0.17.3` in `pyproject.toml` in lockstep with the ruff rev in `.pre-commit-config.yaml`. No CSP header is set on the frontend because the API origin is undecided.
 
@@ -149,6 +330,10 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
      - `test-driven-development`: Mandatory for executing any implementation task (`T007`–`T047`).
      - `systematic-debugging`: Trigger whenever a test fails unexpectedly or a type-check error arises.
      - `requesting-code-review`: Trigger before declaring a phase milestone complete (Phase 1–6 gates).
+   - **Playwright MCP (`@playwright/mcp`)**:
+     - Use the Playwright MCP server for accessibility tree inspection, real browser navigation, and end-to-end frontend flow validation (`frontend/src/pages/*`).
+     - Mandatory to trigger for phase checkpoint validations involving user interaction (e.g., login/registration forms, 401/409/429 error feedback, session banners, and mobile responsiveness).
+     - Prioritize assertions and interactions driven by the accessibility tree (roles, accessible names) rather than fragile CSS selectors or raw visual snapshots.
 3. **Before every commit**: Run the §5 gates for the area touched; never commit `.env` or secrets; do not bypass pre-commit hooks once T006 lands. Commit messages in English; reference task IDs (e.g. `feat(auth): [T014] implement security primitives`).
 4. **Don't start the next phase** until the current phase's checkpoint passes. US1 (MVP) is validated by Scenario 1 in `quickstart.md`.
 5. **Keep this file current**: After each phase completes, update §6 (progress table, next action) and remove resolved items from §8.

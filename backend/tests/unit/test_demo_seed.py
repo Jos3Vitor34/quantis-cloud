@@ -1,0 +1,85 @@
+"""The preloaded demo sample audits (T032): fixed ids and deterministic, realistic findings."""
+
+import uuid
+
+import pytest
+
+from app.services import demo_seed
+from app.services.statistical_engine import AuditOutcome
+
+ALL_ANOMALY_TYPES = {
+    "BENFORD_VIOLATION",
+    "OUTLIER_IQR",
+    "OUTLIER_MODIFIED_ZSCORE",
+    "DUPLICATE_EXACT",
+    "DUPLICATE_PARTIAL",
+    "FORMULA_INJECTION",
+    "MISSING_VALUE",
+}
+
+
+def outcome_of(filename: str) -> AuditOutcome:
+    [sample] = [s for s in demo_seed.SAMPLE_AUDITS if s.filename == filename]
+    return demo_seed.audit_sample(sample)
+
+
+def test_there_are_two_samples_with_the_specified_files() -> None:
+    assert [(s.filename, s.file_format) for s in demo_seed.SAMPLE_AUDITS] == [
+        ("Q3_2026_Accounts_Payable_Ledger.xlsx", "XLSX"),
+        ("FY2026_Travel_Expense_Reimbursements.csv", "CSV"),
+    ]
+
+
+def test_sample_ids_are_uuid5_derived_from_the_filename() -> None:
+    for sample in demo_seed.SAMPLE_AUDITS:
+        assert sample.job_id == uuid.uuid5(demo_seed.SAMPLE_NAMESPACE, sample.filename)
+        assert sample.job_id.version == 5
+
+
+def test_anomaly_ids_are_uuid5_derived_from_the_job_and_rank() -> None:
+    job_id = demo_seed.SAMPLE_AUDITS[0].job_id
+
+    assert demo_seed.anomaly_id(job_id, 0) == uuid.uuid5(job_id, "0")
+    assert demo_seed.anomaly_id(job_id, 0) != demo_seed.anomaly_id(job_id, 1)
+
+
+@pytest.mark.parametrize("sample", demo_seed.SAMPLE_AUDITS, ids=lambda s: s.file_format)
+def test_sample_audits_are_deterministic(sample: demo_seed.SampleAudit) -> None:
+    # Compared after auditing: an XLSX zip embeds its save time, but its cells do not change.
+    assert demo_seed.audit_sample(sample) == demo_seed.audit_sample(sample)
+
+
+def test_the_payables_ledger_violates_benford_on_its_amounts() -> None:
+    outcome = outcome_of("Q3_2026_Accounts_Payable_Ledger.xlsx")
+
+    statuses = {a.column_name: a.status for a in outcome.metadata_summary.benford_analyses}
+    assert statuses["amount_usd"] == "VIOLATION"
+    assert outcome.metadata_summary.sheet_name == "AP Ledger Q3"
+
+
+def test_the_travel_claims_conform_to_benford() -> None:
+    outcome = outcome_of("FY2026_Travel_Expense_Reimbursements.csv")
+
+    statuses = {a.column_name: a.status for a in outcome.metadata_summary.benford_analyses}
+    assert statuses["amount_usd"] == "CONFORMS"
+
+
+@pytest.mark.parametrize("sample", demo_seed.SAMPLE_AUDITS, ids=lambda s: s.file_format)
+def test_each_sample_has_several_kinds_of_finding_below_the_cap(
+    sample: demo_seed.SampleAudit,
+) -> None:
+    outcome = demo_seed.audit_sample(sample)
+
+    assert len({f.anomaly_type for f in outcome.anomalies}) >= 3
+    # Every finding is persisted, so the report shows the whole picture.
+    assert outcome.total_anomalies == len(outcome.anomalies) <= 200
+
+
+def test_the_samples_show_every_kind_of_finding_between_them() -> None:
+    kinds = {
+        finding.anomaly_type
+        for sample in demo_seed.SAMPLE_AUDITS
+        for finding in demo_seed.audit_sample(sample).anomalies
+    }
+
+    assert kinds == ALL_ANOMALY_TYPES

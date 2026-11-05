@@ -1,0 +1,1135 @@
+"""Deterministic statistical audit of one spreadsheet (feature 002, US2; research.md section 4).
+
+`audit_spreadsheet` is pure and synchronous: bytes in, an `AuditOutcome` out. The background
+worker runs it in a thread. Identical input always yields identical output, so every iteration
+below follows column order and row order, and floating-point sums run in a fixed order.
+
+Row indices are 1-based data rows: row 1 is the first non-blank row after the header. Blank rows
+are skipped and not counted. Column-level findings have `row_index = None`.
+
+Memory: the table is held once, row-major. Columns are profiled one at a time and keep only
+their numeric arrays. Findings are streamed: they are counted as they are produced and only the
+top `max_persisted_anomalies` (by the canonical rank) are kept.
+"""
+
+import csv
+import functools
+import heapq
+import io
+import itertools
+import math
+import operator
+import re
+import zipfile
+from collections import Counter
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, time
+from typing import Any, get_args
+
+import numpy as np
+from openpyxl import load_workbook
+
+from app.models.anomaly import AnomalySeverity, AnomalyType
+from app.models.audit_job import AuditFileFormat
+from app.schemas.audit import (
+    AuditMetadataSummary,
+    BenfordColumnAnalysis,
+    BenfordDigitStat,
+    ColumnInferredType,
+    ColumnProfile,
+)
+from app.services.file_validator import (
+    header_text,
+    is_dangerous_xlsx_formula,
+    is_formula_injection,
+    neutralize_formula_value,
+    sanitize_headers,
+)
+
+# --- Thresholds (research.md section 4) --------------------------------------------------------
+
+BENFORD_MIN_SAMPLE_SIZE = 30
+BENFORD_CRITICAL_VALUE = 15.507313  # chi-square, alpha = 0.05, df = 8
+BENFORD_HIGH_CRITICAL_VALUE = 20.090235  # chi-square, alpha = 0.01, df = 8
+BENFORD_DEGREES_OF_FREEDOM = 8
+BENFORD_EXPECTED_RATIOS = tuple(math.log10(1 + 1 / digit) for digit in range(1, 10))
+# Sorted unique values are checked for an arithmetic sequence only when this share is unique.
+BENFORD_SEQUENCE_UNIQUE_RATIO = 0.9
+
+IQR_MIN_VALUES = 4
+IQR_INNER_FENCE = 1.5
+IQR_OUTER_FENCE = 3.0
+
+MODIFIED_Z_MIN_VALUES = 3
+MODIFIED_Z_CONSTANT = 0.6745
+MODIFIED_Z_THRESHOLD = 3.5
+MODIFIED_Z_HIGH = 5.0
+STANDARD_Z_THRESHOLD = 3.0
+STANDARD_Z_HIGH = 4.5
+
+SEVERITY_WEIGHT: dict[str, int] = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
+
+# Header tokens that mark a column as an identifier for partial-duplicate detection.
+IDENTIFIER_TOKENS = frozenset(
+    {
+        "id",
+        "uuid",
+        "code",
+        "invoice",
+        "inv",
+        "transaction",
+        "txn",
+        "ref",
+        "reference",
+        "number",
+        "num",
+        "no",
+        "sku",
+        "account",
+        "email",
+        "po",
+    }
+)
+# Header tokens that mark a date or period column: never an inferred key, never Benford-tested.
+TEMPORAL_TOKENS = frozenset(
+    {
+        "date",
+        "time",
+        "dt",
+        "created",
+        "updated",
+        "timestamp",
+        "posted",
+        "due",
+        "period",
+        "year",
+        "month",
+        "day",
+    }
+)
+# Column types that are never inferred partial-duplicate keys.
+NON_KEY_TYPES: frozenset[ColumnInferredType] = frozenset({"DATETIME", "BOOLEAN", "EMPTY"})
+# CSV delimiters are sniffed from the start of the decoded text; a comma is the fallback.
+CSV_SNIFF_CHARS = 4096
+CSV_DELIMITERS = ",;\t"
+# A formula element in worksheet XML, with or without a namespace prefix (`<f>`, `<x:f t=...>`).
+_FORMULA_ELEMENT = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?f[\s/>]")
+_XML_SCAN_CHUNK = 1 << 20
+_XML_SCAN_OVERLAP = 64  # bytes kept between chunks so a tag split across them is still found
+_IS_NOT_NONE = functools.partial(operator.is_not, None)
+# Cell text treated as a missing value: pandas' default `na_values` (the DataFrame loader T025
+# names), so one "N/A" does not turn a numeric column into text.
+NA_TOKENS = frozenset(
+    {
+        "#N/A",
+        "#N/A N/A",
+        "#NA",
+        "-1.#IND",
+        "-1.#QNAN",
+        "-NaN",
+        "-nan",
+        "1.#IND",
+        "1.#QNAN",
+        "<NA>",
+        "N/A",
+        "NA",
+        "NULL",
+        "NaN",
+        "None",
+        "n/a",
+        "nan",
+        "null",
+    }
+)
+# Long observed values (wide key tuples, huge cells) are cut so 1,000 findings stay small.
+MAX_OBSERVED_CHARS = 500
+# Duplicate groups can hold thousands of rows; details list only the first ones.
+MAX_LISTED_DUPLICATE_ROWS = 100
+
+# --- User-safe failure messages ----------------------------------------------------------------
+
+UNREADABLE_MESSAGE = (
+    "The spreadsheet could not be read. Check that it is a valid .csv or .xlsx file."
+)
+NO_DATA_ROWS_MESSAGE = "The spreadsheet has no data rows."
+NO_VISIBLE_SHEET_MESSAGE = "The workbook has no visible worksheet with data."
+
+_FORMULA_EXPECTATION = "Plain value (no leading =, +, - or @)"
+_BINARY_CONTROL_BYTES = re.compile(rb"[\x00-\x08\x0e-\x1f]")
+_NUMBER = re.compile(
+    r"(?P<sign>[+-])?\s*[$€£¥]?"
+    r"(?P<digits>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)"
+    r"(?P<exponent>[eE][+-]?\d+)?(?P<percent>%)?"
+)
+_PARENTHESIZED = re.compile(r"\((?P<inner>[^()]*)\)")
+_LEDGER_ZERO = frozenset({"-", "+"})
+_BOOLEAN_TEXT = {"true": True, "false": False}
+_HEADER_TOKEN = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+class SpreadsheetAuditError(Exception):
+    """The spreadsheet cannot be audited; `str(error)` is safe to show to the user."""
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    anomaly_type: AnomalyType
+    severity: AnomalySeverity
+    row_index: int | None
+    column_name: str | None
+    observed_value: str
+    expected_or_threshold: str
+    details: dict[str, Any] | None
+
+
+@dataclass(frozen=True, slots=True)
+class AuditOutcome:
+    row_count: int
+    column_count: int
+    total_anomalies: int  # every finding, before the persistence cap
+    anomalies: list[Finding]  # ranked and capped
+    metadata_summary: AuditMetadataSummary
+
+
+# --- Public helpers ----------------------------------------------------------------------------
+
+
+def leading_digit(value: float) -> int:
+    """First significant digit of a positive number (scientific notation avoids log10 drift)."""
+    return int(f"{float(value):.12e}"[0])
+
+
+def benford_p_value(chi_square: float) -> float:
+    """Exact upper-tail probability of a chi-square statistic with 8 degrees of freedom."""
+    x = chi_square
+    return math.exp(-x / 2) * (1 + x / 2 + x**2 / 8 + x**3 / 48)
+
+
+def _rank_key(finding: Finding) -> tuple[int, int, int, int, str, str]:
+    return (
+        -SEVERITY_WEIGHT[finding.severity],
+        0 if finding.row_index is None else 1,
+        finding.row_index or 0,
+        0 if finding.column_name is None else 1,
+        finding.column_name or "",
+        finding.anomaly_type,
+    )
+
+
+def rank_findings(findings: Iterable[Finding]) -> list[Finding]:
+    """Severity descending, then row (column-level first), column (row-level first), type."""
+    return sorted(findings, key=_rank_key)
+
+
+# --- Loading -----------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Table:
+    sheet_name: str | None
+    raw_headers: list[object]
+    rows: list[list[object]]
+
+
+def _is_blank(cell: object) -> bool:
+    return cell is None or (isinstance(cell, str) and not cell.strip())
+
+
+def _is_missing(cell: object) -> bool:
+    """A data cell without a value: blank, or an NA token such as N/A or NULL."""
+    return cell is None or (
+        isinstance(cell, str) and (not (text := cell.strip()) or text in NA_TOKENS)
+    )
+
+
+def _plain_cell(cell: object) -> object:
+    """openpyxl returns array/data-table formulas as objects; audit them as their formula text."""
+    if cell is None or isinstance(cell, str | int | float | bool | datetime | date | time):
+        return cell
+    text = getattr(cell, "text", None)
+    return text if isinstance(text, str) else str(cell)
+
+
+def _tier(is_demo: bool) -> str:
+    return "demo sessions" if is_demo else "standard accounts"
+
+
+def _row_limit_message(max_rows: int, *, is_demo: bool) -> str:
+    return (
+        f"Spreadsheet exceeds the maximum allowed row limit of {max_rows:,} rows "
+        f"for {_tier(is_demo)}."
+    )
+
+
+def _column_limit_message(max_columns: int, *, is_demo: bool) -> str:
+    return (
+        f"Spreadsheet exceeds the maximum allowed column limit of {max_columns:,} columns "
+        f"for {_tier(is_demo)}."
+    )
+
+
+def _used_width(row: list[object]) -> int:
+    for position in range(len(row), 0, -1):
+        if not _is_blank(row[position - 1]):
+            return position
+    return 0
+
+
+def _collect(
+    rows: Iterable[list[Any]],  # csv rows are list[str]; rows are trimmed and padded in place
+    sheet_name: str | None,
+    *,
+    max_rows: int,
+    max_columns: int,
+    is_demo: bool,
+) -> _Table | None:
+    """Header = first non-blank row; None when every row is blank. Stops past either limit.
+
+    Each row is trimmed of trailing blank cells as it is read, so ragged CSV lines and padded
+    worksheet rows never inflate the table; rows are padded to the final width at the end. A
+    row wider than `max_columns` fails the audit at once, before any padding or profiling.
+    """
+    header: list[object] | None = None
+    data: list[list[object]] = []
+    width = 0
+    for row in rows:
+        used = _used_width(row)
+        if used == 0:
+            continue
+        if used > max_columns:
+            raise SpreadsheetAuditError(_column_limit_message(max_columns, is_demo=is_demo))
+        del row[used:]
+        width = max(width, used)
+        if header is None:
+            header = row
+            continue
+        if len(data) == max_rows:
+            raise SpreadsheetAuditError(_row_limit_message(max_rows, is_demo=is_demo))
+        data.append(row)
+    if header is None:
+        return None
+    if not data:
+        raise SpreadsheetAuditError(NO_DATA_ROWS_MESSAGE)
+    for row in (header, *data):
+        row.extend([None] * (width - len(row)))
+    return _Table(sheet_name=sheet_name, raw_headers=header, rows=data)
+
+
+def _csv_delimiter(text: str) -> str:
+    """`,`, `;` or tab, sniffed from the first 4,096 characters; `,` when undecidable."""
+    try:
+        return csv.Sniffer().sniff(text[:CSV_SNIFF_CHARS], delimiters=CSV_DELIMITERS).delimiter
+    except csv.Error:  # e.g. a single-column file
+        return ","
+
+
+def _load_csv(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool) -> _Table:
+    # The upload check sniffs only the first 4 KiB; binary bytes anywhere are refused here.
+    if _BINARY_CONTROL_BYTES.search(content):
+        raise SpreadsheetAuditError(UNREADABLE_MESSAGE)
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = content.decode("latin-1")
+    # Only the delimiter is taken from the sniffed dialect. The rest stays csv.excel: a sample
+    # without quotes makes the Sniffer turn off doubled-quote escapes ("He said ""hi""") and
+    # would split later quoted fields.
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=_csv_delimiter(text))
+    try:
+        table = _collect(reader, None, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo)
+    except csv.Error as exc:  # e.g. a field over the csv module's size limit
+        raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
+    if table is None:
+        raise SpreadsheetAuditError(NO_DATA_ROWS_MESSAGE)
+    return table
+
+
+class _InertText(str):
+    """XLSX text that starts with `=` but is no dangerous formula (research.md section 3).
+
+    A benign formula without a cached result, or a text cell such as `=1+1`: profiled as plain
+    text, never a FORMULA_INJECTION finding.
+    """
+
+    __slots__ = ()
+
+
+def _xlsx_text(text: str) -> str:
+    """XLSX text: `+`/`-`/`@` triggers and dangerous `=` text stay findings; other `=` is inert."""
+    if (
+        is_formula_injection(text)
+        and text.strip().startswith("=")
+        and not is_dangerous_xlsx_formula(text)
+    ):
+        return _InertText(text)
+    return text
+
+
+def _xlsx_cell(written: object, cached: object) -> object:
+    """One cell from the formula view (`data_only=False`) and the cached-value view.
+
+    A formula cell reads as its formula text in the first view and as its saved result (None
+    when the writer saved none) in the second; any other cell reads the same in both. A
+    dangerous formula is kept as its text, so it becomes a FORMULA_INJECTION finding; a benign
+    one is audited as its cached result.
+    """
+    formula: str | None = None
+    if isinstance(written, str):
+        if written.startswith("=") and written != cached:
+            formula = written
+    elif written is not None and not isinstance(written, int | float | datetime | date | time):
+        formula = str(_plain_cell(written))  # array / data-table formula objects
+    if formula is None:
+        return _xlsx_text(written) if isinstance(written, str) else written
+    if is_dangerous_xlsx_formula(formula):
+        return formula
+    if cached is None:
+        return _InertText(formula)
+    plain = _plain_cell(cached)
+    return _xlsx_text(plain) if isinstance(plain, str) else plain
+
+
+def _has_formula_elements(content: bytes) -> bool:
+    """Whether any XML part of the workbook holds a formula (`<f>`) element.
+
+    The parts are streamed in 1 MiB chunks: a decompression, no XML parse. When the answer is
+    no, the cached-value view is not read. A formula this scan missed is still read as its text
+    and classified by `_xlsx_text`, so a dangerous one is flagged either way.
+    """
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        for name in archive.namelist():
+            if not name.lower().endswith(".xml"):
+                continue
+            with archive.open(name) as part:
+                tail = b""
+                while chunk := part.read(_XML_SCAN_CHUNK):
+                    if _FORMULA_ELEMENT.search(tail + chunk):
+                        return True
+                    tail = chunk[-_XML_SCAN_OVERLAP:]
+    return False
+
+
+def _has_value_past(
+    written_row: Sequence[object], cached_row: Sequence[object], limit: int
+) -> bool:
+    """Whether a cell at 0-based position `limit` or later holds a non-blank value.
+
+    Only stored cells are visited; the empty padding is skipped at C speed.
+    """
+    stored = itertools.compress(
+        range(limit, len(written_row)), map(_IS_NOT_NONE, written_row[limit:])
+    )
+    return any(not _is_blank(_xlsx_cell(written_row[i], cached_row[i])) for i in stored)
+
+
+def _xlsx_rows(
+    formulas: Iterable[Sequence[object]],
+    cached: Iterable[Sequence[object]] | None,
+    *,
+    max_columns: int,
+) -> Iterator[list[object]]:
+    """Merge the formula and cached-value views cell by cell (`cached=None`: no formulas).
+
+    Both views parse the same sheet XML, so rows and cells line up one to one. openpyxl pads a
+    row to its last stored cell, so one styled, value-less cell at XFD makes the row 16,384
+    cells wide. The cells past position `max_columns + 1` are dropped when they are all blank;
+    that one extra cell is enough for `_collect` to see a row over the column limit. A row with
+    a value further right is kept whole, and `_collect` fails the audit on it.
+    """
+    limit = max_columns + 1
+    pairs: Iterable[tuple[Sequence[object], Sequence[object]]] = (
+        ((row, row) for row in formulas) if cached is None else zip(formulas, cached, strict=True)
+    )
+    for written_row, cached_row in pairs:
+        if len(written_row) != len(cached_row):
+            raise ValueError("the formula and cached-value views of a row differ in width")
+        if len(written_row) > limit and not _has_value_past(written_row, cached_row, limit):
+            written_row, cached_row = written_row[:limit], cached_row[:limit]
+        yield [
+            _xlsx_cell(written, value)
+            for written, value in zip(written_row, cached_row, strict=True)
+        ]
+
+
+def _load_xlsx(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool) -> _Table:
+    """The first visible worksheet that has a non-blank row.
+
+    The workbook is read in streaming mode with formulas (to find dangerous ones) and, when it
+    has any formula, a second time with the results Excel cached on save (to audit benign
+    formulas by value).
+    """
+    workbooks = []
+    try:
+        views = (False, True) if _has_formula_elements(content) else (False,)
+        for data_only in views:
+            workbooks.append(
+                load_workbook(io.BytesIO(content), read_only=True, data_only=data_only)
+            )
+    except Exception as exc:  # openpyxl raises many types (KeyError, XML and zip errors)
+        for workbook in workbooks:
+            workbook.close()
+        raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
+    formula_book = workbooks[0]
+    cached_sheets: Sequence[Any] = (
+        workbooks[1].worksheets if len(workbooks) == 2 else [None] * len(formula_book.worksheets)
+    )
+    try:
+        for sheet, cached_sheet in zip(formula_book.worksheets, cached_sheets, strict=True):
+            if sheet.sheet_state != "visible":
+                continue
+            # The declared <dimension> may be stale (rows past it would be dropped) or huge
+            # (every row would be padded to it); read the cells that actually exist instead.
+            sheet.reset_dimensions()
+            cached_rows = None
+            if cached_sheet is not None:
+                cached_sheet.reset_dimensions()
+                cached_rows = cached_sheet.iter_rows(values_only=True)
+            rows = _xlsx_rows(
+                sheet.iter_rows(values_only=True), cached_rows, max_columns=max_columns
+            )
+            table = _collect(
+                rows, sheet.title, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo
+            )
+            if table is not None:
+                return table
+    except SpreadsheetAuditError:
+        raise
+    except Exception as exc:
+        raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
+    finally:
+        for workbook in workbooks:
+            workbook.close()
+    raise SpreadsheetAuditError(NO_VISIBLE_SHEET_MESSAGE)
+
+
+# --- Cell interpretation -----------------------------------------------------------------------
+
+
+def _parse_number(text: str) -> float | None:
+    """Ledger number text: signs, currency, thousands commas, (parentheses), %, '-' as zero."""
+    text = text.strip()
+    if text in _LEDGER_ZERO:
+        return 0.0
+    negate = False
+    if parenthesized := _PARENTHESIZED.fullmatch(text):
+        text, negate = parenthesized["inner"].strip(), True
+    match = _NUMBER.fullmatch(text)
+    if match is None or (negate and match["sign"]):
+        return None
+    value = float(match["digits"].replace(",", "") + (match["exponent"] or ""))
+    if match["percent"]:
+        value /= 100
+    if (match["sign"] == "-") != negate:
+        value = -value
+    return value if math.isfinite(value) else None
+
+
+def _to_number(cell: object) -> float | None:
+    if isinstance(cell, bool):
+        return None
+    if isinstance(cell, int | float):
+        value = float(cell)
+        return value if math.isfinite(value) else None
+    if isinstance(cell, str):
+        return _parse_number(cell)
+    return None
+
+
+def _is_boolean(cell: object) -> bool:
+    return isinstance(cell, bool) or (
+        isinstance(cell, str) and cell.strip().lower() in _BOOLEAN_TEXT
+    )
+
+
+def _is_datetime(cell: object) -> bool:
+    if isinstance(cell, datetime | date | time):
+        return True
+    if not isinstance(cell, str):
+        return False
+    try:
+        datetime.fromisoformat(cell.strip())
+    except ValueError:
+        return False
+    return True
+
+
+def _is_formula(cell: object) -> bool:
+    """A FORMULA_INJECTION cell; inert XLSX text (benign `=` formulas) never is."""
+    return isinstance(cell, str) and not isinstance(cell, _InertText) and is_formula_injection(cell)
+
+
+def _normalized(cell: object) -> object:
+    """Comparison key for duplicates and unique counts (text is compared trimmed)."""
+    if isinstance(cell, str):
+        return cell.strip()
+    if isinstance(cell, bool):
+        return ("bool", cell)  # keep TRUE apart from 1
+    if isinstance(cell, int | float):
+        return float(cell)
+    return cell
+
+
+def _display(cell: object) -> str:
+    if isinstance(cell, str):
+        return cell.strip()
+    if isinstance(cell, bool):
+        return "TRUE" if cell else "FALSE"
+    if isinstance(cell, float) and cell.is_integer() and abs(cell) < 1e15:
+        return str(int(cell))
+    if isinstance(cell, datetime | date | time):
+        return cell.isoformat()
+    return str(cell)
+
+
+def _observed(text: str) -> str:
+    return neutralize_formula_value(text[:MAX_OBSERVED_CHARS])
+
+
+def _finite(value: float | np.floating[Any]) -> float | None:
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _json_safe(details: dict[str, Any]) -> dict[str, Any]:
+    """PostgreSQL JSONB rejects NaN and Infinity; they are stored as null."""
+    return {
+        key: (None if isinstance(value, float) and not math.isfinite(value) else value)
+        for key, value in details.items()
+    }
+
+
+# --- Columns -----------------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class _Column:
+    index: int
+    name: str
+    raw_name: str
+    inferred_type: ColumnInferredType
+    missing_count: int
+    non_null_count: int  # includes formula cells
+    unique_count: int
+    # NUMERIC columns only, in row order: the parsed values and their 1-based rows.
+    numeric_values: np.ndarray[Any, np.dtype[np.float64]]
+    numeric_rows: np.ndarray[Any, np.dtype[np.int64]]
+
+
+def _infer_type(values: list[object], non_null_count: int) -> ColumnInferredType:
+    """`values` are the non-missing cells that are not formulas."""
+    if non_null_count == 0:
+        return "EMPTY"
+    if not values:  # only formula cells, which are text
+        return "CATEGORICAL"
+    if all(_to_number(cell) is not None for cell in values):
+        return "NUMERIC"
+    if all(_is_boolean(cell) for cell in values):
+        return "BOOLEAN"
+    if all(_is_datetime(cell) for cell in values):
+        return "DATETIME"
+    return "CATEGORICAL"
+
+
+def _build_column(table: _Table, index: int, name: str) -> _Column:
+    """Formula-first: formula cells are excluded before typing and numeric coercion."""
+    values: list[object] = []
+    value_rows: list[int] = []
+    unique: set[object] = set()
+    missing = formulas = 0
+    for row_index, row in enumerate(table.rows, start=1):
+        cell = row[index]
+        if _is_missing(cell):
+            missing += 1
+            continue
+        unique.add(_normalized(cell))
+        if _is_formula(cell):
+            formulas += 1
+        else:
+            values.append(cell)
+            value_rows.append(row_index)
+    inferred = _infer_type(values, len(values) + formulas)
+    if inferred == "NUMERIC":
+        numeric_values = np.fromiter(
+            (_to_number(cell) for cell in values), dtype=np.float64, count=len(values)
+        )
+        numeric_rows = np.array(value_rows, dtype=np.int64)
+    else:
+        numeric_values, numeric_rows = np.empty(0), np.empty(0, dtype=np.int64)
+    return _Column(
+        index=index,
+        name=name,
+        raw_name=header_text(table.raw_headers[index]),
+        inferred_type=inferred,
+        missing_count=missing,
+        non_null_count=len(values) + formulas,
+        unique_count=len(unique),
+        numeric_values=numeric_values,
+        numeric_rows=numeric_rows,
+    )
+
+
+def _profile(column: _Column, row_count: int) -> ColumnProfile:
+    stats: dict[str, float | None] = dict.fromkeys(
+        ("mean", "median", "std_dev", "min_value", "max_value", "iqr", "mad")
+    )
+    values = column.numeric_values
+    if values.size:
+        with np.errstate(all="ignore"):
+            median = np.median(values)
+            q1, q3 = np.percentile(values, [25, 75], method="linear")
+            stats = {
+                "mean": _finite(values.mean()),
+                "median": _finite(median),
+                "std_dev": _finite(values.std(ddof=1)) if values.size > 1 else None,
+                "min_value": _finite(values.min()),
+                "max_value": _finite(values.max()),
+                "iqr": _finite(q3 - q1),
+                "mad": _finite(np.median(np.abs(values - median))),
+            }
+    return ColumnProfile(
+        name=column.name,
+        raw_name=column.raw_name,
+        inferred_type=column.inferred_type,
+        non_null_count=column.non_null_count,
+        missing_count=column.missing_count,
+        missing_ratio=column.missing_count / row_count,
+        unique_count=column.unique_count,
+        **stats,
+    )
+
+
+# --- Formula and missing-value findings --------------------------------------------------------
+
+
+def _cell_findings(table: _Table, columns: list[_Column]) -> Iterator[Finding]:
+    """FORMULA_INJECTION (headers and cells) and MISSING_VALUE, generated row by row."""
+    for column in columns:
+        raw_text = column.raw_name
+        if is_formula_injection(raw_text):
+            yield Finding(
+                anomaly_type="FORMULA_INJECTION",
+                severity="CRITICAL",
+                row_index=None,
+                column_name=column.name,
+                observed_value=_observed(raw_text),
+                expected_or_threshold="Plain header (no leading =, +, - or @)",
+                details=None,
+            )
+        if column.inferred_type == "EMPTY":
+            # One column-level finding instead of one per row.
+            yield Finding(
+                anomaly_type="MISSING_VALUE",
+                severity="LOW",
+                row_index=None,
+                column_name=column.name,
+                observed_value=f"0 of {len(table.rows)} rows have a value",
+                expected_or_threshold="At least one value",
+                details={"missing_count": len(table.rows)},
+            )
+    scanned = [column for column in columns if column.inferred_type != "EMPTY"]
+    for row_index, row in enumerate(table.rows, start=1):
+        for column in scanned:
+            cell = row[column.index]
+            if _is_missing(cell):
+                yield Finding(
+                    anomaly_type="MISSING_VALUE",
+                    severity="LOW",
+                    row_index=row_index,
+                    column_name=column.name,
+                    observed_value="(blank)",
+                    expected_or_threshold="A value",
+                    details=None,
+                )
+            elif _is_formula(cell):
+                yield Finding(
+                    anomaly_type="FORMULA_INJECTION",
+                    severity="CRITICAL",
+                    row_index=row_index,
+                    column_name=column.name,
+                    observed_value=_observed(str(cell)),
+                    expected_or_threshold=_FORMULA_EXPECTATION,
+                    details=None,
+                )
+
+
+# --- Benford's Law -----------------------------------------------------------------------------
+
+
+def _has_constant_nonzero_step(values: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
+    steps = np.diff(values)
+    # Relative tolerance only: with an absolute one, float noise in a constant column (a first
+    # step of 4e-15, then zeros) would read as a sequence.
+    return steps.size > 0 and steps[0] != 0 and bool(np.allclose(steps, steps[0], atol=0.0))
+
+
+def _is_arithmetic_sequence(sample: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
+    """Constant non-zero steps in row order, or across the sorted values when nearly all unique."""
+    if _has_constant_nonzero_step(sample):
+        return True
+    unique = np.unique(sample)
+    return unique.size / sample.size >= BENFORD_SEQUENCE_UNIQUE_RATIO and (
+        _has_constant_nonzero_step(unique)
+    )
+
+
+def _benford_ineligible(column: _Column, sample: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
+    """Too few values, an identifier/date header, or a sequence such as 1000, 1001, 1002..."""
+    if sample.size < BENFORD_MIN_SAMPLE_SIZE:
+        return True
+    if _header_tokens(column.name) & (IDENTIFIER_TOKENS | TEMPORAL_TOKENS):
+        return True
+    return _is_arithmetic_sequence(sample)
+
+
+def _benford(column: _Column) -> tuple[BenfordColumnAnalysis, Finding | None]:
+    positive = column.numeric_values[column.numeric_values > 0]
+    sample = [float(v) for v in positive]
+    size = len(sample)
+    counts = [0] * 9
+    for value in sample:
+        counts[leading_digit(value) - 1] += 1
+    distribution = [
+        BenfordDigitStat(
+            digit=digit,
+            observed_count=count,
+            observed_ratio=count / size if size else 0.0,
+            expected_ratio=expected,
+            expected_count=size * expected,
+        )
+        for digit, (count, expected) in enumerate(
+            zip(counts, BENFORD_EXPECTED_RATIOS, strict=True), start=1
+        )
+    ]
+    if _benford_ineligible(column, positive):
+        # The schema has no separate status for these, so all are INSUFFICIENT_SAMPLE_SIZE.
+        analysis = BenfordColumnAnalysis(
+            column_name=column.name,
+            eligible=False,
+            sample_size=size,
+            chi_square=None,
+            p_value=None,
+            critical_value=BENFORD_CRITICAL_VALUE,
+            conforms=None,
+            status="INSUFFICIENT_SAMPLE_SIZE",
+            digit_distribution=distribution,
+        )
+        return analysis, None
+
+    chi_square = 0.0
+    for count, expected in zip(counts, BENFORD_EXPECTED_RATIOS, strict=True):
+        expected_count = size * expected
+        chi_square += (count - expected_count) ** 2 / expected_count
+    p_value = benford_p_value(chi_square)
+    violation = chi_square > BENFORD_CRITICAL_VALUE
+    analysis = BenfordColumnAnalysis(
+        column_name=column.name,
+        eligible=True,
+        sample_size=size,
+        chi_square=chi_square,
+        p_value=p_value,
+        critical_value=BENFORD_CRITICAL_VALUE,
+        conforms=not violation,
+        status="VIOLATION" if violation else "CONFORMS",
+        digit_distribution=distribution,
+    )
+    if not violation:
+        return analysis, None
+    finding = Finding(
+        anomaly_type="BENFORD_VIOLATION",
+        severity="HIGH" if chi_square > BENFORD_HIGH_CRITICAL_VALUE else "MEDIUM",
+        row_index=None,
+        column_name=column.name,
+        observed_value=f"chi_square={chi_square:.4f}, p_value={p_value:.4g}",
+        expected_or_threshold=(
+            f"chi_square <= {BENFORD_CRITICAL_VALUE} "
+            f"(alpha = 0.05, df = {BENFORD_DEGREES_OF_FREEDOM})"
+        ),
+        details={
+            "chi_square": chi_square,
+            "p_value": p_value,
+            "sample_size": size,
+            "critical_value": BENFORD_CRITICAL_VALUE,
+            "degrees_of_freedom": BENFORD_DEGREES_OF_FREEDOM,
+            "observed_counts": counts,
+        },
+    )
+    return analysis, finding
+
+
+# --- Outliers ----------------------------------------------------------------------------------
+
+
+def _cell_text(table: _Table, column: _Column, position: int) -> str:
+    return _display(table.rows[int(column.numeric_rows[position]) - 1][column.index])
+
+
+def _iqr_outliers(table: _Table, column: _Column) -> Iterator[Finding]:
+    values = column.numeric_values
+    if values.size < IQR_MIN_VALUES:
+        return
+    with np.errstate(all="ignore"):
+        q1, q3 = (float(q) for q in np.percentile(values, [25, 75], method="linear"))
+        iqr = q3 - q1
+        if not (math.isfinite(iqr) and iqr > 0):
+            return
+        lower, upper = q1 - IQR_INNER_FENCE * iqr, q3 + IQR_INNER_FENCE * iqr
+        outer_lower, outer_upper = q1 - IQR_OUTER_FENCE * iqr, q3 + IQR_OUTER_FENCE * iqr
+    for position in np.flatnonzero((values < lower) | (values > upper)):
+        value = float(values[position])
+        yield Finding(
+            anomaly_type="OUTLIER_IQR",
+            severity="HIGH" if value < outer_lower or value > outer_upper else "MEDIUM",
+            row_index=int(column.numeric_rows[position]),
+            column_name=column.name,
+            observed_value=_observed(_cell_text(table, column, int(position))),
+            expected_or_threshold=f"Within [{_display(lower)}, {_display(upper)}]",
+            details=_json_safe(
+                {
+                    "value": value,
+                    "q1": q1,
+                    "q3": q3,
+                    "iqr": iqr,
+                    "iqr_lower": lower,
+                    "iqr_upper": upper,
+                    "outer_lower": outer_lower,
+                    "outer_upper": outer_upper,
+                }
+            ),
+        )
+
+
+def _zscore_outliers(table: _Table, column: _Column) -> Iterator[Finding]:
+    values = column.numeric_values
+    if values.size < MODIFIED_Z_MIN_VALUES:
+        return
+    with np.errstate(all="ignore"):
+        median = float(np.median(values))
+        mad = float(np.median(np.abs(values - median)))
+        if mad > 0:
+            scores = MODIFIED_Z_CONSTANT * (values - median) / mad
+            threshold, high = MODIFIED_Z_THRESHOLD, MODIFIED_Z_HIGH
+            context: dict[str, Any] = {"median": median, "mad": mad}
+            score_key = "modified_z_score"
+        else:
+            std = float(values.std(ddof=1))
+            if not (math.isfinite(std) and std > 0):
+                return
+            mean = float(values.mean())
+            scores = (values - mean) / std
+            threshold, high = STANDARD_Z_THRESHOLD, STANDARD_Z_HIGH
+            context = {"method": "standard_zscore_fallback", "mean": mean, "std_dev": std}
+            score_key = "z_score"
+        flagged = np.flatnonzero(np.abs(scores) > threshold)
+    for position in flagged:
+        score = float(scores[position])
+        yield Finding(
+            anomaly_type="OUTLIER_MODIFIED_ZSCORE",
+            severity="HIGH" if abs(score) > high else "MEDIUM",
+            row_index=int(column.numeric_rows[position]),
+            column_name=column.name,
+            observed_value=_observed(_cell_text(table, column, int(position))),
+            expected_or_threshold=f"|{score_key}| <= {threshold}",
+            details=_json_safe({"value": float(values[position]), score_key: score, **context}),
+        )
+
+
+# --- Duplicates --------------------------------------------------------------------------------
+
+
+def _group_repeats(keys: Iterable[tuple[int, object]]) -> dict[object, list[int]]:
+    """Rows per repeated key (first occurrence included); unique keys cost no list."""
+    first_row: dict[object, int] = {}
+    repeats: dict[object, list[int]] = {}
+    for row_index, key in keys:
+        first = first_row.setdefault(key, row_index)
+        if first != row_index:
+            repeats.setdefault(key, [first]).append(row_index)
+    return repeats
+
+
+def _exact_duplicates(normalized_rows: list[tuple[object, ...]]) -> Iterator[Finding]:
+    groups = _group_repeats(enumerate(normalized_rows, start=1))
+    for rows in groups.values():
+        first = rows[0]
+        for row_index in rows[1:]:
+            yield Finding(
+                anomaly_type="DUPLICATE_EXACT",
+                severity="MEDIUM",
+                row_index=row_index,
+                column_name=None,
+                observed_value=f"Same values as row {first} in every column",
+                expected_or_threshold="Unique row",
+                details={
+                    "first_row_index": first,
+                    "group_size": len(rows),
+                    "duplicate_row_indices": rows[:MAX_LISTED_DUPLICATE_ROWS],
+                },
+            )
+
+
+def _header_tokens(name: str) -> set[str]:
+    return {token.lower() for token in _HEADER_TOKEN.findall(name)}
+
+
+def _resolve_key_columns(requested: list[str] | None, columns: list[_Column]) -> list[str]:
+    """Caller names (sanitized, then raw header text) first; otherwise inferred key columns.
+
+    There is no further fallback: without identifier-named columns no key is used.
+    """
+    names = [column.name for column in columns]
+    by_raw: dict[str, str] = {}
+    for column in columns:
+        by_raw.setdefault(column.raw_name, column.name)
+    chosen: list[str] = []
+    for name in requested or []:
+        match = name if name in names else by_raw.get(name)
+        if match is not None and match not in chosen:
+            chosen.append(match)
+    if chosen:
+        return chosen
+    return [column.name for column in columns if _is_inferred_key(column)]
+
+
+def _is_inferred_key(column: _Column) -> bool:
+    """An identifier-named column that is not a date/period, flag, empty, or decimal measure.
+
+    `invoice_date` is not a key, so a re-billed invoice with a new date is still a partial
+    duplicate. A NUMERIC column holding fractions is a measure, not a key ("non-float").
+    """
+    tokens = _header_tokens(column.name)
+    return (
+        bool(tokens & IDENTIFIER_TOKENS)
+        and not tokens & TEMPORAL_TOKENS
+        and column.inferred_type not in NON_KEY_TYPES
+        and not _holds_fractions(column)
+    )
+
+
+def _holds_fractions(column: _Column) -> bool:
+    return column.inferred_type == "NUMERIC" and not bool(
+        np.all(np.mod(column.numeric_values, 1) == 0)
+    )
+
+
+def _partial_duplicates(
+    table: _Table,
+    normalized_rows: list[tuple[object, ...]],
+    columns: list[_Column],
+    key_columns: list[str],
+) -> Iterator[Finding]:
+    positions = [[column.name for column in columns].index(name) for name in key_columns]
+    keyed = (
+        (row_index, tuple(normalized_rows[row_index - 1][p] for p in positions))
+        for row_index, row in enumerate(table.rows, start=1)
+        if not any(_is_missing(row[p]) for p in positions)
+    )
+    for rows in _group_repeats(keyed).values():
+        # Exact copies of an earlier row in the group are already DUPLICATE_EXACT findings.
+        distinct: list[int] = []
+        seen: set[tuple[object, ...]] = set()
+        for row_index in rows:
+            full_row = normalized_rows[row_index - 1]
+            if full_row not in seen:
+                seen.add(full_row)
+                distinct.append(row_index)
+        if len(distinct) < 2:
+            continue
+        first = distinct[0]
+        key_text = ", ".join(
+            f"{name}={_display(table.rows[first - 1][p])}"
+            for name, p in zip(key_columns, positions, strict=True)
+        )
+        for row_index in distinct[1:]:
+            yield Finding(
+                anomaly_type="DUPLICATE_PARTIAL",
+                severity="HIGH",
+                row_index=row_index,
+                column_name=None,
+                observed_value=_observed(key_text),
+                expected_or_threshold=f"Unique key (first seen at row {first})",
+                details={
+                    "first_row_index": first,
+                    "group_size": len(distinct),
+                    "duplicate_row_indices": distinct[:MAX_LISTED_DUPLICATE_ROWS],
+                    "key_columns": key_columns,
+                },
+            )
+
+
+# --- Entry point -------------------------------------------------------------------------------
+
+
+def audit_spreadsheet(
+    content: bytes,
+    file_format: AuditFileFormat,
+    *,
+    max_rows: int,
+    is_demo: bool,
+    max_columns: int = 100,
+    key_columns: list[str] | None = None,
+    max_persisted_anomalies: int = 1_000,
+) -> AuditOutcome:
+    """Audit one spreadsheet. Raises `SpreadsheetAuditError` with a user-safe message."""
+    loader = _load_csv if file_format == "CSV" else _load_xlsx
+    table = loader(content, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo)
+    headers = sanitize_headers(table.raw_headers)
+    row_count = len(table.rows)
+    columns = [_build_column(table, index, name) for index, name in enumerate(headers)]
+    numeric = [column for column in columns if column.inferred_type == "NUMERIC"]
+
+    benford_analyses: list[BenfordColumnAnalysis] = []
+    benford_findings: list[Finding] = []
+    for column in numeric:
+        analysis, violation = _benford(column)
+        benford_analyses.append(analysis)
+        if violation is not None:
+            benford_findings.append(violation)
+
+    normalized_rows = [tuple(_normalized(cell) for cell in row) for row in table.rows]
+    keys = _resolve_key_columns(key_columns, columns)
+    if not 1 <= len(keys) < len(columns):
+        keys = []
+
+    findings = itertools.chain(
+        _cell_findings(table, columns),
+        benford_findings,
+        *(_iqr_outliers(table, column) for column in numeric),
+        *(_zscore_outliers(table, column) for column in numeric),
+        _exact_duplicates(normalized_rows),
+        _partial_duplicates(table, normalized_rows, columns, keys) if keys else (),
+    )
+    counts_by_type: Counter[str] = Counter()
+    counts_by_severity: Counter[str] = Counter()
+
+    def counted(stream: Iterable[Finding]) -> Iterator[Finding]:
+        for finding in stream:
+            counts_by_type[finding.anomaly_type] += 1
+            counts_by_severity[finding.severity] += 1
+            yield finding
+
+    # Same result as sorting everything and slicing (heapq.nsmallest is stable and the rank key
+    # is total), but holds only `max_persisted_anomalies` findings at a time.
+    persisted = heapq.nsmallest(max_persisted_anomalies, counted(findings), key=_rank_key)
+    total = sum(counts_by_type.values())
+
+    summary = AuditMetadataSummary(
+        sheet_name=table.sheet_name,
+        sanitized_headers=headers,
+        key_columns_used=keys,
+        total_detected_anomalies=total,
+        persisted_anomaly_count=len(persisted),
+        anomaly_counts_by_type={t: counts_by_type[t] for t in get_args(AnomalyType)},
+        anomaly_counts_by_severity={
+            s: counts_by_severity[s] for s in reversed(get_args(AnomalySeverity))
+        },
+        columns=[_profile(column, row_count) for column in columns],
+        benford_analyses=benford_analyses,
+    )
+    return AuditOutcome(
+        row_count=row_count,
+        column_count=len(columns),
+        total_anomalies=total,
+        anomalies=persisted,
+        metadata_summary=summary,
+    )

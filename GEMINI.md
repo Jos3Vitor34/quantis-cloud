@@ -2,7 +2,7 @@
 
 **Status**: Active | **Methodology**: Spec-Driven Development (SDD) & Strict Red-Green-Refactor TDD  
 **Constitution Version**: `1.0.0` ([`.specify/memory/constitution.md`](.specify/memory/constitution.md))  
-**Active Feature**: `001-auth-and-demo-session` ([`specs/001-auth-and-demo-session/`](specs/001-auth-and-demo-session/))
+**Active Feature**: `002-spreadsheet-audit-engine` ([`specs/002-spreadsheet-audit-engine/`](specs/002-spreadsheet-audit-engine/), branch `feat/002-spreadsheet-ingestion`)
 
 ---
 
@@ -29,7 +29,7 @@ All specifications, architectural plans, and code contributions MUST strictly ad
 
 1. **Strict English Policy & Code Quality (Principle I)**:
    - 100% of repository artifacts (code, identifiers, DB schemas, OpenAPI specs, commit messages, comments, tests, UI text, and documentation) MUST be written in English.
-   -Note: [`.agents/rules`](.agents/rules) and [`.gitignore`](.gitignore) currently contain Portuguese comments that should be normalized to English when touched.
+   - Note: [`.agents/rules`](.agents/rules) and [`.gitignore`](.gitignore) currently contain Portuguese comments that should be normalized to English when touched.
    - **Backend Gates**: `ruff check .`, `ruff format --check .`, `mypy app tests`, and strict Pydantic v2 (`.model_dump()`, never deprecated v1 `.dict()`).
    - **Frontend Gates**: `npm run lint` (`eslint`) and `npx tsc --noEmit`.
 2. **Contract-First Spec-Driven Development (Principle II)**:
@@ -38,8 +38,8 @@ All specifications, architectural plans, and code contributions MUST strictly ad
 3. **Test-First Red-Green-Refactor TDD (Principle III — NON-NEGOTIABLE)**:
    - Contract, unit, and integration tests (`pytest` / `vitest`) MUST be written and verified to fail (**Red**) before implementing business or endpoint logic (**Green**), followed by cleanup (**Refactor**).
 4. **AI Role Separation & Execution Boundaries (Principle IV)**:
-   - **Antigravity Gemini (`agy` - Architect & Planner)**: Operates with **GitHub Spec Kit** (`.specify/`). Exclusively owns specifications (`specs/`), data domain models (`specs/domain.md`), OpenAPI schemas (`specs/openapi.yaml`), task generation (`tasks.md`), GCP IAM/infrastructure policies, and architectural/contract audit reviews. Never writes application code in `backend/` or `frontend/`.
-   - **Claude Code (`claude` - Builder & Executor)**: Operates with the **Superpowers framework** following strict Red-Green-Refactor TDD. Consumes specs in read-only mode from `specs/` and `.specify/`. Exclusively owns terminal workflows, test implementations (`tests/`), FastAPI/React business logic, and code review/quality verification passes. Never modifies specifications or constitutional files directly.
+   - **Antigravity Gemini (`agy` Architect & Planner)**: Operates with **GitHub Spec Kit** (`.specify/`) and leverages configured **Global Agent Skills** (`~/.gemini/antigravity-cli/skills/`). Exclusively owns specifications (`specs/`), data domain models (`specs/domain.md`), OpenAPI schemas (`specs/openapi.yaml`), task generation (`tasks.md`), GCP IAM/infrastructure policies, and architectural/contract audit reviews. Never writes application code in `backend/` or `frontend/`.
+   - **Claude Code (`claude` Builder & Executor)**: Operates with the **Superpowers framework** following strict Red-Green-Refactor TDD. Consumes specs in read-only mode from `specs/` and `.specify/`. Exclusively owns terminal workflows, test implementations (`tests/`), FastAPI/React business logic, and code review/quality verification passes. Never modifies specifications or constitutional files directly.
 5. **Security by Design (Principle V — NON-NEGOTIABLE)**:
    - **Zero Hardcoded Secrets**: Local `.env` is git-ignored; `.env.example` is versioned; production secrets are injected from GCP Secret Manager via `pydantic-settings`.
    - **Authentication & Cryptography**: Passwords hashed exclusively with Argon2id (`pwdlib[argon2]`, `time_cost=3`, `memory_cost=65536`, `parallelism=4`). Short-lived `HS256` JWT access tokens (15m default) paired with opaque 384-bit refresh tokens (`secrets.token_urlsafe(48)`) persisted only as SHA-256 hex digests (`token_hash`) with single-use rotation (`revoked_at`).
@@ -52,7 +52,25 @@ All specifications, architectural plans, and code contributions MUST strictly ad
 
 ---
 
-## 3. Canonical Monorepo Structure
+## 3. Global Agent Skills & Tooling Infrastructure
+
+Antigravity operates with centralized **Global Skills** installed at `~/.gemini/antigravity-cli/skills/` (and mirrored in `~/.gemini/config/skills/`). Gemini MUST proactively invoke or reference these standardized skills for specialized architectural design, security audits, and code verification:
+
+| Skill Identifier | Scope / Directory | Primary Responsibility & Trigger Scenarios |
+| :--- | :--- | :--- |
+| **`fastapi-async-review`** | Global (`~/.gemini/antigravity-cli/skills/fastapi-async-review/`) | Dedicated FastAPI, SQLAlchemy 2.0 Async, and Pydantic v2 review. Enforces non-blocking event loop discipline, prevents `MissingGreenlet` via eager loading (`selectinload`/`joinedload`), and validates `model_config = ConfigDict(from_attributes=True)`. |
+| **`security-audit`** / **`security-audit-reviewer`** | Global (`~/.gemini/antigravity-cli/skills/security-audit/`) | Deep OWASP API Top 10 auditing, taint analysis, secret detection, broken object level authorization (BOLA/IDOR), and tenant boundary isolation. |
+| **`code-review`** | Global (`~/.gemini/antigravity-cli/skills/code-review/`) | General pull request and `git diff` review. Categorizes findings into `[BLOCKER]`, `[WARNING]`, and `[NIT]` with concrete replacement code blocks. |
+| **`data-model-architect`** | Global (`~/.gemini/antigravity-cli/skills/data-model-architect/`) | Relational domain modeling, PostgreSQL index strategies, Alembic migration compatibility, and state transition validation. |
+| **`gcp-infra-iam-spec`** | Global (`~/.gemini/antigravity-cli/skills/gcp-infra-iam-spec/`) | Least-privilege IAM binding specs, Cloud Run service account permissions, GCS signed URL v4 policies, and GCP FinOps compliance. |
+| **`spec-feature-architect`** | Global (`~/.gemini/antigravity-cli/skills/spec-feature-architect/`) | Spec-Driven Development (SDD) orchestration. Drafts and refines `spec.md`, `plan.md`, `research.md`, and `data-model.md` before executor handoff. |
+| **`vertex-prompt-engineer`** | Global (`~/.gemini/antigravity-cli/skills/vertex-prompt-engineer/`) | Designs deterministic Vertex AI system prompts, few-shot examples, and Pydantic Structured Output schemas for the AI Advisor layer. |
+
+> **Note on Project Skills**: The workspace directory `.agents/skills/` may hold project-specific Spec Kit workflows (e.g., `speckit-*`, `spec-verifier`), while reusable cross-cutting skills are executed globally.
+
+---
+
+## 4. Canonical Monorepo Structure
 
 ```text
 quantis-cloud/
@@ -62,25 +80,36 @@ quantis-cloud/
 │   └── skills/                # Spec Kit agent skills configured for Claude Code
 ├── .agents/
 │   ├── rules                  # Context7 MCP lookup enforcement rules
-│   └── skills/                # Spec Kit & custom architectural skills (data-model-architect, gcp-infra-iam-spec, security-audit-reviewer, spec-feature-architect, spec-verifier, vertex-prompt-engineer)
+│   └── skills/                # Project-specific Spec Kit & workflow skills
 ├── .specify/                  # Spec Kit configuration, scripts, templates, and constitution.md
 ├── specs/                     # Single Source of Truth
-│   ├── domain.md              # Canonical domain entities & invariants (User, RefreshToken, etc.)
+│   ├── domain.md              # Canonical domain entities & invariants (User, RefreshToken, AuditJob, Anomaly)
 │   ├── openapi.yaml           # Canonical OpenAPI 3.1 REST contract
-│   └── 001-auth-and-demo-session/
-│       ├── spec.md            # Feature 001 requirements, user stories, & clarifications
+│   ├── 001-auth-and-demo-session/
+│   │   ├── spec.md            # Feature 001 requirements, user stories, & clarifications
+│   │   ├── plan.md            # Technical architecture, structure, & Constitution check
+│   │   ├── research.md        # Phase 0 architectural & security decisions
+│   │   ├── data-model.md      # ERD, table definitions, state machines, & validation rules
+│   │   ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
+│   │   ├── tasks.md           # 53 dependency-ordered TDD implementation tasks (T001–T051 + T039a–b)
+│   │   ├── checklists/
+│   │   │   └── requirements.md
+│   │   └── contracts/
+│   │       └── openapi.yaml   # Feature 001 OpenAPI 3.1 contract (subset of specs/openapi.yaml)
+│   └── 002-spreadsheet-audit-engine/
+│       ├── spec.md            # Feature 002 requirements, user stories, & clarifications
 │       ├── plan.md            # Technical architecture, structure, & Constitution check
-│       ├── research.md        # Phase 0 architectural & security decisions
-│       ├── data-model.md      # ERD, table definitions, state machines, & validation rules
+│       ├── research.md        # Phase 0 statistical & ingestion security decisions
+│       ├── data-model.md      # ERD, AuditJob & Anomaly tables, & validation rules
 │       ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
-│       ├── tasks.md           # 51 dependency-ordered TDD implementation tasks (T001–T051)
+│       ├── tasks.md           # 47 dependency-ordered TDD implementation tasks (T001–T043 + T022a–b + T029a–b)
 │       ├── checklists/
 │       │   └── requirements.md
 │       └── contracts/
-│           └── openapi.yaml   # Feature 001 OpenAPI 3.1 contract (mirrored in specs/openapi.yaml)
-├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Phases 1–3 complete)
-├── frontend/                  # React + TypeScript + Vite + Tailwind (Phases 1–3 complete)
-├── sample_data/               # (Planned) Datasets with intentional anomalies for demo/tests
+│           └── openapi.yaml   # Feature 002 OpenAPI 3.1 contract (mirrored in specs/openapi.yaml)
+├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Features 001 & 002 complete)
+├── frontend/                  # React + TypeScript + Vite + Tailwind (Features 001 & 002 complete)
+├── sample_data/               # Reference datasets with intentional anomalies for demo/tests
 ├── .env.example               # Environment variables template
 ├── .pre-commit-config.yaml    # Gitleaks & Ruff hooks
 └── docker-compose.yml         # Local stack (API + Web + Local Postgres 16)
@@ -88,13 +117,13 @@ quantis-cloud/
 
 ---
 
-## 4. Current Project State & Progress Summary
+## 5. Current Project State & Progress Summary
 
 ### Completed Milestones (Spec Kit Design & Implementation Phases 1–4 for Feature `001-auth-and-demo-session`)
 - **Git Repository & Dual-Agent Tooling Initialized**:
   - Git repository initialized on `main` tracking governance, specifications, and multi-agent configuration.
   - Spec Kit (`v1.2.3`) initialized for both Antigravity (`agy`) under [`.agents/skills/`](.agents/skills/) and Claude Code (`claude`) under [`.claude/skills/`](.claude/skills/), with PowerShell helper scripts in [`.specify/scripts/powershell/`](.specify/scripts/powershell/).
-  - Custom Antigravity architectural & review skills provisioned in [`.agents/skills/`](.agents/skills/): `data-model-architect`, `gcp-infra-iam-spec`, `security-audit-reviewer`, `spec-feature-architect`, `spec-verifier`, and `vertex-prompt-engineer`.
+  - Centralized skills promoted to **Global Skills** under `~/.gemini/antigravity-cli/skills/` (`fastapi-async-review`, `security-audit`, `code-review`, `data-model-architect`, `gcp-infra-iam-spec`, `spec-feature-architect`, `vertex-prompt-engineer`).
   - Builder execution protocol established in [`CLAUDE.md`](CLAUDE.md), documenting role boundaries, contract digests, and pre-implementation environment checks.
   - Project Constitution (`v1.0.0`) ratified in [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
 - **Canonical Root Contracts Synchronized**:
@@ -105,32 +134,51 @@ quantis-cloud/
   - [`research.md`](specs/001-auth-and-demo-session/research.md) & [`plan.md`](specs/001-auth-and-demo-session/plan.md): Finalized decisions on `pwdlib[argon2]` (with `asyncio.Semaphore(2)` memory guard + `2.0s` acquisition timeout for 512 MiB Cloud Run instances), `PyJWT` (`HS256`, 15m TTL), SHA-256 hashed refresh tokens in JSON payloads, serverless instance-scoped sliding-window IP rate limiting (`max_keys=10_000` on `/demo` [10/hr/IP], `/register` [10/hr/IP], and `/login` [10/min/IP] using SHA-256 hashed IP behind Cloud Run GFE `X-Forwarded-For`), flag-based sample unlocking (`is_demo = true`), and post-MVP Neon Free Tier expired demo user cleanup.
   - [`data-model.md`](specs/001-auth-and-demo-session/data-model.md) & [`quickstart.md`](specs/001-auth-and-demo-session/quickstart.md): Complete ER diagrams, state transitions, Pydantic v2 validation rules, and local test/verification commands.
   - [`tasks.md`](specs/001-auth-and-demo-session/tasks.md): 53 actionable, dependency-ordered tasks (`T001`–`T051` + `T039a`–`T039b` Post-Phase 4 Hardening) organized across 6 phases.
-- **Completed Implementation Phases (`39 / 53` tasks completed)**:
+- **Completed Implementation Phases (`49 / 53` tasks completed)**:
   - **Phase 1: Setup (`T001`–`T006` — Complete)**: Monorepo scaffolding (`backend/`, `frontend/`), `.env.example`, `docker-compose.yml`, Dockerfiles, and `.pre-commit-config.yaml`.
   - **Phase 2: Foundational (`T007`–`T020` — Complete)**: `config.py`, `database.py`, `User` & `RefreshToken` SQLAlchemy 2.0 models, Alembic migration `0001`, `security.py` + unit tests, base Pydantic v2 schemas, `get_current_user` dependency, FastAPI app factory, `conftest.py`, and frontend `auth.ts` types.
   - **Phase 3: User Story 1 — 1-Click Recruiter Demo Login (`T021`–`T030`, P1 MVP — Complete & Signed Off)**: Contract, unit, and integration tests (`T021`–`T023`), sliding-window rate limiter (`T024`), `create_demo_session` (`T025`), `/demo` and `/me` endpoints (`T026`), and frontend Demo UI & tests (`T027`–`T030`).
   - **Phase 4: User Story 2 — Standard Registration & Login (`T031`–`T039`, P2 — Complete)**: Contract, unit, and integration tests (`T031`–`T033`), `UserRegisterRequest` & `UserLoginRequest` schemas (`T034`), `register_user` & `authenticate_user` (`T035`), `/register` & `/login` endpoints (`T036`), and frontend Register/Login UI & tests (`T037`–`T039`).
 
-### Active & Pending Work (Post-Phase 4 Hardening & Phases 5–6)
-- **Post-Phase 4 Hardening (`T039a`–`T039b` — Next Up)**:
-  - `T039a` (Red): Failing unit, contract, and integration tests for `/register` (`10/hr/IP`) and `/login` (`10/min/IP`) rate limiting (`429 AUTH_RATE_LIMITED`), `SlidingWindowRateLimiter` `max_keys=10_000` eviction, `_run_password_op` `2.0s` semaphore timeout (`429 AUTH_RATE_LIMITED`, `Retry-After: 5`), `UserLoginRequest.email` schema parity (`pattern: '^[^@\s]{1,64}@[^@\s]+$'`, no `format: email`), and sanitized `422` password error messages.
-  - `T039b` (Green/Refactor): Implement `AUTH_RATE_LIMITED`, rate limiters on `/register` and `/login`, semaphore timeout, `LoginEmail` pattern schema, and `string_pattern_mismatch` sanitization in `summarize_validation_errors`.
-- **Phase 5: User Story 3 — Session Renewal & Logout (`T040`–`T047`, P3)**: Red-phase tests (`T040`–`T042`) -> `RefreshRequest`/`LogoutRequest` schemas (`T043`) -> `refresh_session` & `logout_session` (`T044`) -> `/refresh` and `/logout` endpoints (`T045`) -> frontend 401 refresh interceptor & logout (`T046`–`T047`).
-- **Phase 6: Polish & Verification (`T048`–`T051`)**: Full OpenAPI parity check, `ruff`, `mypy`, `eslint`, `tsc --noEmit`, `pytest`, and `vitest` gates.
+  - **Post-Phase 4 Hardening (`T039a`–`T039b` — Complete)**: Rate limits on `/register` (`10/hr/IP`) and `/login` (`10/min/IP`) (`429 AUTH_RATE_LIMITED`), `SlidingWindowRateLimiter` `max_keys=10_000` eviction, `_run_password_op` `2.0s` semaphore timeout (`429 AUTH_RATE_LIMITED`, `Retry-After: 5`), `UserLoginRequest.email` schema parity (`pattern: '^[^@\s]{1,64}@[^@\s]+$'`, no `format: email`), and sanitized `422` password error messages (`string_pattern_mismatch` in `summarize_validation_errors`).
+  - **Phase 5: User Story 3 — Session Renewal & Logout (`T040`–`T047`, P3 — Complete)**:
+    - Backend (`T040`–`T045`): `RefreshRequest`/`LogoutRequest` (`refresh_token` 16–256 chars) in `schemas/auth.py`; `refresh_session` and `logout_session` in `auth_service.py`; `POST /auth/refresh` and `POST /auth/logout` (no access token required, body-only). The token row is read with `SELECT ... FOR UPDATE` (`populate_existing`), so concurrent presentations of one refresh token queue on the row lock: the first rotates it (old row `revoked_at` set, new row inserted, one transaction) and every other caller reads the committed `revoked_at` and gets `401 AUTH_TOKEN_REVOKED` (CWE-613 replay window closed; verified with 2- and 8-way concurrent tests on separate connections and against live `uvicorn`). Check order: unknown (`AUTH_TOKEN_INVALID`) -> revoked (`AUTH_TOKEN_REVOKED`) -> demo hour over (`AUTH_DEMO_SESSION_EXPIRED`) -> row expired (`AUTH_TOKEN_EXPIRED`). Demo refreshes reuse `demo_access_lifetime`/`new_demo_refresh_token` clamps. `issue_token_pair` now backs `authenticate_user` and `refresh_session`.
+    - **Decision on a gap in the spec**: `logout` of an already-revoked token returns `200` and keeps the original `revoked_at` (idempotent); only an unrecognized token is `401 AUTH_TOKEN_INVALID`. Failed refreshes never mutate the token row. `/refresh` and `/logout` are not rate limited (not in the spec).
+    - Frontend (`T046`–`T047`): `refreshSession`/`logoutSession` in `authApi.ts`; `AuthContext` replaces `endSession` with `signOut()` and adds `authorizedRequest(call)`: on a `401` (except `AUTH_DEMO_SESSION_EXPIRED`, which ends the session) it renews once and retries once. Concurrent `401`s share one in-flight renewal (refresh tokens are single use); a refused renewal (`401`) ends the session, an unreachable server keeps it. `signOut()` waits for an in-flight renewal, calls `POST /logout` with the newest refresh token, then clears state even if the call fails. `WorkspacePage` shows "Signing out…"/"Ending demo session…" while pending.
+
+### Active & Pending Work (Feature `002-spreadsheet-audit-engine`)
+- **Feature `001-auth-and-demo-session` (`T001`–`T051` + `T039a`–`T039b`)**: 100% Complete & Signed Off (53/53 tasks).
+- **Feature `002-spreadsheet-audit-engine` (`T001`–`T043` + `T022a`–`T022b` + `T029a`–`T029b`)**: 100% Complete & Signed Off (47/47 tasks).
+  - **Phase 1: Setup (`T001`–`T004` — Complete)**: Added `pandas`, `numpy`, `openpyxl`, `python-multipart`, `.env.example` audit defaults, `sample_data/demo_ledger_anomalies.csv`, and `/tmp/uploads` Docker configuration.
+  - **Phase 2: Foundational (`T005`–`T012` — Complete & Signed Off)**: Extended `Settings` (`backend/app/core/config.py`) with audit settings and demo-vs-standard cap validators, extended `ErrorCode` (`AUDIT_*`) and scoped `test_auth_openapi.py` to the `/api/v1/auth/*` slice, implemented `AuditJob` and `Anomaly` SQLAlchemy 2.0 models and Alembic migration `0002`, created 1:1 Pydantic v2 audit schemas (`backend/app/schemas/audit.py`), implemented `LocalStorageProvider` and `GCSStorageProvider` hook (`backend/app/services/storage_service.py`), and mirrored TypeScript interfaces in `frontend/src/types/audit.ts`.
+  - **Phase 3: User Story 1 — Tiered Spreadsheet Ingestion & Structural Validation (`T013`–`T022` + `T022a`–`T022b` — Complete & Signed Off)**: Implemented contract/unit/integration tests (`T013`–`T015`), `file_validator.py` (`T016`) with off-loop magic-byte/ZIP-bomb inspection and $O(N)$ case-preserving header deduplication, `UploadBodySizeGuard` (`upload_guard.py`) pre-auth streaming cap (`25 MB + 64 KiB`), `enforce_audit_upload_rate_limit` (`T017`, `20/hr/IP`), `create_audit_job` (`T018`) with orphan file cleanup on DB commit failure, `POST /api/v1/audits` (`T019`), `uploadAuditSpreadsheet` + `AuditUploadForm` (`T020`–`T022`), and Post-Phase 3 architectural sync (`T022a`–`T022b`).
+  - **Phase 4: User Story 2 — Deterministic Statistical Auditing Engine (`T023`–`T029` + `T029a`–`T029b` — Complete & Signed Off)**: Implemented `statistical_engine.py` (`T025`–`T027`: `ColumnProfile`, closed-form $df = 8$ Benford's Law, Tukey's IQR, MAD Modified Z-Score with $\text{MAD} = 0$ standard Z fallback, Exact & Partial Duplicates, and streamed `heapq.nsmallest` 1,000-row anomaly cap), `process_audit_job(job_id)` (`T028`), `BackgroundTasks` dispatch (`T029`), and the 6 Post-Phase 4 architectural rulings (`T029a`–`T029b`: tiered column caps `100`/`50`, temporal exclusion in inferred keys, Benford sequential/ID suppression, XLSX benign vs. dangerous formula handling, `AUDIT_WORKER_CONCURRENCY = 1`, and `csv.Sniffer` delimiter auto-detection).
+  - **Phase 5: User Story 3 — Fast Job Polling & Tenant-Isolated Audit Report Retrieval (`T030`–`T039` — Complete & Signed Off)**: Implemented contract/integration tests (`T030`–`T031`), idempotent demo sample seeding (`T032` in `demo_seed.py`), tenant-isolated service queries (`T033` with deferred JSONB columns on status/list queries and `COLLATE "C"` ordering), `GET /api/v1/audits*` endpoints (`T034`), frontend API client (`T035`), `BenfordChart` (`T036`), `AnomalyTable` (`T037`), `WorkspacePage` integration (`T038`), and `WorkspaceAuditFlow.test.tsx` (`T039`).
+  - **Phase 6: Polish & Cross-Cutting Concerns (`T040`–`T043` — Complete & Signed Off)**: Verified whole-API OpenAPI 3.1 parity (`test_audits_openapi.py` + `rate_limited_response` declaring `Retry-After` on all four `429` endpoints), resolved frontend polling timer nits (`checkNow` immediate check on "Check again" + `250ms` `act()` timer advancement in `WorkspaceAuditFlow.test.tsx`), standardized `127.0.0.1` Postgres loopback in `.env.example` and test harness (`~37s` suite execution), and passed all static analysis gates (`1,041` backend tests passing + `153` frontend tests passing) and live Quickstart Scenarios 1–3 (`p95 < 10ms` status polling).
+- **Next Active Phase**:
+  - Merge `feat/002-spreadsheet-ingestion` into `main` and begin Feature `003` specification (`AI Executive Advisor & Highlighted Excel Export` or Cloud Infrastructure/Webhook integration).
 
 ---
 
-## 5. Operational Guidelines for Future Sessions
+## 6. Operational Guidelines for Future Sessions
 
-1. **Mandatory Context7 Documentation Lookup ([`.agents/rules`](.agents/rules))**:
+1. **Mandatory Global Skills Orchestration**:
+   - For backend route reviews and async validation: invoke `fastapi-async-review`.
+   - For defensive security verification and authentication checks: invoke `security-audit` or `security-audit-reviewer`.
+   - For code diffs and PR quality assessments: invoke `code-review`.
+   - For domain schema updates or migrations: invoke `data-model-architect`.
+   - For Cloud Run, GCS, Secret Manager, or IAM policy updates: invoke `gcp-infra-iam-spec`.
+   - For new feature technical planning: invoke `spec-feature-architect`.
+   - For analytical executive reporting prompts: invoke `vertex-prompt-engineer`.
+2. **Mandatory Context7 Documentation Lookup ([`.agents/rules`](.agents/rules))**:
    - Whenever implementing or refactoring code involving **FastAPI**, **Pydantic v2**, **SQLAlchemy 2.0** (2.0 syntax, `select()`, `AsyncSession`, `Mapped`), **React / TypeScript / Tailwind CSS**, or **Google Cloud Run / Cloud Storage**, ALWAYS query the **Context7 MCP server** (`resolve-library-id` -> `query-docs`) first to verify up-to-date syntax and avoid deprecated patterns.
-2. **Spec Kit Workflow Discipline**:
+3. **Spec Kit Workflow Discipline**:
    - Use the Spec Kit skills (`speckit-specify`, `speckit-clarify`, `speckit-plan`, `speckit-tasks`, `speckit-analyze`, `speckit-implement`, `speckit-converge`, `speckit-checklist`) to manage feature lifecycles.
    - Before writing or modifying any application code, verify that [`specs/domain.md`](specs/domain.md) and [`specs/openapi.yaml`](specs/openapi.yaml) reflect the target behavior.
-3. **Strict Red-Green-Refactor Execution**:
+4. **Strict Red-Green-Refactor Execution**:
    - Never implement a service method or API endpoint before its corresponding contract, unit, and integration tests are written and confirmed to fail.
    - Mark tasks `[x]` in [`specs/001-auth-and-demo-session/tasks.md`](specs/001-auth-and-demo-session/tasks.md) immediately as each task is completed and verified.
-4. **Quality & Security Verification Commands**:
+5. **Quality & Security Verification Commands**:
    - **Backend**:
      ```powershell
      cd backend
@@ -146,5 +194,5 @@ quantis-cloud/
      npx tsc --noEmit
      npx vitest run
      ```
-5. **Language Policy Maintenance**:
+6. **Language Policy Maintenance**:
    - Keep all new and modified files 100% in English per Constitution Principle I.

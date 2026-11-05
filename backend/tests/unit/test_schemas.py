@@ -80,7 +80,9 @@ def test_user_response_serializes_to_json_types() -> None:
 
 
 def test_error_codes_match_openapi_enum() -> None:
-    assert {code.value for code in ErrorCode} == {
+    # Same values in the same order as the canonical spec's ErrorResponse.error_code enum, so
+    # the generated /openapi.json lists them identically (feature 002 added the AUDIT_* codes).
+    assert [code.value for code in ErrorCode] == [
         "AUTH_EMAIL_ALREADY_EXISTS",
         "AUTH_INVALID_CREDENTIALS",
         "AUTH_TOKEN_INVALID",
@@ -89,8 +91,12 @@ def test_error_codes_match_openapi_enum() -> None:
         "AUTH_DEMO_SESSION_EXPIRED",
         "AUTH_DEMO_RATE_LIMITED",
         "AUTH_RATE_LIMITED",
+        "AUDIT_FILE_TOO_LARGE",
+        "AUDIT_FILE_INVALID",
+        "AUDIT_JOB_NOT_FOUND",
+        "AUDIT_RATE_LIMITED",
         "VALIDATION_ERROR",
-    }
+    ]
 
 
 def test_error_response_serializes_code_as_plain_string() -> None:

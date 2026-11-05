@@ -24,7 +24,8 @@ from app.core.config import get_settings
 from app.models import Base
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
-ADMIN_URL = "postgresql+asyncpg://quantis:quantis@localhost:5432/postgres"
+# 127.0.0.1, not localhost: see ADMIN_DATABASE_URL in tests/conftest.py.
+ADMIN_URL = "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/postgres"
 JWT_SECRET = "integration-test-only-key"
 
 
@@ -83,7 +84,7 @@ def _schema(conn: Connection) -> dict[str, Any]:
 def test_upgrade_creates_users_and_refresh_tokens(
     scratch_database_url: str, alembic_config: Config
 ) -> None:
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "0001")
 
     schema = _inspect_database(scratch_database_url, _schema)
 
@@ -114,6 +115,115 @@ def test_migration_matches_models(scratch_database_url: str, alembic_config: Con
     assert _inspect_database(scratch_database_url, diff) == []
 
 
+def _check_constraints(conn: Connection) -> dict[str, dict[str, str]]:
+    inspector: Inspector = inspect(conn)
+    return {
+        table: {str(c["name"]): c["sqltext"] for c in inspector.get_check_constraints(table)}
+        for table in ("users", "refresh_tokens", "audit_jobs", "anomalies")
+    }
+
+
+def test_migration_check_constraints_match_the_models(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    # compare_metadata ignores CHECK constraints, and the test database is built from the
+    # models, so compare what PostgreSQL reflects for a migrated DB and a create_all DB.
+    command.upgrade(alembic_config, "head")
+    migrated = _inspect_database(scratch_database_url, _check_constraints)
+
+    name = f"quantis_models_{uuid.uuid4().hex[:12]}"
+    models_url = make_url(ADMIN_URL).set(database=name).render_as_string(hide_password=False)
+    _run_admin(f'CREATE DATABASE "{name}"')
+    try:
+
+        def create_and_reflect(conn: Connection) -> dict[str, dict[str, str]]:
+            Base.metadata.create_all(conn)
+            return _check_constraints(conn)
+
+        from_models = _inspect_database(models_url, create_and_reflect)
+    finally:
+        _run_admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+    assert len(migrated["audit_jobs"]) == 7
+    assert len(migrated["anomalies"]) == 3
+    assert migrated == from_models
+
+
+def _audit_schema(conn: Connection) -> dict[str, Any]:
+    inspector: Inspector = inspect(conn)
+    return {
+        "tables": set(inspector.get_table_names()),
+        "jobs_columns": {c["name"]: c for c in inspector.get_columns("audit_jobs")},
+        "jobs_indexes": {i["name"]: i for i in inspector.get_indexes("audit_jobs")},
+        "jobs_fks": inspector.get_foreign_keys("audit_jobs"),
+        "jobs_checks": {c["name"] for c in inspector.get_check_constraints("audit_jobs")},
+        "anomaly_columns": {c["name"]: c for c in inspector.get_columns("anomalies")},
+        "anomaly_indexes": {i["name"]: i for i in inspector.get_indexes("anomalies")},
+        "anomaly_fks": inspector.get_foreign_keys("anomalies"),
+        "anomaly_checks": {c["name"] for c in inspector.get_check_constraints("anomalies")},
+        "version": conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
+    }
+
+
+def test_upgrade_creates_audit_jobs_and_anomalies(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "head")
+
+    schema = _inspect_database(scratch_database_url, _audit_schema)
+
+    assert {"audit_jobs", "anomalies"} <= schema["tables"]
+    assert schema["version"] == "0002"
+    assert {
+        "ix_audit_jobs_user_id",
+        "ix_audit_jobs_is_sample",
+        "ix_audit_jobs_status",
+        "ix_audit_jobs_user_created_at",
+    } <= set(schema["jobs_indexes"])
+    listing = schema["jobs_indexes"]["ix_audit_jobs_user_created_at"]
+    assert listing["column_names"] == ["user_id", "created_at"]
+    assert listing["column_sorting"] == {"created_at": ("desc",)}
+    assert {"ix_anomalies_audit_job_id", "ix_anomalies_job_type_severity"} <= set(
+        schema["anomaly_indexes"]
+    )
+    assert schema["anomaly_indexes"]["ix_anomalies_job_type_severity"]["column_names"] == [
+        "audit_job_id",
+        "anomaly_type",
+        "severity",
+    ]
+    [job_fk] = schema["jobs_fks"]
+    assert (job_fk["referred_table"], job_fk["options"]["ondelete"]) == ("users", "CASCADE")
+    [anomaly_fk] = schema["anomaly_fks"]
+    assert (anomaly_fk["referred_table"], anomaly_fk["options"]["ondelete"]) == (
+        "audit_jobs",
+        "CASCADE",
+    )
+    assert schema["jobs_columns"]["user_id"]["nullable"] is True
+    assert schema["jobs_columns"]["file_size_bytes"]["type"].python_type is int
+    assert schema["anomaly_columns"]["details"]["type"].__class__.__name__ == "JSONB"
+    assert schema["jobs_columns"]["metadata_summary"]["type"].__class__.__name__ == "JSONB"
+    assert schema["jobs_columns"]["key_columns"]["type"].__class__.__name__ == "JSONB"
+    assert schema["jobs_columns"]["key_columns"]["nullable"] is True
+    assert "ck_audit_jobs_sample_ownership" in schema["jobs_checks"]
+    assert {"ck_anomalies_anomaly_type", "ck_anomalies_severity"} <= schema["anomaly_checks"]
+
+
+def test_downgrade_to_0001_removes_only_the_audit_tables(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "head")
+    command.downgrade(alembic_config, "0001")
+
+    def tables_and_version(conn: Connection) -> tuple[set[str], str]:
+        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        return set(inspect(conn).get_table_names()), version
+
+    remaining, version = _inspect_database(scratch_database_url, tables_and_version)
+    assert version == "0001"
+    assert {"users", "refresh_tokens"} <= remaining
+    assert not {"audit_jobs", "anomalies"} & remaining
+
+
 def test_downgrade_removes_tables(scratch_database_url: str, alembic_config: Config) -> None:
     command.upgrade(alembic_config, "head")
     command.downgrade(alembic_config, "base")
@@ -122,5 +232,4 @@ def test_downgrade_removes_tables(scratch_database_url: str, alembic_config: Con
         return set(inspect(conn).get_table_names())
 
     remaining = _inspect_database(scratch_database_url, tables)
-    assert "users" not in remaining
-    assert "refresh_tokens" not in remaining
+    assert not {"users", "refresh_tokens", "audit_jobs", "anomalies"} & remaining

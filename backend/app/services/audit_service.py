@@ -1,0 +1,378 @@
+"""Audit job lifecycle: creating jobs from uploads (US1), auditing them in the background (US2),
+and reading them back with tenant isolation (US3).
+
+The worker (`process_audit_job`) takes only the job id: everything else, including the caller's
+`key_columns`, is read from the job row. It runs after the upload response, so it opens its own
+session (research.md section 1) and never reuses the request's.
+"""
+
+import asyncio
+import logging
+import uuid
+import weakref
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import cast
+
+from fastapi import UploadFile, status
+from sqlalchemy import ColumnElement, case, func, null, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import defer
+
+from app.core.config import Settings, get_settings
+from app.core.database import get_sessionmaker
+from app.core.exceptions import AuthError, ErrorCode
+from app.models import Anomaly, AuditJob, User
+from app.models.anomaly import AnomalySeverity, AnomalyType
+from app.models.audit_job import AuditFileFormat
+from app.models.base import utcnow
+from app.schemas.audit import (
+    AnomalyResponse,
+    AuditJobResponse,
+    AuditMetadataSummary,
+    AuditReportResponse,
+)
+from app.services import demo_seed, statistical_engine
+from app.services.file_validator import max_upload_bytes, validate_uploaded_spreadsheet
+from app.services.storage_service import StorageProvider, get_storage_provider, upload_key
+
+logger = logging.getLogger(__name__)
+
+INTERNAL_FAILURE_MESSAGE = (
+    "The audit could not be completed because of an internal error. Try again later."
+)
+MISSING_UPLOAD_MESSAGE = "The uploaded file is no longer available. Upload it again."
+INTERRUPTED_MESSAGE = "The audit was interrupted. Upload the spreadsheet again."
+
+# asyncio primitives bind to one event loop, so keep one semaphore per running loop.
+_worker_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def parse_key_columns(raw: str | None) -> list[str] | None:
+    """Split the comma-separated form field into trimmed, non-empty names; None if none remain."""
+    names = [name.strip() for name in (raw or "").split(",")]
+    return [name for name in names if name] or None
+
+
+async def create_audit_job(
+    session: AsyncSession,
+    *,
+    user: User,
+    upload: UploadFile,
+    storage: StorageProvider,
+    settings: Settings,
+    key_columns: str | None = None,
+) -> AuditJob:
+    """Validate the upload against the user's tier, store it, and record a PENDING job.
+
+    `key_columns` (the raw comma-separated form field) is saved on the job, so the background
+    worker needs only the job id. Raises 413 `AUDIT_FILE_TOO_LARGE` or 422 `AUDIT_FILE_INVALID`
+    before anything is stored.
+    """
+    validated = await validate_uploaded_spreadsheet(
+        upload,
+        max_bytes=max_upload_bytes(settings, is_demo=user.is_demo),
+        max_uncompressed_bytes=settings.MAX_XLSX_UNCOMPRESSED_BYTES,
+    )
+    job = AuditJob(
+        id=uuid.uuid4(),
+        user_id=user.id,
+        is_sample=False,
+        filename=validated.filename,
+        file_format=validated.file_format,
+        file_size_bytes=validated.size_bytes,
+        status="PENDING",
+        key_columns=parse_key_columns(key_columns),
+    )
+    # The file is written first so a committed job always has its upload; if the insert
+    # fails, the orphaned file is removed again.
+    key = upload_key(job.id, validated.file_format)
+    await storage.save(key, validated.content)
+    try:
+        session.add(job)
+        await session.commit()
+    except BaseException:
+        await storage.delete(key)
+        raise
+    return job
+
+
+# --- Reading jobs and reports (US3) -------------------------------------------------------------
+
+JOB_NOT_FOUND_DETAIL = "Audit job not found."
+# The engine's persistence order (statistical_engine._rank_key), so a report page lists the
+# same findings first that the engine kept first. COLLATE "C" compares by code point, as Python
+# does; the database's default collation would order "a" before "B".
+_SEVERITY_ORDER = case(
+    {severity: rank for rank, severity in enumerate(("CRITICAL", "HIGH", "MEDIUM", "LOW"))},
+    value=Anomaly.severity,
+)
+REPORT_ORDER = (
+    _SEVERITY_ORDER.asc(),
+    Anomaly.row_index.asc().nulls_first(),
+    Anomaly.column_name.collate("C").asc().nulls_first(),
+    Anomaly.anomaly_type.collate("C").asc(),
+    Anomaly.id.asc(),
+)
+
+
+# Large JSONB that AuditJobResponse never shows; only the report reads metadata_summary.
+_NOT_IN_JOB_RESPONSE = (defer(AuditJob.metadata_summary), defer(AuditJob.key_columns))
+
+
+def _visible_to(user: User) -> ColumnElement[bool]:
+    """Jobs the user may read: their own, plus the shared samples for demo sessions (FR-010)."""
+    owned = AuditJob.user_id == user.id
+    return or_(owned, AuditJob.is_sample.is_(True)) if user.is_demo else owned
+
+
+async def list_user_audit_jobs(session: AsyncSession, user: User) -> list[AuditJob]:
+    """The user's jobs (and, for demo sessions, the sample audits), newest first."""
+    if user.is_demo:
+        await demo_seed.ensure_demo_sample_audits(session)
+    jobs = await session.scalars(
+        select(AuditJob)
+        .options(*_NOT_IN_JOB_RESPONSE)
+        .where(_visible_to(user))
+        .order_by(AuditJob.created_at.desc(), AuditJob.id.desc())
+    )
+    return list(jobs)
+
+
+async def get_audit_job_for_user(
+    session: AsyncSession, user: User, job_id: uuid.UUID, *, with_summary: bool = False
+) -> AuditJob:
+    """The job, or 404 `AUDIT_JOB_NOT_FOUND` whether it is missing or someone else's.
+
+    `metadata_summary` is loaded only `with_summary`; reading it otherwise would need a lazy
+    load, which an AsyncSession refuses.
+    """
+    if user.is_demo:
+        await demo_seed.ensure_demo_sample_audits(session)
+    query = select(AuditJob).where(AuditJob.id == job_id, _visible_to(user))
+    if not with_summary:
+        query = query.options(*_NOT_IN_JOB_RESPONSE)
+    job = await session.scalar(query)
+    if job is None:
+        raise AuthError(
+            ErrorCode.AUDIT_JOB_NOT_FOUND,
+            JOB_NOT_FOUND_DETAIL,
+            status_code=status.HTTP_404_NOT_FOUND,
+        )
+    return job
+
+
+async def get_audit_report_for_user(
+    session: AsyncSession,
+    user: User,
+    job_id: uuid.UUID,
+    *,
+    anomaly_type: AnomalyType | None = None,
+    severity: AnomalySeverity | None = None,
+    limit: int,
+    offset: int,
+) -> AuditReportResponse:
+    """The job, its whole-dataset summary, and one page of its persisted findings.
+
+    `total_anomalies` counts the persisted findings that match the filters; the summary keeps
+    the exact totals of the whole dataset.
+    """
+    job = await get_audit_job_for_user(session, user, job_id, with_summary=True)
+    filters = [Anomaly.audit_job_id == job.id]
+    if anomaly_type is not None:
+        filters.append(Anomaly.anomaly_type == anomaly_type)
+    if severity is not None:
+        filters.append(Anomaly.severity == severity)
+
+    total = await session.scalar(select(func.count()).select_from(Anomaly).where(*filters))
+    page = await session.scalars(
+        select(Anomaly).where(*filters).order_by(*REPORT_ORDER).limit(limit).offset(offset)
+    )
+    summary = job.metadata_summary
+    return AuditReportResponse(
+        job=AuditJobResponse.model_validate(job),
+        metadata_summary=None if summary is None else AuditMetadataSummary.model_validate(summary),
+        anomalies=[AnomalyResponse.model_validate(anomaly) for anomaly in page],
+        total_anomalies=total or 0,
+        limit=limit,
+        offset=offset,
+    )
+
+
+# --- Background audit (US2) ---------------------------------------------------------------------
+
+
+@asynccontextmanager
+async def worker_slot() -> AsyncIterator[None]:
+    """Hold one of `AUDIT_WORKER_CONCURRENCY` slots, bounding the spreadsheets held in memory."""
+    loop = asyncio.get_running_loop()
+    slots = _worker_slots.get(loop)
+    if slots is None:
+        slots = _worker_slots[loop] = asyncio.Semaphore(get_settings().AUDIT_WORKER_CONCURRENCY)
+    async with slots:
+        yield
+
+
+@dataclass(frozen=True, slots=True)
+class _ClaimedJob:
+    """What the audit needs from the job row, read while the job is claimed."""
+
+    id: uuid.UUID
+    file_format: AuditFileFormat
+    key_columns: list[str] | None
+    is_demo: bool
+
+    @property
+    def upload_key(self) -> str:
+        return upload_key(self.id, self.file_format)
+
+
+async def process_audit_job(job_id: uuid.UUID) -> None:
+    """Audit one PENDING job and record COMPLETED or FAILED; the upload is then removed.
+
+    Idempotent: only a PENDING job is claimed, so a repeated or concurrent delivery of the same
+    id does nothing. The worker slot is taken before the claim, so a queued job stays PENDING,
+    and no database connection is held while the file is read or the engine runs. It never
+    raises for a failed audit (the reason goes on the job); a cancelled audit is marked FAILED
+    and the cancellation is re-raised.
+    """
+    settings = get_settings()
+    storage = get_storage_provider(settings)
+    async with worker_slot():
+        try:
+            sessions = get_sessionmaker()
+            job = await _claim(sessions, job_id)
+        except Exception:
+            # Nothing was changed; the job stays PENDING and its upload is kept.
+            logger.exception("Could not claim audit job %s", job_id)
+            return
+        if job is None:
+            logger.info("Audit job %s is not pending; skipped", job_id)
+            return
+        try:
+            content = await storage.read(job.upload_key)
+            # The engine is CPU-bound pure Python/numpy; keep it off the event loop.
+            outcome = await asyncio.to_thread(
+                statistical_engine.audit_spreadsheet,
+                content,
+                job.file_format,
+                max_rows=settings.MAX_ROWS_DEMO if job.is_demo else settings.MAX_ROWS_STANDARD,
+                is_demo=job.is_demo,
+                max_columns=(
+                    settings.MAX_COLUMNS_DEMO if job.is_demo else settings.MAX_COLUMNS_STANDARD
+                ),
+                key_columns=job.key_columns,
+                max_persisted_anomalies=settings.MAX_PERSISTED_ANOMALIES_PER_JOB,
+            )
+            del content
+            await _complete(sessions, job.id, outcome)
+        except statistical_engine.SpreadsheetAuditError as exc:
+            await _fail(sessions, job.id, str(exc))
+        except FileNotFoundError:
+            await _fail(sessions, job.id, MISSING_UPLOAD_MESSAGE)
+        except asyncio.CancelledError:
+            # Shutdown or scale-in: leave a terminal state instead of PROCESSING forever.
+            await asyncio.shield(_fail(sessions, job.id, INTERRUPTED_MESSAGE))
+            raise
+        except Exception:
+            logger.exception("Audit job %s failed unexpectedly", job_id)
+            await _fail(sessions, job.id, INTERNAL_FAILURE_MESSAGE)
+        finally:
+            try:
+                await storage.delete(job.upload_key)
+            except Exception:
+                logger.exception("Could not delete the upload of audit job %s", job_id)
+
+
+async def _claim(
+    sessions: async_sessionmaker[AsyncSession], job_id: uuid.UUID
+) -> _ClaimedJob | None:
+    """PENDING -> PROCESSING in one conditional UPDATE, so only one worker wins the job.
+
+    The session is closed before returning, which gives its connection back to the pool.
+    """
+    async with sessions() as session:
+        row = (
+            await session.execute(
+                update(AuditJob)
+                .where(AuditJob.id == job_id, AuditJob.status == "PENDING")
+                .values(status="PROCESSING")
+                .returning(
+                    AuditJob.id, AuditJob.file_format, AuditJob.key_columns, AuditJob.user_id
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            await session.commit()
+            return None
+        owner = await session.get(User, row.user_id) if row.user_id is not None else None
+        await session.commit()
+    return _ClaimedJob(
+        id=row.id,
+        # The CHECK constraint on audit_jobs.file_format guarantees one of the literals.
+        file_format=cast(AuditFileFormat, row.file_format),
+        key_columns=row.key_columns,
+        is_demo=owner is not None and owner.is_demo,
+    )
+
+
+async def _complete(
+    sessions: async_sessionmaker[AsyncSession],
+    job_id: uuid.UUID,
+    outcome: statistical_engine.AuditOutcome,
+) -> None:
+    async with sessions() as session:
+        await session.execute(
+            update(AuditJob)
+            .where(AuditJob.id == job_id)
+            .values(
+                status="COMPLETED",
+                row_count=outcome.row_count,
+                column_count=outcome.column_count,
+                anomaly_count=outcome.total_anomalies,  # exact, before the persistence cap
+                metadata_summary=outcome.metadata_summary.model_dump(mode="json"),
+                error_message=None,
+                completed_at=utcnow(),
+            )
+        )
+        session.add_all(
+            Anomaly(
+                audit_job_id=job_id,
+                anomaly_type=finding.anomaly_type,
+                severity=finding.severity,
+                row_index=finding.row_index,
+                column_name=finding.column_name,
+                observed_value=finding.observed_value,
+                expected_or_threshold=finding.expected_or_threshold,
+                details=finding.details,
+            )
+            for finding in outcome.anomalies
+        )
+        await session.commit()
+
+
+async def _fail(
+    sessions: async_sessionmaker[AsyncSession], job_id: uuid.UUID, message: str
+) -> None:
+    """Record FAILED with a user-safe message, in a fresh session (nothing half-written)."""
+    try:
+        async with sessions() as session:
+            await session.execute(
+                update(AuditJob)
+                .where(AuditJob.id == job_id)
+                .values(
+                    status="FAILED",
+                    error_message=message,
+                    completed_at=utcnow(),
+                    row_count=None,
+                    column_count=None,
+                    anomaly_count=0,
+                    metadata_summary=null(),
+                )
+            )
+            await session.commit()
+    except Exception:
+        logger.exception("Could not mark audit job %s as failed", job_id)

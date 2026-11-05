@@ -756,3 +756,50 @@ def test_any_other_pattern_mismatch_gets_a_generic_message() -> None:
     assert detail == "body.nickname: Invalid format."
     assert "^" not in detail
     assert "(?=" not in detail
+
+
+# --- US3: refresh and logout request schemas (T043) -------------------------------------------
+
+TOKEN_REQUEST_MODELS = ["RefreshRequest", "LogoutRequest"]
+
+
+def build_token_request(model_name: str, **fields: object) -> object:
+    model = getattr(auth_schemas, model_name)
+    return model(**{"refresh_token": "r" * 64, **fields})
+
+
+@pytest.mark.parametrize("model_name", TOKEN_REQUEST_MODELS)
+@pytest.mark.parametrize("length", [16, 64, 256])
+def test_token_requests_accept_a_refresh_token_of_16_to_256_characters(
+    model_name: str, length: int
+) -> None:
+    request = build_token_request(model_name, refresh_token="r" * length)
+
+    assert request.refresh_token == "r" * length  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("model_name", TOKEN_REQUEST_MODELS)
+@pytest.mark.parametrize("token", ["", "r" * 15, "r" * 257])
+def test_token_requests_reject_a_refresh_token_out_of_range(model_name: str, token: str) -> None:
+    with pytest.raises(ValidationError):
+        build_token_request(model_name, refresh_token=token)
+
+
+@pytest.mark.parametrize("model_name", TOKEN_REQUEST_MODELS)
+def test_token_requests_require_the_refresh_token_and_forbid_other_fields(model_name: str) -> None:
+    model = getattr(auth_schemas, model_name)
+
+    with pytest.raises(ValidationError):
+        model()
+    with pytest.raises(ValidationError):
+        build_token_request(model_name, user_id=str(uuid.uuid4()))
+
+
+@pytest.mark.parametrize("model_name", TOKEN_REQUEST_MODELS)
+def test_token_request_json_schema_matches_the_spec_bounds(model_name: str) -> None:
+    properties: dict[str, dict[str, object]] = getattr(
+        auth_schemas, model_name
+    ).model_json_schema()["properties"]
+
+    assert properties["refresh_token"]["minLength"] == 16
+    assert properties["refresh_token"]["maxLength"] == 256

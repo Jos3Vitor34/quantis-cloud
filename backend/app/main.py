@@ -1,21 +1,26 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import api_router
 from app.core.config import get_settings
-from app.core.exceptions import AuthError
+from app.core.database import get_engine
+from app.core.exceptions import AuthError, ErrorCode
 from app.core.rate_limit import (
+    AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
     DEMO_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
 )
-from app.schemas.auth import ErrorCode, ErrorResponse
+from app.core.upload_guard import UploadBodySizeGuard
+from app.schemas.auth import ErrorResponse
 
 # Pydantic error types whose `msg` is fixed text. Anything else (UUID, e-mail, URL, custom
 # validators, ...) can quote fragments of the submitted value, so it gets a generic message.
@@ -46,6 +51,7 @@ REFLECTION_SAFE_ERROR_TYPES = frozenset(
         "enum",
     }
 )
+AUDIT_UPLOAD_PATH = "/api/v1/audits"
 GENERIC_INVALID_MESSAGE = "Invalid value."
 # What a failed `pattern` means to a person, by field name (the last `loc` segment).
 PATTERN_MISMATCH_MESSAGES = {
@@ -77,9 +83,16 @@ def summarize_validation_errors(errors: Sequence[Mapping[str, Any]]) -> str:
     return detail
 
 
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    # Return pooled connections on shutdown (the engine is created lazily on first use).
+    await get_engine().dispose()
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title="Quantis Cloud API", version="0.1.0")
+    app = FastAPI(title="Quantis Cloud API", version="0.1.0", lifespan=_lifespan)
     # Per-app (not module-level) state, so every app instance and every test owns its budget.
     app.state.demo_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.DEMO_RATE_LIMIT_PER_HOUR,
@@ -92,6 +105,17 @@ def create_app() -> FastAPI:
     app.state.login_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.LOGIN_RATE_LIMIT_PER_MINUTE,
         window_seconds=LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    app.state.audit_upload_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR,
+        window_seconds=AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
+    )
+
+    # Added before CORS so CORS stays outermost and its headers reach the guard's 413 too.
+    app.add_middleware(
+        UploadBodySizeGuard,
+        path=AUDIT_UPLOAD_PATH,
+        max_file_bytes=settings.MAX_UPLOAD_BYTES_STANDARD,
     )
 
     # Tokens travel in the Authorization header / JSON bodies, never cookies,
@@ -126,6 +150,17 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content=body.model_dump(mode="json"),
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        # Framework errors (malformed multipart 400, unknown route 404, wrong method 405) get
+        # the same envelope; `exc.headers` keeps e.g. the 405's `Allow`.
+        body = ErrorResponse(detail=str(exc.detail), error_code=ErrorCode.VALIDATION_ERROR)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content=body.model_dump(mode="json"),
+            headers=exc.headers,
         )
 
     app.include_router(api_router)

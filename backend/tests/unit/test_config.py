@@ -1,4 +1,6 @@
 import secrets
+import tempfile
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -21,6 +23,17 @@ SETTINGS_ENV_VARS = (
     "PASSWORD_OP_TIMEOUT_SECONDS",
     "CORS_ORIGINS",
     "K_SERVICE",
+    "LOCAL_UPLOAD_DIR",
+    "MAX_UPLOAD_BYTES_STANDARD",
+    "MAX_UPLOAD_BYTES_DEMO",
+    "MAX_ROWS_STANDARD",
+    "MAX_ROWS_DEMO",
+    "MAX_COLUMNS_STANDARD",
+    "MAX_COLUMNS_DEMO",
+    "MAX_XLSX_UNCOMPRESSED_BYTES",
+    "MAX_PERSISTED_ANOMALIES_PER_JOB",
+    "AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR",
+    "AUDIT_WORKER_CONCURRENCY",
 )
 
 
@@ -51,6 +64,104 @@ def test_defaults_match_spec() -> None:
     assert settings.LOGIN_RATE_LIMIT_PER_MINUTE == 10
     assert settings.PASSWORD_OP_TIMEOUT_SECONDS == 2.0
     assert settings.CORS_ORIGINS == ["http://localhost:5173"]
+
+
+# --- Feature 002: spreadsheet ingestion & audit worker (T005) --------------------------------
+
+AUDIT_LIMIT_SETTINGS = (
+    "MAX_UPLOAD_BYTES_STANDARD",
+    "MAX_UPLOAD_BYTES_DEMO",
+    "MAX_ROWS_STANDARD",
+    "MAX_ROWS_DEMO",
+    "MAX_COLUMNS_STANDARD",
+    "MAX_COLUMNS_DEMO",
+    "MAX_XLSX_UNCOMPRESSED_BYTES",
+    "MAX_PERSISTED_ANOMALIES_PER_JOB",
+    "AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR",
+    "AUDIT_WORKER_CONCURRENCY",
+)
+
+
+def test_audit_defaults_match_spec() -> None:
+    settings = make_settings()
+
+    assert settings.MAX_UPLOAD_BYTES_STANDARD == 26_214_400
+    assert settings.MAX_UPLOAD_BYTES_DEMO == 5_242_880
+    assert settings.MAX_ROWS_STANDARD == 100_000
+    assert settings.MAX_ROWS_DEMO == 25_000
+    assert settings.MAX_XLSX_UNCOMPRESSED_BYTES == 262_144_000
+    assert settings.MAX_PERSISTED_ANOMALIES_PER_JOB == 1_000
+    assert settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR == 20
+    assert settings.AUDIT_WORKER_CONCURRENCY == 1
+
+
+def test_local_upload_dir_defaults_to_uploads_under_the_os_temp_dir() -> None:
+    # /tmp/uploads on Linux containers; the OS temp dir on a Windows host.
+    assert Path(tempfile.gettempdir()) / "uploads" == make_settings().LOCAL_UPLOAD_DIR
+
+
+def test_local_upload_dir_is_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LOCAL_UPLOAD_DIR", str(tmp_path))
+
+    assert tmp_path == make_settings().LOCAL_UPLOAD_DIR
+
+
+@pytest.mark.parametrize("name", AUDIT_LIMIT_SETTINGS)
+@pytest.mark.parametrize("value", [0, -1])
+def test_audit_limits_must_be_positive(name: str, value: int) -> None:
+    with pytest.raises(ValidationError, match=name):
+        make_settings(**{name: value})
+
+
+def test_demo_upload_cap_cannot_exceed_the_standard_cap() -> None:
+    with pytest.raises(ValidationError, match="MAX_UPLOAD_BYTES_DEMO"):
+        make_settings(MAX_UPLOAD_BYTES_STANDARD=1_000, MAX_UPLOAD_BYTES_DEMO=1_001)
+
+
+def test_demo_row_cap_cannot_exceed_the_standard_cap() -> None:
+    with pytest.raises(ValidationError, match="MAX_ROWS_DEMO"):
+        make_settings(MAX_ROWS_STANDARD=1_000, MAX_ROWS_DEMO=1_001)
+
+
+# --- Post-Phase 4 rulings (T029a): column caps and one worker slot per instance ---------------
+
+
+def test_column_caps_default_to_100_standard_and_50_demo() -> None:
+    settings = make_settings()
+
+    assert settings.MAX_COLUMNS_STANDARD == 100
+    assert settings.MAX_COLUMNS_DEMO == 50
+
+
+def test_demo_column_cap_cannot_exceed_the_standard_cap() -> None:
+    with pytest.raises(ValidationError, match="MAX_COLUMNS_DEMO"):
+        make_settings(MAX_COLUMNS_STANDARD=10, MAX_COLUMNS_DEMO=11)
+
+
+def test_demo_column_cap_may_equal_the_standard_cap() -> None:
+    settings = make_settings(MAX_COLUMNS_STANDARD=10, MAX_COLUMNS_DEMO=10)
+
+    assert settings.MAX_COLUMNS_DEMO == settings.MAX_COLUMNS_STANDARD == 10
+
+
+def env_example_values() -> dict[str, str]:
+    example = Path(__file__).resolve().parents[3] / ".env.example"
+    return {
+        name.strip(): value.strip()
+        for line in example.read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.lstrip().startswith("#")
+        for name, value in [line.split("=", 1)]
+    }
+
+
+def test_env_example_matches_the_column_caps_and_worker_concurrency_defaults() -> None:
+    values = env_example_values()
+
+    assert values["MAX_COLUMNS_STANDARD"] == "100"
+    assert values["MAX_COLUMNS_DEMO"] == "50"
+    assert values["AUDIT_WORKER_CONCURRENCY"] == "1"
 
 
 def test_values_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -195,3 +306,32 @@ def test_demo_session_ttl_cannot_exceed_the_one_hour_invariant() -> None:
 
     with pytest.raises(ValidationError, match="DEMO_SESSION_TTL_MINUTES"):
         make_settings(DEMO_SESSION_TTL_MINUTES=61)
+
+
+# --- Audit hardening: secrets stay out of repr, .env.example stays complete -----------------
+
+
+def test_repr_never_leaks_the_database_url_or_signing_key() -> None:
+    settings = make_settings(DATABASE_URL="postgresql+asyncpg://u:hunter2@db/quantis")
+
+    rendered = f"{settings!r} {settings}"
+
+    assert "hunter2" not in rendered
+    assert STRONG_SECRET not in rendered
+
+
+def test_env_example_documents_every_setting() -> None:
+    example = Path(__file__).resolve().parents[3] / ".env.example"
+    documented = {
+        line.split("=", 1)[0].strip()
+        for line in example.read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.lstrip().startswith("#")
+    }
+
+    assert set(Settings.model_fields) <= documented
+
+
+def test_env_example_lists_staging_as_an_allowed_env() -> None:
+    example = Path(__file__).resolve().parents[3] / ".env.example"
+
+    assert "local | staging | production" in example.read_text(encoding="utf-8")

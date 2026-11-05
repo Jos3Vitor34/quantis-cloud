@@ -732,3 +732,275 @@ async def test_a_demo_address_with_the_wrong_password_reaches_credential_verific
 
     assert response.status_code == 401
     assert response.json() == INVALID_CREDENTIALS
+
+
+# --- US3: POST /api/v1/auth/refresh and POST /api/v1/auth/logout (T042) -----------------------
+
+REFRESH_PATH = "/api/v1/auth/refresh"
+LOGOUT_PATH = "/api/v1/auth/logout"
+LOGGED_OUT = {"message": "Session terminated successfully."}
+
+
+def digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def registered_login(client: httpx.AsyncClient) -> dict[str, Any]:
+    await register(client)
+    return await login(client)
+
+
+async def refresh_with(client: httpx.AsyncClient, token: str) -> httpx.Response:
+    return await client.post(REFRESH_PATH, json={"refresh_token": token})
+
+
+async def logout_with(client: httpx.AsyncClient, token: str) -> httpx.Response:
+    return await client.post(LOGOUT_PATH, json={"refresh_token": token})
+
+
+async def test_refresh_rotates_the_token_pair(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+
+    response = await refresh_with(client, session["refresh_token"])
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"access_token", "refresh_token", "token_type", "expires_in", "user"}
+    assert body["token_type"] == "bearer"
+    assert body["expires_in"] == 900
+    assert body["user"] == session["user"]
+    assert body["refresh_token"] != session["refresh_token"]
+    assert body["access_token"] != session["access_token"]
+
+
+async def test_the_refreshed_access_token_opens_the_profile_endpoint(
+    client: httpx.AsyncClient,
+) -> None:
+    session = await registered_login(client)
+    body = (await refresh_with(client, session["refresh_token"])).json()
+
+    response = await client.get(ME_PATH, headers=bearer(body["access_token"]))
+
+    assert response.status_code == 200
+    assert response.json() == session["user"]
+
+
+async def test_refresh_needs_no_access_token(client: httpx.AsyncClient) -> None:
+    # The access token has usually expired by the time a client refreshes.
+    session = await registered_login(client)
+
+    response = await client.post(
+        REFRESH_PATH,
+        json={"refresh_token": session["refresh_token"]},
+        headers=bearer("not-a-valid-access-token"),
+    )
+
+    assert response.status_code == 200
+
+
+async def test_refresh_revokes_the_used_token_in_the_database(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await registered_login(client)
+
+    body = (await refresh_with(client, session["refresh_token"])).json()
+
+    rows = {row.token_hash: row for row in (await db_session.scalars(select(RefreshToken))).all()}
+    assert len(rows) == 2
+    assert rows[digest(session["refresh_token"])].revoked_at is not None
+    assert rows[digest(body["refresh_token"])].revoked_at is None
+
+
+async def test_a_rotated_refresh_token_is_rejected_on_replay(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+    assert (await refresh_with(client, session["refresh_token"])).status_code == 200
+
+    response = await refresh_with(client, session["refresh_token"])
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "detail": "Refresh token has been revoked.",
+        "error_code": "AUTH_TOKEN_REVOKED",
+    }
+
+
+async def test_a_replay_issues_no_new_token(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await registered_login(client)
+    await refresh_with(client, session["refresh_token"])
+    await refresh_with(client, session["refresh_token"])
+
+    assert await count_rows(db_session, RefreshToken) == 2
+
+
+async def test_refresh_rejects_an_unknown_token(client: httpx.AsyncClient) -> None:
+    response = await refresh_with(client, "u" * 64)
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "detail": "Refresh token is invalid.",
+        "error_code": "AUTH_TOKEN_INVALID",
+    }
+
+
+async def test_refresh_rejects_an_expired_token(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await registered_login(client)
+    row = (await db_session.scalars(select(RefreshToken))).one()
+    row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await db_session.commit()
+
+    response = await refresh_with(client, session["refresh_token"])
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "detail": "Refresh token has expired.",
+        "error_code": "AUTH_TOKEN_EXPIRED",
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({}, id="missing-token"),
+        pytest.param({"refresh_token": "short"}, id="too-short"),
+        pytest.param({"refresh_token": "r" * 257}, id="too-long"),
+        pytest.param({"refresh_token": "r" * 64, "is_demo": True}, id="unknown-field"),
+    ],
+)
+@pytest.mark.parametrize("path", [REFRESH_PATH, LOGOUT_PATH])
+async def test_token_requests_with_an_invalid_body_get_a_422(
+    path: str, payload: dict[str, Any], client: httpx.AsyncClient
+) -> None:
+    response = await client.post(path, json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+async def test_a_demo_session_can_be_refreshed(client: httpx.AsyncClient) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+
+    response = await refresh_with(client, demo["refresh_token"])
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["user"] == demo["user"]
+    assert body["user"]["is_demo"] is True
+    assert decode_access_token(body["access_token"]).is_demo is True
+    assert body["refresh_token"] != demo["refresh_token"]
+
+
+async def test_a_refreshed_demo_token_still_ends_with_the_one_hour_session(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+    user = await db_session.get(User, uuid.UUID(demo["user"]["id"]))
+    assert user is not None
+
+    body = (await refresh_with(client, demo["refresh_token"])).json()
+
+    new = (
+        await db_session.scalars(
+            select(RefreshToken).where(RefreshToken.token_hash == digest(body["refresh_token"]))
+        )
+    ).one()
+    assert new.expires_at == user.created_at + timedelta(hours=1)
+
+
+async def backdate_user(db_session: AsyncSession, user_id: str, age: timedelta) -> None:
+    user = await db_session.get(User, uuid.UUID(user_id))
+    assert user is not None
+    user.created_at = datetime.now(UTC) - age
+    await db_session.commit()
+
+
+async def test_a_demo_session_older_than_one_hour_cannot_be_refreshed(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+    await backdate_user(db_session, demo["user"]["id"], timedelta(hours=1, seconds=1))
+
+    response = await refresh_with(client, demo["refresh_token"])
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "detail": "Demo session has expired.",
+        "error_code": "AUTH_DEMO_SESSION_EXPIRED",
+    }
+    assert await count_rows(db_session, RefreshToken) == 1
+
+
+async def test_a_demo_session_just_inside_the_hour_can_still_be_refreshed(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+    await backdate_user(db_session, demo["user"]["id"], timedelta(minutes=59, seconds=50))
+    # The token row was issued before the backdating, so it still expires an hour from now.
+
+    response = await refresh_with(client, demo["refresh_token"])
+
+    assert response.status_code == 200
+    assert 0 < response.json()["expires_in"] <= 10  # clamped to what is left of the hour
+
+
+async def test_logout_revokes_the_refresh_token(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await registered_login(client)
+
+    response = await logout_with(client, session["refresh_token"])
+
+    assert response.status_code == 200
+    assert response.json() == LOGGED_OUT
+    row = (await db_session.scalars(select(RefreshToken))).one()
+    assert row.revoked_at is not None
+
+
+async def test_a_logged_out_session_cannot_be_refreshed(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+    await logout_with(client, session["refresh_token"])
+
+    response = await refresh_with(client, session["refresh_token"])
+
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "AUTH_TOKEN_REVOKED"
+
+
+async def test_logout_rejects_an_unknown_token(client: httpx.AsyncClient) -> None:
+    response = await logout_with(client, "u" * 64)
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "detail": "Refresh token is invalid.",
+        "error_code": "AUTH_TOKEN_INVALID",
+    }
+
+
+async def test_logging_out_twice_is_harmless(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+    await logout_with(client, session["refresh_token"])
+
+    response = await logout_with(client, session["refresh_token"])
+
+    assert response.status_code == 200
+    assert response.json() == LOGGED_OUT
+
+
+async def test_logout_ends_only_that_session(client: httpx.AsyncClient) -> None:
+    await register(client)
+    first, second = await login(client), await login(client)
+
+    await logout_with(client, first["refresh_token"])
+
+    assert (await refresh_with(client, first["refresh_token"])).status_code == 401
+    assert (await refresh_with(client, second["refresh_token"])).status_code == 200
+
+
+async def test_a_demo_session_can_log_out(client: httpx.AsyncClient) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+
+    assert (await logout_with(client, demo["refresh_token"])).json() == LOGGED_OUT
+    assert (await refresh_with(client, demo["refresh_token"])).status_code == 401

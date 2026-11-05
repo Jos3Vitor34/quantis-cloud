@@ -1,10 +1,10 @@
-# Quantis Cloud - Diretrizes de Desenvolvimento
+# Quantis Cloud - Development Guidelines
 
-Sempre que implementar ou refatorar código envolvendo as seguintes bibliotecas, consulte a documentação oficial mais recente via o servidor MCP Context7 antes de gerar a resposta:
+Whenever implementing or refactoring code involving the following libraries, query the latest official documentation via the Context7 MCP server before generating the response:
 - **FastAPI**
-- **Pydantic v2** (evite métodos depreciados da v1 como `.dict()`, use `.model_dump()`)
-- **SQLAlchemy 2.0** (estilo 2.0 syntax, `select()`, `AsyncSession`)
+- **Pydantic v2** (avoid deprecated v1 methods like `.dict()`; use `.model_dump()`)
+- **SQLAlchemy 2.0** (2.0-style syntax, `select()`, `AsyncSession`)
 - **React / TypeScript / Tailwind CSS**
 - **Google Cloud Run / Cloud Storage**
 
-Use a ferramenta `resolve-library-id` seguida de `query-docs` do context7 para garantir que os snippets estejam alinhados com as versões atuais.
+Use the `resolve-library-id` tool followed by `query-docs` from Context7 to ensure all snippets align strictly with current versions and upstream best practices.

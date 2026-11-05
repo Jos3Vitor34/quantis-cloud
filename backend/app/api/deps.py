@@ -11,6 +11,7 @@ from app.core.exceptions import AuthError
 from app.core.security import TokenExpiredError, TokenInvalidError, decode_access_token
 from app.models import User
 from app.schemas.auth import ErrorCode
+from app.services.storage_service import StorageProvider, get_storage_provider
 
 # auto_error=False so a missing header becomes our ErrorResponse, not FastAPI's default 403.
 bearer_scheme = HTTPBearer(auto_error=False, bearerFormat="JWT", scheme_name="BearerAuth")
@@ -44,3 +45,8 @@ async def get_current_user(
     if user.is_demo and datetime.now(UTC) >= user.created_at + demo_ttl:
         raise _unauthorized(ErrorCode.AUTH_DEMO_SESSION_EXPIRED, "Demo session has expired.")
     return user
+
+
+def get_upload_storage() -> StorageProvider:
+    """Where validated uploads wait for the audit worker (LOCAL_UPLOAD_DIR when ENV=local)."""
+    return get_storage_provider(get_settings())

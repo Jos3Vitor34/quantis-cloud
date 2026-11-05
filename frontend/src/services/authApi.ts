@@ -2,6 +2,9 @@ import { API_BASE_URL } from "../types/auth";
 import type {
   ErrorCode,
   ErrorResponse,
+  LogoutRequest,
+  MessageResponse,
+  RefreshRequest,
   TokenResponse,
   UserLoginRequest,
   UserRegisterRequest,
@@ -20,6 +23,10 @@ const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
   AUTH_DEMO_SESSION_EXPIRED: true,
   AUTH_DEMO_RATE_LIMITED: true,
   AUTH_RATE_LIMITED: true,
+  AUDIT_FILE_TOO_LARGE: true,
+  AUDIT_FILE_INVALID: true,
+  AUDIT_JOB_NOT_FOUND: true,
+  AUDIT_RATE_LIMITED: true,
   VALIDATION_ERROR: true,
 };
 
@@ -80,14 +87,22 @@ async function toApiError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, body.detail, body.error_code, retryAfter);
 }
 
-async function request<T>(path: string, init: RequestInit): Promise<T> {
+/**
+ * Sends a request and parses the JSON reply. HTTP errors, an unreachable server and no answer
+ * within `timeoutMs` all reject with `ApiError`.
+ */
+export async function requestJson<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
-  }, REQUEST_TIMEOUT_MS);
+  }, timeoutMs);
   let response: Response;
   try {
-    response = await fetch(`${AUTH_URL}${path}`, { ...init, signal: controller.signal });
+    response = await fetch(url, { ...init, signal: controller.signal });
   } catch {
     throw new ApiError(0, controller.signal.aborted ? TIMEOUT_ERROR_MESSAGE : NETWORK_ERROR_MESSAGE);
   } finally {
@@ -97,6 +112,10 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
     throw await toApiError(response);
   }
   return (await response.json()) as T;
+}
+
+function request<T>(path: string, init: RequestInit): Promise<T> {
+  return requestJson<T>(`${AUTH_URL}${path}`, init);
 }
 
 export function createDemoSession(): Promise<TokenResponse> {
@@ -118,6 +137,18 @@ export function registerUser(credentials: UserRegisterRequest): Promise<UserResp
 
 export function loginUser(credentials: UserLoginRequest): Promise<TokenResponse> {
   return postJson<TokenResponse>("/login", credentials);
+}
+
+/** Trades a refresh token for a new token pair. The old token is revoked: it works only once. */
+export function refreshSession(refreshToken: string): Promise<TokenResponse> {
+  const body: RefreshRequest = { refresh_token: refreshToken };
+  return postJson<TokenResponse>("/refresh", body);
+}
+
+/** Revokes the refresh token server-side so the session cannot be renewed any more. */
+export function logoutSession(refreshToken: string): Promise<MessageResponse> {
+  const body: LogoutRequest = { refresh_token: refreshToken };
+  return postJson<MessageResponse>("/logout", body);
 }
 
 export function getCurrentUser(accessToken: string): Promise<UserResponse> {
