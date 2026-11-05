@@ -469,3 +469,92 @@ def test_generated_us3_component_schemas_match_the_spec_structurally(
     canonical = SPEC["components"]["schemas"]
 
     assert normalize_schema(schemas[name], schemas) == normalize_schema(canonical[name], canonical)
+
+
+# --- T040: whole-API parity of the generated /openapi.json with the canonical spec --------------
+#
+# Structural constraints must match exactly. Prose (`title`, `description`, `example(s)`) is
+# worded differently by FastAPI and is not compared, and neither are the spec's `servers` and
+# `info.contact`: mirroring the production server in the app would make Swagger UI target it.
+
+FEATURE_002_CONTRACT = SPECS_DIR / "002-spreadsheet-audit-engine" / "contracts" / "openapi.yaml"
+SPEC_OPERATIONS = sorted(operations(SPEC))
+
+
+def test_the_feature_002_contract_is_byte_identical_to_the_canonical_spec() -> None:
+    assert FEATURE_002_CONTRACT.read_bytes() == (SPECS_DIR / "openapi.yaml").read_bytes()
+
+
+def test_generated_openapi_declares_exactly_the_spec_operations(
+    generated: dict[str, Any],
+) -> None:
+    assert generated["openapi"] == SPEC["openapi"]
+    assert (generated["info"]["title"], generated["info"]["version"]) == (
+        SPEC["info"]["title"],
+        SPEC["info"]["version"],
+    )
+    assert sorted(operations(generated)) == SPEC_OPERATIONS
+
+
+def test_the_spec_request_bodies_use_json_and_multipart_form_data() -> None:
+    media_types = {
+        media_type
+        for operation in operations(SPEC).values()
+        for media_type in operation.get("requestBody", {}).get("content", {})
+    }
+
+    assert media_types == {"application/json", "multipart/form-data"}
+
+
+@pytest.mark.parametrize(("path", "method"), SPEC_OPERATIONS)
+def test_generated_operation_matches_the_spec(
+    path: str, method: str, generated: dict[str, Any]
+) -> None:
+    actual = operations(generated)[(path, method)]
+    documented = SPEC["paths"][path][method]
+    actual_schemas = generated["components"]["schemas"]
+    spec_schemas = SPEC["components"]["schemas"]
+
+    def structure(node: Any, components: dict[str, Any]) -> Any:
+        return normalize_schema(node, components)
+
+    for key in ("operationId", "tags", "security"):
+        assert actual.get(key) == documented.get(key), key
+    assert structure(actual.get("requestBody"), actual_schemas) == structure(
+        documented.get("requestBody"), spec_schemas
+    )
+    assert structure(actual.get("parameters", []), actual_schemas) == structure(
+        documented.get("parameters", []), spec_schemas
+    )
+    assert set(actual["responses"]) == set(documented["responses"])
+    for status_code, response in documented["responses"].items():
+        produced = actual["responses"][status_code]
+        assert structure(produced.get("content"), actual_schemas) == structure(
+            response.get("content"), spec_schemas
+        ), status_code
+        assert structure(produced.get("headers"), actual_schemas) == structure(
+            response.get("headers"), spec_schemas
+        ), status_code
+
+
+def test_generated_component_schemas_are_exactly_the_spec_ones(
+    generated: dict[str, Any],
+) -> None:
+    actual = generated["components"]["schemas"]
+    canonical = SPEC["components"]["schemas"]
+
+    # ErrorCode is the app's named enum, which the spec inlines in ErrorResponse.
+    assert set(actual) - {"ErrorCode"} == set(canonical)
+    for name in canonical:
+        assert normalize_schema(actual[name], actual) == normalize_schema(
+            canonical[name], canonical
+        ), name
+
+
+def test_generated_security_schemes_match_the_spec_structurally(
+    generated: dict[str, Any],
+) -> None:
+    actual = generated["components"]["securitySchemes"]
+    canonical = SPEC["components"]["securitySchemes"]
+
+    assert normalize_schema(actual, {}) == normalize_schema(canonical, {})

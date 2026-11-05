@@ -64,6 +64,7 @@ def normalize_schema(node: Any, components: dict[str, Any]) -> Any:
     }
     if "const" in normalized:  # Pydantic's spelling of a one-value enum
         normalized["enum"] = [normalized.pop("const")]
-    if "required" in normalized:
+    # A schema's `required` is a list of names; a parameter's or request body's is a boolean.
+    if isinstance(normalized.get("required"), list):
         normalized["required"] = sorted(normalized["required"])
     return normalized

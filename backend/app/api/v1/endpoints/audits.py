@@ -5,6 +5,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Uplo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_upload_storage
+from app.api.v1.responses import rate_limited_response
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.rate_limit import enforce_audit_upload_rate_limit
@@ -45,7 +46,7 @@ MAX_REPORT_PAGE_SIZE = 1000
             "description": "Invalid file, magic-byte mismatch, empty file, decompression bomb, "
             "or request validation error.",
         },
-        429: {"model": ErrorResponse, "description": "Upload rate limit exceeded."},
+        429: rate_limited_response("Upload rate limit exceeded."),
     },
 )
 async def create_audit_job(

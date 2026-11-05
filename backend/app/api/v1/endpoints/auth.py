@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.api.v1.responses import rate_limited_response
 from app.core.database import get_db_session
 from app.core.rate_limit import (
     enforce_demo_rate_limit,
@@ -43,10 +44,9 @@ VALIDATION_ERROR_RESPONSE: dict[int | str, dict[str, Any]] = {
     responses={
         **VALIDATION_ERROR_RESPONSE,
         409: {"model": ErrorResponse, "description": "Email address is already registered."},
-        429: {
-            "model": ErrorResponse,
-            "description": "Registration rate limit exceeded, or password hashing is saturated.",
-        },
+        429: rate_limited_response(
+            "Registration rate limit exceeded, or password hashing is saturated."
+        ),
     },
 )
 async def register_user(
@@ -65,10 +65,7 @@ async def register_user(
     responses={
         **VALIDATION_ERROR_RESPONSE,
         401: {"model": ErrorResponse, "description": "Invalid credentials."},
-        429: {
-            "model": ErrorResponse,
-            "description": "Login rate limit exceeded, or password hashing is saturated.",
-        },
+        429: rate_limited_response("Login rate limit exceeded, or password hashing is saturated."),
     },
 )
 async def login_user(
@@ -85,7 +82,7 @@ async def login_user(
     response_model=TokenResponse,
     # Declared as a decorator dependency so it runs before the DB session is opened.
     dependencies=[Depends(enforce_demo_rate_limit)],
-    responses={429: {"model": ErrorResponse, "description": "Demo rate limit exceeded."}},
+    responses={429: rate_limited_response("Demo rate limit exceeded.")},
 )
 async def create_demo_session(
     session: Annotated[AsyncSession, Depends(get_db_session)],
