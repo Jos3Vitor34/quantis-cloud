@@ -13,11 +13,14 @@ top `max_persisted_anomalies` (by the canonical rank) are kept.
 """
 
 import csv
+import functools
 import heapq
 import io
 import itertools
 import math
+import operator
 import re
+import zipfile
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -110,6 +113,11 @@ NON_KEY_TYPES: frozenset[ColumnInferredType] = frozenset({"DATETIME", "BOOLEAN",
 # CSV delimiters are sniffed from the start of the decoded text; a comma is the fallback.
 CSV_SNIFF_CHARS = 4096
 CSV_DELIMITERS = ",;\t"
+# A formula element in worksheet XML, with or without a namespace prefix (`<f>`, `<x:f t=...>`).
+_FORMULA_ELEMENT = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?f[\s/>]")
+_XML_SCAN_CHUNK = 1 << 20
+_XML_SCAN_OVERLAP = 64  # bytes kept between chunks so a tag split across them is still found
+_IS_NOT_NONE = functools.partial(operator.is_not, None)
 # Cell text treated as a missing value: pandas' default `na_values` (the DataFrame loader T025
 # names), so one "N/A" does not turn a numeric column into text.
 NA_TOKENS = frozenset(
@@ -382,26 +390,79 @@ def _xlsx_cell(written: object, cached: object) -> object:
     return _xlsx_text(plain) if isinstance(plain, str) else plain
 
 
+def _has_formula_elements(content: bytes) -> bool:
+    """Whether any XML part of the workbook holds a formula (`<f>`) element.
+
+    The parts are streamed in 1 MiB chunks: a decompression, no XML parse. When the answer is
+    no, the cached-value view is not read. A formula this scan missed is still read as its text
+    and classified by `_xlsx_text`, so a dangerous one is flagged either way.
+    """
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        for name in archive.namelist():
+            if not name.lower().endswith(".xml"):
+                continue
+            with archive.open(name) as part:
+                tail = b""
+                while chunk := part.read(_XML_SCAN_CHUNK):
+                    if _FORMULA_ELEMENT.search(tail + chunk):
+                        return True
+                    tail = chunk[-_XML_SCAN_OVERLAP:]
+    return False
+
+
+def _has_value_past(
+    written_row: Sequence[object], cached_row: Sequence[object], limit: int
+) -> bool:
+    """Whether a cell at 0-based position `limit` or later holds a non-blank value.
+
+    Only stored cells are visited; the empty padding is skipped at C speed.
+    """
+    stored = itertools.compress(
+        range(limit, len(written_row)), map(_IS_NOT_NONE, written_row[limit:])
+    )
+    return any(not _is_blank(_xlsx_cell(written_row[i], cached_row[i])) for i in stored)
+
+
 def _xlsx_rows(
-    formulas: Iterable[Sequence[object]], cached: Iterable[Sequence[object]]
+    formulas: Iterable[Sequence[object]],
+    cached: Iterable[Sequence[object]] | None,
+    *,
+    max_columns: int,
 ) -> Iterator[list[object]]:
-    # Both views parse the same sheet XML, so rows and cells line up one to one.
-    for written_row, cached_row in itertools.zip_longest(formulas, cached, fillvalue=()):
+    """Merge the formula and cached-value views cell by cell (`cached=None`: no formulas).
+
+    Both views parse the same sheet XML, so rows and cells line up one to one. openpyxl pads a
+    row to its last stored cell, so one styled, value-less cell at XFD makes the row 16,384
+    cells wide. The cells past position `max_columns + 1` are dropped when they are all blank;
+    that one extra cell is enough for `_collect` to see a row over the column limit. A row with
+    a value further right is kept whole, and `_collect` fails the audit on it.
+    """
+    limit = max_columns + 1
+    pairs: Iterable[tuple[Sequence[object], Sequence[object]]] = (
+        ((row, row) for row in formulas) if cached is None else zip(formulas, cached, strict=True)
+    )
+    for written_row, cached_row in pairs:
+        if len(written_row) != len(cached_row):
+            raise ValueError("the formula and cached-value views of a row differ in width")
+        if len(written_row) > limit and not _has_value_past(written_row, cached_row, limit):
+            written_row, cached_row = written_row[:limit], cached_row[:limit]
         yield [
             _xlsx_cell(written, value)
-            for written, value in itertools.zip_longest(written_row, cached_row)
+            for written, value in zip(written_row, cached_row, strict=True)
         ]
 
 
 def _load_xlsx(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool) -> _Table:
     """The first visible worksheet that has a non-blank row.
 
-    The workbook is read twice in streaming mode: once with formulas (to find dangerous ones)
-    and once with the results Excel cached on save (to audit benign formulas by value).
+    The workbook is read in streaming mode with formulas (to find dangerous ones) and, when it
+    has any formula, a second time with the results Excel cached on save (to audit benign
+    formulas by value).
     """
     workbooks = []
     try:
-        for data_only in (False, True):
+        views = (False, True) if _has_formula_elements(content) else (False,)
+        for data_only in views:
             workbooks.append(
                 load_workbook(io.BytesIO(content), read_only=True, data_only=data_only)
             )
@@ -409,17 +470,23 @@ def _load_xlsx(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool
         for workbook in workbooks:
             workbook.close()
         raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
-    formula_book, value_book = workbooks
+    formula_book = workbooks[0]
+    cached_sheets: Sequence[Any] = (
+        workbooks[1].worksheets if len(workbooks) == 2 else [None] * len(formula_book.worksheets)
+    )
     try:
-        for sheet, cached_sheet in zip(formula_book.worksheets, value_book.worksheets, strict=True):
+        for sheet, cached_sheet in zip(formula_book.worksheets, cached_sheets, strict=True):
             if sheet.sheet_state != "visible":
                 continue
             # The declared <dimension> may be stale (rows past it would be dropped) or huge
             # (every row would be padded to it); read the cells that actually exist instead.
             sheet.reset_dimensions()
-            cached_sheet.reset_dimensions()
+            cached_rows = None
+            if cached_sheet is not None:
+                cached_sheet.reset_dimensions()
+                cached_rows = cached_sheet.iter_rows(values_only=True)
             rows = _xlsx_rows(
-                sheet.iter_rows(values_only=True), cached_sheet.iter_rows(values_only=True)
+                sheet.iter_rows(values_only=True), cached_rows, max_columns=max_columns
             )
             table = _collect(
                 rows, sheet.title, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo
@@ -431,8 +498,8 @@ def _load_xlsx(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool
     except Exception as exc:
         raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
     finally:
-        formula_book.close()
-        value_book.close()
+        for workbook in workbooks:
+            workbook.close()
     raise SpreadsheetAuditError(NO_VISIBLE_SHEET_MESSAGE)
 
 
@@ -691,7 +758,9 @@ def _cell_findings(table: _Table, columns: list[_Column]) -> Iterator[Finding]:
 
 def _has_constant_nonzero_step(values: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
     steps = np.diff(values)
-    return steps.size > 0 and steps[0] != 0 and bool(np.allclose(steps, steps[0]))
+    # Relative tolerance only: with an absolute one, float noise in a constant column (a first
+    # step of 4e-15, then zeros) would read as a sequence.
+    return steps.size > 0 and steps[0] != 0 and bool(np.allclose(steps, steps[0], atol=0.0))
 
 
 def _is_arithmetic_sequence(sample: np.ndarray[Any, np.dtype[np.float64]]) -> bool:

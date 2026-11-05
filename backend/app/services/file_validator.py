@@ -62,7 +62,7 @@ _SIGNED_NUMBER_OR_PLACEHOLDER = re.compile(
 # matched. `[` marks an external workbook (`[1]Sheet1!A1`, `'C:\dir\[book.xlsx]Sheet'!A1`).
 _DANGEROUS_XLSX_FORMULA = re.compile(
     r"\|"
-    r"|\b(?:cmd|powershell|pwsh|msexe)\b"
+    r"|\b(?:cmd|powershell|pwsh|msexe|sh|bash)\b"
     r"|\b(?:WEBSERVICE|FILTERXML|HYPERLINK|CALL|REGISTER\.ID|EXEC|SYSTEM|SHELL|RTD|INFO)\s*\("
     r"|\b(?:https?|ftp|file)://"
     r"|\\\\"

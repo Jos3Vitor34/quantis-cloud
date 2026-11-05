@@ -14,10 +14,15 @@ import zipfile
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
+import openpyxl
 import pytest
 from openpyxl import Workbook
+from openpyxl.styles import Font
+from openpyxl.worksheet.formula import ArrayFormula
 
+from app.services import statistical_engine
 from app.services.file_validator import is_formula_injection
 from app.services.statistical_engine import (
     BENFORD_CRITICAL_VALUE,
@@ -1319,3 +1324,152 @@ def test_quoted_fields_after_the_sniffed_sample_keep_excel_quoting() -> None:
     assert outcome.column_count == 2
     note = outcome.metadata_summary.columns[1]
     assert note.unique_count == 2  # "plain" and 'He said "hi", ok'
+
+
+# --- Post-T029b review fixes ---------------------------------------------------------------------
+
+
+def count_workbook_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Record the `data_only` flag of every workbook the engine opens."""
+    reads: list[bool] = []
+
+    def load_workbook(*args: Any, **kwargs: Any) -> Any:
+        reads.append(bool(kwargs.get("data_only", False)))
+        return openpyxl.load_workbook(*args, **kwargs)
+
+    monkeypatch.setattr(statistical_engine, "load_workbook", load_workbook)
+    return reads
+
+
+def test_a_workbook_without_formulas_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Reviewer: the cached-value pass doubled the parse time of every workbook (100k x 25 went
+    # from 16.9 s to 31.4 s) although most exports contain no formulas at all.
+    reads = count_workbook_reads(monkeypatch)
+    content = xlsx_bytes({"Data": [["id", "amount"], ["A", 1], ["B", 2]]})
+
+    outcome = audit_xlsx(content)
+
+    assert reads == [False]
+    assert (outcome.row_count, outcome.column_count) == (2, 2)
+
+
+def test_a_workbook_with_formulas_is_also_read_for_cached_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads = count_workbook_reads(monkeypatch)
+    content = xlsx_bytes({"Data": [["quantity", "total"], [2, "=A2*10"], [3, "=A3*10"]]})
+    content = with_cached_values(content, {"B2": "20", "B3": "30"})
+
+    total = audit_xlsx(content).metadata_summary.columns[1]
+
+    assert reads == [False, True]
+    assert total.inferred_type == "NUMERIC"
+    assert total.mean == pytest.approx(25.0)
+
+
+def with_prefixed_namespace(content: bytes) -> bytes:
+    """Rewrite sheet1 so every element carries an `x:` prefix, as some exporters write it."""
+    source = zipfile.ZipFile(io.BytesIO(content))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                data = re.sub(rb"<(/?)([A-Za-z])", rb"<\1x:\2", data)
+                data = data.replace(b'<x:worksheet xmlns="', b'<x:worksheet xmlns:x="', 1)
+            target.writestr(item, data)
+    return buffer.getvalue()
+
+
+def test_prefixed_formula_elements_are_found_and_use_their_cached_values() -> None:
+    content = xlsx_bytes({"Data": [["quantity", "total"], [2, "=A2*10"], [3, "=A3*10"]]})
+    content = with_prefixed_namespace(with_cached_values(content, {"B2": "20", "B3": "30"}))
+    assert b"<x:f>" in zipfile.ZipFile(io.BytesIO(content)).read("xl/worksheets/sheet1.xml")
+
+    outcome = audit_xlsx(content)
+
+    total = outcome.metadata_summary.columns[1]
+    assert total.inferred_type == "NUMERIC"
+    assert total.mean == pytest.approx(25.0)
+    assert of_type(outcome, "FORMULA_INJECTION") == []
+
+
+def test_a_dangerous_formula_is_flagged_in_a_workbook_read_once() -> None:
+    content = xlsx_bytes({"Data": [["amount", "note"], [1, '=WEBSERVICE("x")'], [2, "ok"]]})
+
+    [finding] = of_type(audit_xlsx(content), "FORMULA_INJECTION")
+
+    assert finding.observed_value == '\'=WEBSERVICE("x")'
+
+
+@pytest.mark.parametrize(
+    "far_cell",
+    [pytest.param(None, id="styled-without-value"), pytest.param(" ", id="blank-text")],
+)
+def test_blank_cells_far_right_are_not_audited_position_by_position(
+    monkeypatch: pytest.MonkeyPatch, far_cell: str | None
+) -> None:
+    # Reviewer: a value-less styled cell at XFD pads every row to 16,384 cells, and each one
+    # went through `_xlsx_cell`; 100k such rows fit in 2 MB and took about 3 minutes.
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["id", "amount"])
+    rows = 50
+    for n in range(rows):
+        sheet.append([f"R{n}", n])
+        sheet.cell(row=n + 2, column=16_384, value=far_cell).font = Font(bold=True)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    calls = 0
+    real_xlsx_cell = statistical_engine._xlsx_cell
+
+    def counting_xlsx_cell(written: object, cached: object) -> object:
+        nonlocal calls
+        calls += 1
+        return real_xlsx_cell(written, cached)
+
+    monkeypatch.setattr(statistical_engine, "_xlsx_cell", counting_xlsx_cell)
+
+    outcome = audit_xlsx(buffer.getvalue())
+
+    assert (outcome.row_count, outcome.column_count) == (rows, 2)
+    assert calls <= (rows + 1) * 101
+
+
+def test_a_valued_cell_just_past_the_column_limit_fails() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["id", "amount"])
+    sheet.append(["A", 1])
+    sheet.cell(row=2, column=101, value="stray")
+    sheet.cell(row=2, column=16_384).font = Font(bold=True)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+
+    with pytest.raises(SpreadsheetAuditError, match="column limit of 100 columns"):
+        audit_xlsx(buffer.getvalue())
+
+
+def test_a_constant_column_with_float_noise_is_not_treated_as_a_sequence() -> None:
+    # Reviewer: np.allclose's default atol made a 4e-15 first step look like a sequence.
+    values = ["30.000000000000004"] + ["30"] * 39
+
+    [analysis] = audit(column_csv("amount", values)).metadata_summary.benford_analyses
+
+    assert analysis.eligible is True
+
+
+def test_array_formulas_are_classified_by_their_text() -> None:
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["amount", "total", "note"])
+    sheet.append([1, None, None])
+    sheet.append([2, None, "ok"])
+    sheet["B2"] = ArrayFormula("B2", "=SUM(A2:A3)")
+    sheet["C2"] = ArrayFormula("C2", '=WEBSERVICE("x")')
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+
+    [finding] = of_type(audit_xlsx(buffer.getvalue()), "FORMULA_INJECTION")
+
+    assert (finding.row_index, finding.column_name) == (1, "note")
