@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -389,6 +389,24 @@ describe("spreadsheet upload in the workspace", () => {
 // --- US3 (T039): job list, polling and report ---------------------------------------------------
 
 const POLL_INTERVAL_MS = 1_500;
+
+/**
+ * Run fake timers inside act(), so the state updates they cause are flushed without warnings.
+ *
+ * React runs effects only when an act() scope ends, and each poll is scheduled by an effect, so
+ * time advances one polling interval per scope: a single long scope would allow just one check.
+ */
+async function advance(ms: number): Promise<void> {
+  let remaining = ms;
+  do {
+    const step = Math.min(remaining, POLL_INTERVAL_MS);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(step);
+    });
+    remaining -= step;
+  } while (remaining > 0);
+}
+
 const TRAVEL = fixtureJob({
   id: "7d1e4c52-3f0a-5b8e-9c2d-1a4b6e8f0c11",
   user_id: null,
@@ -558,16 +576,16 @@ describe("audit reports in the workspace", () => {
     expect(reportView.getByText("The audit is running.")).toBeVisible();
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(0);
 
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(1);
     expect(getCalls(fetchMock, reportUrl(running.id))).toHaveLength(0);
 
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     expect(await screen.findByRole("table", { name: /findings/i })).toBeVisible();
     expect(auditList().getByRole("button", { name: /ledger\.csv/ })).toHaveTextContent("Complete");
 
     // Finished: no more polling.
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3);
+    await advance(POLL_INTERVAL_MS * 3);
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(2);
     expect(getCalls(fetchMock, reportUrl(running.id))).toHaveLength(1);
   });
@@ -584,7 +602,7 @@ describe("audit reports in the workspace", () => {
     const reportView = await findReport(running.filename);
     const live = reportView.getByRole("status");
 
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
 
     await waitFor(() => {
       expect(live).toHaveTextContent("The audit is complete. 3 findings.");
@@ -608,15 +626,15 @@ describe("audit reports in the workspace", () => {
     await openStandardWorkspace();
     const reportView = await findReport(running.filename);
 
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     expect(await reportView.findByRole("alert")).toHaveTextContent(
       /^The audit status could not be refreshed\./,
     );
 
     // The retry waits twice as long.
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
 
     expect(await screen.findByRole("table", { name: /findings/i })).toBeVisible();
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(2);
@@ -637,12 +655,12 @@ describe("audit reports in the workspace", () => {
 
     visibility = "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 4);
+    await advance(POLL_INTERVAL_MS * 4);
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(0);
 
     visibility = "visible";
     document.dispatchEvent(new Event("visibilitychange"));
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(1);
   });
 
@@ -656,19 +674,24 @@ describe("audit reports in the workspace", () => {
     await openStandardWorkspace();
     const reportView = await findReport(running.filename);
 
-    await vi.advanceTimersByTimeAsync(5 * 60_000 + POLL_INTERVAL_MS);
+    await advance(5 * 60_000 + POLL_INTERVAL_MS);
     const polls = getCalls(fetchMock, jobUrl(running.id)).length;
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 10);
+    await advance(POLL_INTERVAL_MS * 10);
 
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(polls);
     expect(polls).toBeGreaterThan(100);
     expect(reportView.getByText(/taking longer than expected/i)).toBeVisible();
 
     await userEvent.click(reportView.getByRole("button", { name: "Check again" }));
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    // The click checks at once, without waiting for the polling interval.
+    await advance(0);
 
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(polls + 1);
     expect(reportView.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+
+    // Then polling resumes at the normal interval.
+    await advance(POLL_INTERVAL_MS);
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(polls + 2);
   });
 
   it("selects and polls a job right after it is uploaded", async () => {
@@ -699,7 +722,7 @@ describe("audit reports in the workspace", () => {
     expect(auditList().getAllByRole("button")[0]).toBe(uploaded);
     expect((await findReport("ledger.csv")).getByText("The audit is pending.")).toBeVisible();
 
-    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    await advance(POLL_INTERVAL_MS);
     await screen.findByRole("table", { name: /findings/i });
     expect(findingRows()).toHaveLength(2);
   });

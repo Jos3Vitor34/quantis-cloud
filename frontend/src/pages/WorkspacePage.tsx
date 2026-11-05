@@ -397,6 +397,8 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
   // Failed checks in a row: each one doubles the wait before the next.
   const [pollFailures, setPollFailures] = useState(0);
   const [pollStopped, setPollStopped] = useState(false);
+  // Set by "Check again": the next check runs at once instead of after the interval.
+  const [checkNow, setCheckNow] = useState(false);
   const [pageHidden, setPageHidden] = useState(() => document.visibilityState === "hidden");
   // When polling of the current job began; null until the next check is scheduled.
   const pollStartedAt = useRef<number | null>(null);
@@ -456,7 +458,9 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
     let cancelled = false;
     pollStartedAt.current ??= Date.now();
     const startedAt = pollStartedAt.current;
-    const delay = Math.min(POLL_INTERVAL_MS * 2 ** pollFailures, MAX_POLL_BACKOFF_MS);
+    const delay = checkNow
+      ? 0
+      : Math.min(POLL_INTERVAL_MS * 2 ** pollFailures, MAX_POLL_BACKOFF_MS);
     const timer = setTimeout(() => {
       if (Date.now() - startedAt > POLL_GIVE_UP_MS) {
         setPollStopped(true);
@@ -473,6 +477,7 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
           setJobs((current) => current?.map((job) => (job.id === next.id ? next : job)) ?? null);
           setPollError(null);
           setPollFailures(0);
+          setCheckNow(false);
           setPollCount((count) => count + 1);
         },
         (error: unknown) => {
@@ -482,6 +487,7 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
           // Keep trying with a growing wait: one network blip must not end polling.
           setPollError(`The audit status could not be refreshed. ${describeError(error)}`);
           setPollFailures((failures) => failures + 1);
+          setCheckNow(false);
           setPollCount((count) => count + 1);
         },
       );
@@ -498,6 +504,7 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
     pollFailures,
     pageHidden,
     pollStopped,
+    checkNow,
   ]);
 
   useEffect(() => {
@@ -535,7 +542,14 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
     setPollError(null);
     setPollFailures(0);
     setPollStopped(false);
+    setCheckNow(false);
   }, []);
+
+  /** "Check again" after polling gave up: restart polling and check at once. */
+  const checkAgain = useCallback(() => {
+    restartPolling();
+    setCheckNow(true);
+  }, [restartPolling]);
 
   const select = useCallback(
     (id: string) => {
@@ -573,7 +587,7 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
             loading={reportLoading}
             error={pollError ?? (shown?.key === currentKey ? shown.error : null)}
             pollStopped={pollStopped}
-            onCheckAgain={restartPolling}
+            onCheckAgain={checkAgain}
             filters={filters}
             onFilterChange={(next) => {
               setFilters(next);
