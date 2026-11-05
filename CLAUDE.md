@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-05 (feature 002 Phase 5 / US3, T030–T039 + review fixes). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-05 (feature 002 Phase 6 / Polish, T040–T043 + review fixes; feature 002 tasks complete). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -59,7 +59,37 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-05)
 
-**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 5 / US3 implemented — T030–T039 done (backend Red `d2cbe99`, backend Green `27cb262`, frontend Red `c886c82`, frontend Green `cd8d48e`, review fixes `e85a854`). `agy` approved everything up to `d51e914`/`922e068` and authorized Phase 5 on 2026-11-05, filing the four post-T029b `agy` items in §8 as Phase 6 hardening. Next is Phase 6 (T040–T043: OpenAPI parity, gates, full run, quickstart validation).**
+**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): all tasks done, T001–T043. Phase 6 / Polish is T040–T043 plus `agy`'s two Phase 5 nits (`60aa3a2`, `02e7d7d`, `bf026a9`, review fixes `8cb4e79`). `agy` approved Phase 5 (0 blockers) on 2026-11-05. Next: `agy`'s sign-off on Phase 6. The four post-T029b items `agy` filed as "Phase 6 hardening" (§8) have no task in `tasks.md` and were not implemented; they need tasks from `agy`.**
+
+Phase 6 added:
+- **`agy` nits**:
+  - "Check again" (shown after polling gives up) now checks at once. A `checkNow` state sets the next poll's delay to 0 and is cleared by each reply and by `restartPolling`; polling then resumes every 1.5 s.
+  - `WorkspaceAuditFlow` advances fake timers through `advance(ms)`, which wraps `vi.advanceTimersByTimeAsync` in `act()` and moves 250 ms per scope (`ACT_STEP_MS`). React runs effects only when an `act()` scope ends, so one long scope allows a single poll, and 1.5 s scopes let a 1 s interval pass (review finding, mutation-tested).
+  - No act() warnings reproduced locally before or after.
+- **T040**:
+  - New whole-API parity tests in `test_audits_openapi.py`:
+    - exact operation set;
+    - per operation: operationId, tags, security, JSON and multipart request bodies, parameters, response codes, content and headers;
+    - exact component-schema set (plus `ErrorCode`);
+    - security schemes;
+    - the 002 contract copy byte-identical to the canonical spec.
+  - Not compared: prose, `info.description`, the top-level `tags` descriptions, `servers` and `info.contact`. Mirroring `servers` would make the deployed Swagger UI target them.
+  - The tests found that the four 429s (register, login, demo, upload) did not document `Retry-After`. `app/api/v1/responses.py::rate_limited_response` now declares it as an integer header.
+  - `normalize_schema` sorts `required` only when it is a list, and keeps every key of a `properties` map (a field named `description` was dropped before).
+- **T043**:
+  - The test harness (`conftest.py`, `test_migrations.py`) and `.env.example` now use `127.0.0.1:5432`. Compose binds IPv4 loopback only, and on Windows `localhost` tries `::1` first and waits ~2 s per new connection (asyncpg: 2,072 ms vs 6 ms). The full suite went from 13 min 10 s to ~37 s.
+  - A live uvicorn with a `localhost` `DATABASE_URL` showed a ~2 s status poll whenever its pool opened a connection (a poll overlapping a running audit).
+
+Phase 6 gates: 1041 backend tests pass (1 POSIX-only skip), ruff/format/mypy clean; 153 frontend tests, eslint/tsc clean.
+
+Quickstart Scenarios 1–3 were run as written with curl against live uvicorn + Postgres on `127.0.0.1` (script in the session scratchpad); all 30 checks passed:
+- **Scenario 1:** 202 in 0.04 s; spoofed `MZ` → 422 `AUDIT_FILE_INVALID`; a 6 MB demo upload → 413 `AUDIT_FILE_TOO_LARGE`.
+- **Scenario 2:** COMPLETED 63×7 with 12 anomalies covering all 7 types; slowest poll 17 ms; the formula value is neutralized.
+- **Scenario 3:** the demo list has its own upload plus 2 samples; a standard user gets 404 `AUDIT_JOB_NOT_FOUND` for the demo's job and for a sample, on both the status and report paths.
+
+SC-003: 200 polls of a completed job had p95 8–9 ms, and first polls right after an upload took 9–25 ms. Through `localhost`, curl adds ~210 ms (happy-eyeballs) and httpx ~2 s per connection.
+
+Phase 6 was reviewed by a reviewer subagent: no critical findings. The Important item (act step size) and minors #2 (prose-named properties) and #4 (exclusion comment) are fixed in `8cb4e79`. Minor #5 needs no fix: `checkNow` stays set if its request is cancelled by hiding the tab, so the check runs at once on return. The Playwright MCP / browser pass was not repeated in Phase 6 (the only UI change is the "Check again" timing, covered by vitest).
 
 `agy`'s Phase 5 kickoff named some paths differently from `tasks.md` (`tests/api/...`, `frontend/src/api/auditApi.ts`, `frontend/src/__tests__/...`, `specs/002-spreadsheet-auditing/`). The builder followed `tasks.md`: `backend/tests/{contract,integration}/`, `frontend/src/services/auditApi.ts`, `frontend/tests/`.
 
@@ -224,7 +254,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 
 **Environment**
 - Python 3.12 `.venv` is in place. Windows Smart App Control blocks the `python.exe` launcher of any venv made by `uv venv` (os error 4551), so `.venv` was rebuilt on 2026-11-02 with `& "$env:APPDATA\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv --copies --without-pip .venv`, then `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`. Run tools as `..\.venv\Scripts\python.exe -m pytest|ruff|mypy` from `backend/`. Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
-- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@localhost:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` has migration `0001` applied; demo rows from manual runs are harmless).
+- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` is at migration `0002`; demo rows from manual runs are harmless). Use `127.0.0.1`, not `localhost`, both for the database and for API calls (`http://127.0.0.1:8000`). Compose publishes Postgres on IPv4 loopback only, and Windows tries `::1` first: about 2 s per new connection for asyncpg/httpx, and about 210 ms for curl. *For `agy`*: `specs/002-spreadsheet-audit-engine/quickstart.md` (and 001's) still show `localhost` URLs. The upload limiter (20/h/IP) is in memory, so repeated manual runs need a uvicorn restart (or `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR`).
 - Stop dev servers by PID (`Get-CimInstance Win32_Process | Where CommandLine -match 'uvicorn app.main|vite'` then `Stop-Process`). `Get-NetTCPConnection` returns nothing in this environment, so a port check can wrongly look free while a stale `uvicorn` keeps serving old code on :8000.
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
