@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-05 (feature 002 Phase 4 / US2, T023–T029b + post-T029b review fixes). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-05 (feature 002 Phase 5 / US3, T030–T039 + review fixes). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -57,9 +57,51 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
   - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
   - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
-## 6. Current Project State (as of 2026-11-03)
+## 6. Current Project State (as of 2026-11-05)
 
-**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 4 / US2 implemented — T023–T029 done (Red `0bde6c1`, engine `8e4faee`, worker `8ceb0db`, review fixes `d443d8f`), plus `agy`'s post-Phase 4 rulings T029a (Red `07f19c9`) and T029b (Green). The post-T029b review fixes are in. Next is Phase 5 / US3 (T030–T039): on hold until `agy` delivers the Phase 5 kickoff specs (user instruction, 2026-11-05).**
+**Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): Phase 5 / US3 implemented — T030–T039 done (backend Red `d2cbe99`, backend Green `27cb262`, frontend Red `c886c82`, frontend Green `cd8d48e`, review fixes `e85a854`). `agy` approved everything up to `d51e914`/`922e068` and authorized Phase 5 on 2026-11-05, filing the four post-T029b `agy` items in §8 as Phase 6 hardening. Next is Phase 6 (T040–T043: OpenAPI parity, gates, full run, quickstart validation).**
+
+`agy`'s Phase 5 kickoff named some paths differently from `tasks.md` (`tests/api/...`, `frontend/src/api/auditApi.ts`, `frontend/src/__tests__/...`, `specs/002-spreadsheet-auditing/`). The builder followed `tasks.md`: `backend/tests/{contract,integration}/`, `frontend/src/services/auditApi.ts`, `frontend/tests/`.
+
+Phase 5 added:
+- `services/demo_seed.py`:
+  - Two read-only sample audits: `Q3_2026_Accounts_Payable_Ledger.xlsx` (362×8, 14 findings, Benford VIOLATION χ²=329.93 from invoices split under a $5,000 approval limit) and `FY2026_Travel_Expense_Reimbursements.csv` (422×8, 11 findings, Benford CONFORMS χ²=6.84).
+  - The spreadsheets are generated from fixed `random.Random` seeds (one-decade log-uniform amounts, so only the planted outliers pass Tukey's fences) and audited by the real engine. Between them they cover all 7 anomaly types.
+  - Job ids are `uuid5(SAMPLE_NAMESPACE, filename)`; anomaly ids are `uuid5(job_id, rank)`. Inserts use `ON CONFLICT DO NOTHING`; a job and its anomalies commit together.
+  - `ensure_demo_sample_audits(session)` runs on every demo read. Usually it is one PK count; when samples are missing it builds them (cached per process, `to_thread`) and commits the request session.
+- `audit_service`:
+  - `list_user_audit_jobs`, `get_audit_job_for_user(..., with_summary=False)` and `get_audit_report_for_user`.
+  - Visibility is `_visible_to(user)`: own jobs, plus `is_sample` for demo users. Anything else is 404 `AUDIT_JOB_NOT_FOUND` ("Audit job not found.").
+  - The list and status queries `defer` `metadata_summary` and `key_columns`.
+  - `REPORT_ORDER` mirrors `statistical_engine._rank_key`: a severity `case()`, `row_index NULLS FIRST`, `column_name COLLATE "C" NULLS FIRST`, `anomaly_type COLLATE "C"`, then `id`.
+  - `total_anomalies` is the filtered persisted count; `metadata_summary` keeps the dataset totals. A non-COMPLETED job's report has `metadata_summary=None` and no anomalies.
+- `endpoints/audits.py`: GET `/audits` (`listAuditJobs`, no 422), `/audits/{job_id}` (`getAuditJobStatus`) and `/audits/{job_id}/report` (`getAuditJobReport`; `limit` 1–1000, default 100; `offset` ≥ 0). Declaring 422 as `ErrorResponse` replaces FastAPI's default.
+- Frontend:
+  - `services/auditApi.ts`: `listAuditJobs`, `getAuditJobStatus`, `getAuditJobReport(token, id, {anomalyType, severity, limit, offset})`.
+  - `components/auditLabels.tsx`: labels, `SeverityBadge`, `SampleBadge`, and `Breakable` (`<wbr>` after `_`, `-`, `.`).
+  - `components/BenfordChart.tsx`: HTML/CSS bars for the observed share, ink ticks for Benford's expectation, hover/focus labels per digit, and a `<details>` digit table.
+  - `components/AnomalyTable.tsx`: type/severity selects and paging (`aria-disabled`, `aria-live` range).
+  - `pages/WorkspacePage.tsx` (`AuditWorkspace`):
+    - The list is loaded on mount and the newest job is auto-selected; uploads are prepended and selected.
+    - Status polling runs every 1.5 s while PENDING/PROCESSING. Failures back off ×2 up to 30 s. It pauses while the tab is hidden and gives up after 5 min with "Check again".
+    - The report is keyed by job, filters and offset (25 per page), so stale responses are dropped.
+    - The report shows figures, severity counts, Benford charts, the column profile and findings.
+  - `--color-alarm` (#f6d6d1) was added for HIGH badges.
+- Tests:
+  - Backend: contract (US3 responses, parameters, components), integration (polling, reports, filters, paging, code-point order, BOLA ×4 on both paths, seeding, expired demo, deferred summary), and `tests/unit/test_demo_seed.py`.
+  - Frontend: `auditApi`, `BenfordChart`, `AnomalyTable`, `WorkspaceAuditFlow` (fake timers with `shouldAdvanceTime`) and `tests/auditFixtures.ts`.
+  - `WorkspaceAuditFlow.routeFetch` routes by `METHOD url` and ignores the query string. It answers `GET /audits` with an empty list by default, because the workspace lists audits on open. `AuthFlow` call counts now count auth calls only.
+
+Phase 5 gates: 1025 backend tests pass (1 POSIX-only skip; 945 before Phase 5), ruff/format/mypy clean; 153 frontend tests, eslint/tsc clean. An Edge Playwright script (`playwright-core` in the scratchpad, `channel: "msedge"`) ran against live uvicorn + Vite + Postgres and passed 11 of 12 checks:
+- the demo shows both samples, with the newest auto-selected;
+- conforming and deviating Benford charts render;
+- the type filter works and the neutralized formula value is shown;
+- an upload is polled to COMPLETED with 12 findings;
+- keyboard selection works;
+- there is no horizontal scroll at 390px;
+- a standard user gets 404 for a sample (11 ms).
+
+The one failure is the known favicon 404 (§8). Quickstart Scenarios 2 and 3 are covered by that script, but were not run as written with curl. Phase 5 was reviewed by a reviewer subagent: no critical findings. The fixes are in `e85a854`: the two Important items (one failed poll stopped polling; unbounded polling that ignored visibility) and minors #3, #7, #8 and #10. The rest is listed in §8.
 
 T029b (`agy`'s six post-Phase 4 rulings) added:
 - **Column caps**: `MAX_COLUMNS_STANDARD=100`, `MAX_COLUMNS_DEMO=50` (demo ≤ standard validated). `audit_spreadsheet(..., max_columns=100)` fails in `_collect` as soon as one row's used width exceeds the cap, before padding or profiling: "Spreadsheet exceeds the maximum allowed column limit of {n:,} columns for standard accounts." / "... demo sessions.". The worker passes the tier's cap.
@@ -215,7 +257,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
     - XLSX headers keep the text rule: a header starting with `=` is still a CRITICAL column-level finding.
     - Excel error literals (`#DIV/0!`, `#VALUE!`) are not NA tokens, so they make a column CATEGORICAL.
     - Semicolon CSVs with decimal commas (`1,5`) split correctly but the values are not parsed as numbers.
-  - *For `agy`* (from the post-T029b review, not implemented):
+  - *For `agy`* (from the post-T029b review, not implemented; on 2026-11-05 `agy` filed all four as Phase 6 hardening/polish):
     - Excel saves an `=IF(cond, value, "")` blank as `<v></v>`, and openpyxl reads it as "no cached value", so the cell is profiled as text and the column turns CATEGORICAL (no outliers, no MISSING_VALUE). Treating a present-but-empty `<v>` as missing needs raw-XML parsing or an openpyxl parser hook.
     - One gap (a filtered export of 5000..5199 without 5100) defeats the arithmetic-sequence check, and headers such as `voucher`, `check`, `seq` or `line` are not identifier tokens. The reviewer suggests "≥ 95% of sorted-unique steps equal the modal step".
     - The command words are matched as whole words anywhere in a formula, so `=VLOOKUP("cmd",A:B,2)` or `"sh"` text inside a benign formula is CRITICAL. `=_xlfn.IMAGE(A1)` (remote fetch) and plain `=REGISTER(...)` are not in the ruling's list.
@@ -223,7 +265,16 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
   - *Minor (review)*: a `DataTableFormula` without a cached value becomes `str(obj)`, whose repr holds a memory address. `audit_spreadsheet`'s `max_columns` defaults to 100 instead of being keyword-required like `max_rows`.
   - *Minor*:
     - `row_index` counts non-blank data rows, so it drifts from the sheet's row number when there are blank rows (M4).
-    - Phase 5 report queries must order `column_name` with `COLLATE "C"` to match the engine's code-point ranking (M7).
+- *Feature 002, Phase 5 open items* (from the Phase 5 review; none blocks Phase 6):
+  - `ensure_demo_sample_audits` commits the caller's request session (safe today: GETs have no pending writes). Seeding in its own `get_sessionmaker()` session would also need a `demo_seed` patch in `conftest.db_session`.
+  - The sample check runs on every demo read, including each 1.5 s poll (one PK count). A process-level "seeded" flag was declined: the test harness rolls the samples back between tests while such a flag would stay set.
+  - Only the selected job is polled. A job that is uploaded and then left for another one shows its old status until it is selected again.
+  - Each eligible Benford chart adds 9 tab stops (one per digit bar); the `<details>` table holds the same data.
+  - Uploaded anomalies get `uuid4` ids, so if two findings ever shared (severity, row, column, type) the report's id tie-break would differ from the engine's order. No current detector produces such a pair.
+  - Untested: switching jobs mid-poll, a stale report response after a fast filter change, and two concurrent seeders on separate connections (the savepoint harness cannot do this; the 001 refresh-race tests show how).
+  - Seeded samples are never refreshed: `ON CONFLICT DO NOTHING` keeps the first version even if the engine or `AuditMetadataSummary` changes. Deleting the two sample rows (cascades to their anomalies) re-seeds them on the next demo read.
+  - Engine thresholds carry float noise into `expected_or_threshold`, for example `Within [-5291.86125, 10595.228749999998]`.
+  - SC-003 (poll < 200 ms p95) was measured once (11 ms) on an idle server. It was not measured while a 100k-row audit holds the GIL in the same process.
 - *Feature 002 (from Phase 3)*:
   - Dev DB: migration `0002` was edited in place to add `key_columns`. A database that applied the old `0002` needs `alembic downgrade 0001` then `alembic upgrade head` (this drops its audit rows).
   - Memory: an accepted upload is held about 3× (the spooled temp file, the bytes in memory, and the tmpfs copy). Storage write errors (e.g. ENOSPC once the 256 MiB tmpfs fills) are bare 500s.
