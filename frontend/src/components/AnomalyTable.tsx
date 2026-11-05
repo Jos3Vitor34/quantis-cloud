@@ -33,7 +33,7 @@ export interface AnomalyTableProps extends AnomalyFilters {
 const SELECT_CLASS =
   "mt-1 block w-full rounded-md border border-ink/40 bg-white px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-pen sm:w-60";
 const PAGE_BUTTON_CLASS =
-  "rounded-md border border-ink/40 bg-white px-3 py-1.5 text-sm font-medium hover:border-pen hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-ink/40 disabled:hover:text-ink";
+  "rounded-md border border-ink/40 bg-white px-3 py-1.5 text-sm font-medium hover:border-pen hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:border-ink/40 aria-disabled:hover:text-ink";
 
 function Muted({ children }: { children: ReactNode }) {
   return <span className="text-ink/70 italic">{children}</span>;
@@ -57,6 +57,8 @@ export function AnomalyTable({
   const first = offset + 1;
   const last = offset + anomalies.length;
   const neutralized = anomalies.some((finding) => finding.observed_value.startsWith("'"));
+  const atStart = offset === 0;
+  const atEnd = offset + limit >= total;
 
   return (
     <div aria-busy={busy}>
@@ -198,16 +200,19 @@ export function AnomalyTable({
 
       {total > 0 && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm tabular-nums">
+          <p aria-live="polite" className="text-sm tabular-nums">
             Showing {formatCount(first)}–{formatCount(last)} of {formatCount(total)}{" "}
             {total === 1 ? "finding" : "findings"}
           </p>
           <div className="flex gap-2">
+            {/* aria-disabled, not `disabled`: reaching the last page keeps focus on the button. */}
             <button
               type="button"
-              disabled={offset === 0}
+              aria-disabled={atStart}
               onClick={() => {
-                onPageChange(Math.max(0, offset - limit));
+                if (!atStart) {
+                  onPageChange(Math.max(0, offset - limit));
+                }
               }}
               className={PAGE_BUTTON_CLASS}
             >
@@ -215,9 +220,11 @@ export function AnomalyTable({
             </button>
             <button
               type="button"
-              disabled={offset + limit >= total}
+              aria-disabled={atEnd}
               onClick={() => {
-                onPageChange(offset + limit);
+                if (!atEnd) {
+                  onPageChange(offset + limit);
+                }
               }}
               className={PAGE_BUTTON_CLASS}
             >

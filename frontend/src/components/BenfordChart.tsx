@@ -69,8 +69,7 @@ export function BenfordChart({ analysis }: BenfordChartProps) {
       {!tested ? (
         <p className="mt-3 max-w-[60ch] leading-relaxed">
           Benford&rsquo;s Law needs at least 30 positive values and skips ID, date and sequence
-          columns. This column has {formatCount(analysis.sample_size)} positive{" "}
-          {analysis.sample_size === 1 ? "value" : "values"}.
+          columns, whose leading digits follow no natural pattern.
         </p>
       ) : (
         <>

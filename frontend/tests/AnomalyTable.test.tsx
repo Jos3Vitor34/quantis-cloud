@@ -105,12 +105,26 @@ describe("AnomalyTable", () => {
     expect(props.onPageChange).toHaveBeenNthCalledWith(2, 0);
   });
 
-  it("disables paging past either end", () => {
-    renderTable({ total: 3, limit: 25, offset: 0 });
+  it("disables paging past either end but keeps the buttons focusable", async () => {
+    const props = renderTable({ total: 3, limit: 25, offset: 0 });
+    const previous = screen.getByRole("button", { name: "Previous page" });
+    const next = screen.getByRole("button", { name: "Next page" });
 
-    expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Next page" })).toBeDisabled();
+    await userEvent.click(next);
+    await userEvent.click(previous);
+
+    // aria-disabled, not `disabled`: focus must not fall to <body> on the last page.
+    expect(previous).toHaveAttribute("aria-disabled", "true");
+    expect(next).toHaveAttribute("aria-disabled", "true");
+    expect(next).not.toBeDisabled();
+    expect(props.onPageChange).not.toHaveBeenCalled();
     expect(screen.getByText("Showing 1–3 of 3 findings")).toBeVisible();
+  });
+
+  it("announces the visible range after a page or filter change", () => {
+    renderTable({ total: 3 });
+
+    expect(screen.getByText("Showing 1–3 of 3 findings")).toHaveAttribute("aria-live", "polite");
   });
 
   it("says when no finding matches the filters", () => {

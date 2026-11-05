@@ -18,6 +18,7 @@ from typing import cast
 from fastapi import UploadFile, status
 from sqlalchemy import ColumnElement, case, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import defer
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_sessionmaker
@@ -118,6 +119,10 @@ REPORT_ORDER = (
 )
 
 
+# Large JSONB that AuditJobResponse never shows; only the report reads metadata_summary.
+_NOT_IN_JOB_RESPONSE = (defer(AuditJob.metadata_summary), defer(AuditJob.key_columns))
+
+
 def _visible_to(user: User) -> ColumnElement[bool]:
     """Jobs the user may read: their own, plus the shared samples for demo sessions (FR-010)."""
     owned = AuditJob.user_id == user.id
@@ -130,17 +135,27 @@ async def list_user_audit_jobs(session: AsyncSession, user: User) -> list[AuditJ
         await demo_seed.ensure_demo_sample_audits(session)
     jobs = await session.scalars(
         select(AuditJob)
+        .options(*_NOT_IN_JOB_RESPONSE)
         .where(_visible_to(user))
         .order_by(AuditJob.created_at.desc(), AuditJob.id.desc())
     )
     return list(jobs)
 
 
-async def get_audit_job_for_user(session: AsyncSession, user: User, job_id: uuid.UUID) -> AuditJob:
-    """The job, or 404 `AUDIT_JOB_NOT_FOUND` whether it is missing or someone else's."""
+async def get_audit_job_for_user(
+    session: AsyncSession, user: User, job_id: uuid.UUID, *, with_summary: bool = False
+) -> AuditJob:
+    """The job, or 404 `AUDIT_JOB_NOT_FOUND` whether it is missing or someone else's.
+
+    `metadata_summary` is loaded only `with_summary`; reading it otherwise would need a lazy
+    load, which an AsyncSession refuses.
+    """
     if user.is_demo:
         await demo_seed.ensure_demo_sample_audits(session)
-    job = await session.scalar(select(AuditJob).where(AuditJob.id == job_id, _visible_to(user)))
+    query = select(AuditJob).where(AuditJob.id == job_id, _visible_to(user))
+    if not with_summary:
+        query = query.options(*_NOT_IN_JOB_RESPONSE)
+    job = await session.scalar(query)
     if job is None:
         raise AuthError(
             ErrorCode.AUDIT_JOB_NOT_FOUND,
@@ -165,7 +180,7 @@ async def get_audit_report_for_user(
     `total_anomalies` counts the persisted findings that match the filters; the summary keeps
     the exact totals of the whole dataset.
     """
-    job = await get_audit_job_for_user(session, user, job_id)
+    job = await get_audit_job_for_user(session, user, job_id, with_summary=True)
     filters = [Anomaly.audit_job_id == job.id]
     if anomaly_type is not None:
         filters.append(Anomaly.anomaly_type == anomaly_type)

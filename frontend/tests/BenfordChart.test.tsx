@@ -65,6 +65,8 @@ describe("BenfordChart", () => {
 
     expect(chart().getByText("Not tested")).toBeVisible();
     expect(chart().getByText(/needs at least 30 positive values/i)).toBeVisible();
+    // ID and sequence columns can have many values, so no count that reads as "too few".
+    expect(chart().queryByText(/this column has/i)).not.toBeInTheDocument();
     expect(chart().queryAllByRole("img", { name: /^digit/i })).toHaveLength(0);
   });
 });

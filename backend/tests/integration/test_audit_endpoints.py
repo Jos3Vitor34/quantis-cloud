@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 import pytest
 from openpyxl import Workbook
-from sqlalchemy import func, select, text
+from sqlalchemy import func, inspect, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -1176,6 +1176,26 @@ async def test_report_order_is_severity_row_column_by_code_point_then_type(
     report = await get_report(client, session["access_token"], str(job.id))
 
     assert [{key: a[key] for key in keys} for a in report["anomalies"]] == expected
+
+
+async def test_listing_and_polling_leave_the_metadata_summary_unloaded(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    # The summary can be large (one profile per column) and AuditJobResponse never shows it,
+    # so only the report reads it (SC-003: polls stay fast).
+    session = await standard_session(client)
+    owner = await user_of(db_session, session["access_token"])
+    job_id = (await insert_job(db_session, owner)).id
+
+    db_session.expunge_all()
+    owner = await user_of(db_session, session["access_token"])
+    [listed] = await audit_service.list_user_audit_jobs(db_session, owner)
+    db_session.expunge_all()
+    owner = await user_of(db_session, session["access_token"])
+    polled = await audit_service.get_audit_job_for_user(db_session, owner, job_id)
+
+    assert "metadata_summary" in inspect(listed).unloaded
+    assert "metadata_summary" in inspect(polled).unloaded
 
 
 # Listing ----------------------------------------------------------------------------------------

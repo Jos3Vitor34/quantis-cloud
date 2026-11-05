@@ -420,6 +420,16 @@ const FINDINGS = [
   anomaly("MISSING_VALUE", "LOW", { row_index: 41, column_name: "merchant", observed_value: "" }),
 ];
 
+function runningJob(): AuditJobResponse {
+  return fixtureJob({
+    status: "PROCESSING",
+    row_count: null,
+    column_count: null,
+    anomaly_count: 0,
+    completed_at: null,
+  });
+}
+
 function jobUrl(id: string): string {
   return `${AUDITS_URL}/${id}`;
 }
@@ -480,6 +490,7 @@ describe("audit reports in the workspace", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("opens the newest sample audit for a demo session", async () => {
@@ -559,6 +570,105 @@ describe("audit reports in the workspace", () => {
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 3);
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(2);
     expect(getCalls(fetchMock, reportUrl(running.id))).toHaveLength(1);
+  });
+
+  it("announces when a polled audit completes", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const running = runningJob();
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [running], total: 1 }),
+      [jobUrl(running.id)]: () => jsonResponse(fixtureJob()),
+      [reportUrl(running.id)]: reportHandler(fixtureJob(), FINDINGS),
+    });
+    await openStandardWorkspace();
+    const reportView = await findReport(running.filename);
+    const live = reportView.getByRole("status");
+
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+
+    await waitFor(() => {
+      expect(live).toHaveTextContent("The audit is complete. 3 findings.");
+    });
+    // The same live region, so screen readers hear the change.
+    expect(reportView.getByRole("status")).toBe(live);
+  });
+
+  it("keeps polling after a failed status check, backing off", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const running = runningJob();
+    const replies: (() => Response)[] = [
+      () => new Response("Bad Gateway", { status: 502 }),
+      () => jsonResponse(fixtureJob()),
+    ];
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [running], total: 1 }),
+      [jobUrl(running.id)]: () => (replies.shift() ?? (() => jsonResponse(fixtureJob())))(),
+      [reportUrl(running.id)]: reportHandler(fixtureJob(), FINDINGS),
+    });
+    await openStandardWorkspace();
+    const reportView = await findReport(running.filename);
+
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    expect(await reportView.findByRole("alert")).toHaveTextContent(
+      /^The audit status could not be refreshed\./,
+    );
+
+    // The retry waits twice as long.
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+
+    expect(await screen.findByRole("table", { name: /findings/i })).toBeVisible();
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(2);
+    expect(reportView.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("pauses polling while the tab is hidden", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let visibility: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
+    const running = runningJob();
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [running], total: 1 }),
+      [jobUrl(running.id)]: () => jsonResponse(running),
+    });
+    await openStandardWorkspace();
+    await findReport(running.filename);
+
+    visibility = "hidden";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 4);
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(0);
+
+    visibility = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(1);
+  });
+
+  it("stops polling after five minutes and offers to check again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const running = runningJob();
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [running], total: 1 }),
+      [jobUrl(running.id)]: () => jsonResponse(running),
+    });
+    await openStandardWorkspace();
+    const reportView = await findReport(running.filename);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + POLL_INTERVAL_MS);
+    const polls = getCalls(fetchMock, jobUrl(running.id)).length;
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 10);
+
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(polls);
+    expect(polls).toBeGreaterThan(100);
+    expect(reportView.getByText(/taking longer than expected/i)).toBeVisible();
+
+    await userEvent.click(reportView.getByRole("button", { name: "Check again" }));
+    await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS);
+
+    expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(polls + 1);
+    expect(reportView.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
   });
 
   it("selects and polls a job right after it is uploaded", async () => {
