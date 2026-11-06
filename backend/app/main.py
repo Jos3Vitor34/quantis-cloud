@@ -15,6 +15,7 @@ from app.core.exceptions import AuthError, ErrorCode
 from app.core.rate_limit import (
     AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
     DEMO_RATE_LIMIT_WINDOW_SECONDS,
+    EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
@@ -109,6 +110,11 @@ def create_app() -> FastAPI:
     app.state.audit_upload_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR,
         window_seconds=AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    # Feature 003: Vertex AI generations (cache misses and force=true), not cached reads.
+    app.state.executive_report_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.AUDIT_REPORT_RATE_LIMIT_PER_HOUR,
+        window_seconds=EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
     )
 
     # Added before CORS so CORS stays outermost and its headers reach the guard's 413 too.

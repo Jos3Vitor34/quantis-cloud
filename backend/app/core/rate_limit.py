@@ -13,6 +13,7 @@ DEMO_RATE_LIMIT_WINDOW_SECONDS = 3600
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600
 LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60
 AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS = 3600
+EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS = 3600
 # Bounds memory against rotating (spoofed) client IPs: each key is a 64-char digest plus a deque.
 DEFAULT_MAX_KEYS = 10_000
 UNKNOWN_CLIENT = "unknown"
@@ -150,4 +151,18 @@ def enforce_audit_upload_rate_limit(request: Request) -> None:
         request.app.state.audit_upload_rate_limiter,
         error_code=ErrorCode.AUDIT_RATE_LIMITED,
         detail="Too many spreadsheet uploads. Try again later.",
+    )
+
+
+def check_executive_report_rate_limit(request: Request) -> None:
+    """Called by the executive report service only when it is about to generate a report (a
+    cache miss or `force=true`); cached reads never reach it, so they are not limited.
+
+    It runs after the tenant lookup and the completion guard, so 404s and 409s cost nothing.
+    """
+    _enforce(
+        request,
+        request.app.state.executive_report_rate_limiter,
+        error_code=ErrorCode.AUDIT_REPORT_RATE_LIMITED,
+        detail="Too many executive report generations. Try again later.",
     )
