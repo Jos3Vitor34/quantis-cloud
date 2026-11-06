@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-05 (feature 002 Phase 6 / Polish, T040–T043 + review fixes; feature 002 tasks complete). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-06 (feature 003 Phases 1–2, T001–T009). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/002-spreadsheet-audit-engine/tasks.md` (feature 001's `tasks.md` is complete)
+- Active Tasks: `specs/003-executive-reporting-engine/tasks.md` (features 001 and 002 are complete). The 003 contract copy is byte-identical to the canonical spec; the 002 copy is now its exact 001 + 002 subset (checked by `test_audits_openapi.py`).
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
 ## 3. Core Technical Invariants
@@ -57,7 +57,21 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
   - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
   - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
-## 6. Current Project State (as of 2026-11-05)
+## 6. Current Project State (as of 2026-11-06)
+
+**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–2 done (T001–T009, `bfe05d3`..`5474310`). Next: Phase 3 / US1 (T010–T017), starting with the Red tests T010–T012.**
+
+Phases 1–2 added:
+- **T001**: `google-genai`, `google-cloud-storage`, `google-cloud-tasks`, `google-auth` (+ `uv.lock`). Only `google.cloud.storage` lacks type information (mypy override); import its names directly (`from google.cloud.storage import Client`). Side effects: `websockets` 17.3 → 16.1.1 (capped by `google-genai`), and `cryptography` is now installed, which makes PyJWT's key annotations concrete (`test_security.py` forges its alg=none token with `key=""`).
+- **T002/T003**: the 13 feature 003 settings in `Settings` and `.env.example` (`VERTEX_MAX_RETRIES` 1–10, `GCS_SIGNED_URL_EXPIRE_SECONDS` 1–3600); `test_config.py` pins defaults, bounds and `.env.example` parity.
+- **T004**: `AUDIT_JOB_NOT_COMPLETED`, `AUDIT_REPORT_RATE_LIMITED` in `ErrorCode` (canonical order). `test_audits_openapi.py` now validates against the 002 contract copy and checks it is the exact 001 + 002 subset of the canonical spec; the generated `/openapi.json` must declare every 002 operation and only canonical ones. Whole-API parity returns with T032.
+- **T005/T006**: `AuditJob.executive_report` (JSONB, `none_as_null`), `executive_report_generated_at`, `export_storage_key` (VARCHAR(512)); migration `0003_exec_report_export` (revises `0002`; data-model.md's `0002_audit_jobs_anomalies` id does not exist). The dev DB is at `0003_exec_report_export`.
+- **T007**: `ExecutiveSeverityBreakdown`, `ExecutiveKeyPattern`, `ExecutiveRemediationAction`, `ExecutiveReportResponse` in `schemas/audit.py` (no `Field` bounds; data-model.md lists min/max lengths the spec does not declare).
+- **T008**: `executive_report` is deferred on list/status/report queries; `get_audit_job_for_user(..., with_report=False)`. `process_audit_job` keeps the upload of a COMPLETED job and deletes it only when the job does not complete.
+- **T009**: frontend `Executive*` types, the two error codes in `ErrorCode`/`KNOWN_ERROR_CODES`, and `describeError` wording for both (the rate limit keeps the Retry-After wait).
+- Unrelated fix: the 001 refresh-race tests issued tokens at the fixed `NOW` (2026-10-30), which expired on 2026-11-06 12:00 UTC; they now issue on the real clock.
+
+Gates: 1087 backend tests pass (1 POSIX-only skip), ruff/format/mypy clean; 164 frontend tests, eslint/tsc clean. No reviewer subagent has looked at Phases 1–2.
 
 **Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): all tasks done, T001–T043. Phase 6 / Polish is T040–T043 plus `agy`'s two Phase 5 nits (`60aa3a2`, `02e7d7d`, `bf026a9`, review fixes `8cb4e79`). `agy` approved Phase 5 (0 blockers) on 2026-11-05. Next: `agy`'s sign-off on Phase 6. The four post-T029b items `agy` filed as "Phase 6 hardening" (§8) have no task in `tasks.md` and were not implemented; they need tasks from `agy`.**
 
@@ -276,6 +290,9 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
+- *Feature 003 (Phases 1–2), for `agy`*:
+  - Completed uploads are now kept for the export (T008), and nothing deletes them: in `ENV=local` they accumulate in the 256 MiB Compose tmpfs (the spec's 30-day lifecycle is a GCS bucket rule only). The stranded-upload sweep item below now also covers completed jobs.
+  - data-model.md lists `export_storage_key` pattern `^[0-9a-f-]{36}\.export\.xlsx$` as a constraint, but neither tasks.md nor the migration spec adds a CHECK, so none exists.
 - *Feature 002 (from the Phase 2 review)*:
   - Staging/production: `GCSStorageProvider` raises `NotImplementedError`, so a valid upload there is an unstructured 500 (and the worker marks such a job FAILED with the internal-error message). This is the boundary `agy` ratified. Per the post-Phase 3 sync, the cloud storage milestone will map it to 503, which `openapi.yaml` does not list yet.
 - *Feature 002, Phase 4 open items*. `agy`'s rulings (T029a/T029b) resolved C1 (column caps), I1 (concurrency 1), I4 (temporal key exclusion), M1 (Benford ID/sequence suppression), M2 (benign XLSX formulas), M3 (FR-009 now says "by type and severity") and M5 (delimiter sniffing). Still open:
