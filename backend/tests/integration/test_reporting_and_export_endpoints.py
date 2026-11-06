@@ -1,0 +1,624 @@
+"""Integration tests for feature 003's report and export endpoints.
+
+Phase 3 (US1, T012): `GET /api/v1/audits/{job_id}/executive-report`. The report is generated on
+the first request, cached on the job (`executive_report`, `executive_report_generated_at`) and
+served from that cache until `force=true` regenerates it. Generations (cache misses and forced
+ones) are limited to `AUDIT_REPORT_RATE_LIMIT_PER_HOUR` per client IP; cached reads are not.
+
+The suite runs with `VERTEX_AI_ENABLED=false` (the default), so every report here comes from the
+deterministic fallback. httpx's ASGI transport returns only after background tasks finish, so an
+uploaded job is already audited when the upload response arrives.
+"""
+
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.security import create_access_token, decode_access_token
+from app.models import AuditJob, User
+from app.models.audit_job import AuditJobStatus
+from app.schemas.audit import AuditMetadataSummary, ExecutiveReportResponse
+from app.services import audit_service
+from tests.utils import build_app
+
+AUDITS_PATH = "/api/v1/audits"
+DEMO_PATH = "/api/v1/auth/demo"
+REGISTER_PATH = "/api/v1/auth/register"
+LOGIN_PATH = "/api/v1/auth/login"
+SAMPLE_LEDGER = Path(__file__).resolve().parents[3] / "sample_data" / "demo_ledger_anomalies.csv"
+# Five distinct invoices with ordinary amounts: no detector fires.
+CLEAN_CSV = (
+    b"invoice_id,vendor,amount\n"
+    b"INV-001,Acme,120.00\n"
+    b"INV-002,Globex,135.50\n"
+    b"INV-003,Initech,128.25\n"
+    b"INV-004,Umbrella,131.75\n"
+    b"INV-005,Hooli,126.40\n"
+)
+SAMPLE_FILENAMES = {
+    "Q3_2026_Accounts_Payable_Ledger.xlsx",
+    "FY2026_Travel_Expense_Reimbursements.csv",
+}
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+FALLBACK_MODEL = "deterministic-fallback-v1"
+NOT_FOUND = {"detail": "Audit job not found.", "error_code": "AUDIT_JOB_NOT_FOUND"}
+NOT_COMPLETED = {
+    "detail": "Audit job has not completed processing yet.",
+    "error_code": "AUDIT_JOB_NOT_COMPLETED",
+}
+
+
+@pytest.fixture(autouse=True)
+def upload_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "uploads"
+    monkeypatch.setenv("LOCAL_UPLOAD_DIR", str(directory))
+    get_settings.cache_clear()
+    return directory
+
+
+@pytest.fixture
+def paused_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the background audit from running, to inspect a job as the upload left it."""
+
+    async def do_not_process(job_id: uuid.UUID) -> None:
+        return None
+
+    monkeypatch.setattr(audit_service, "process_audit_job", do_not_process)
+
+
+@pytest.fixture
+async def limited_client(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[httpx.AsyncClient]:
+    """A client whose app allows two report generations per hour."""
+    monkeypatch.setenv("AUDIT_REPORT_RATE_LIMIT_PER_HOUR", "2")
+    get_settings.cache_clear()
+    transport = httpx.ASGITransport(app=build_app(db_session))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http_client:
+        yield http_client
+
+
+def bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def report_path(job_id: str | uuid.UUID) -> str:
+    return f"{AUDITS_PATH}/{job_id}/executive-report"
+
+
+async def demo_token(client: httpx.AsyncClient) -> str:
+    response = await client.post(DEMO_PATH)
+    assert response.status_code == 200
+    token: str = response.json()["access_token"]
+    return token
+
+
+async def standard_token(client: httpx.AsyncClient) -> str:
+    credentials = {"email": f"cfo-{uuid.uuid4().hex[:8]}@quantis.io", "password": "Audit2026!"}
+    assert (await client.post(REGISTER_PATH, json=credentials)).status_code == 201
+    response = await client.post(LOGIN_PATH, json=credentials)
+    assert response.status_code == 200
+    token: str = response.json()["access_token"]
+    return token
+
+
+async def upload(
+    client: httpx.AsyncClient, token: str, content: bytes = b"", filename: str = "ledger.csv"
+) -> str:
+    response = await client.post(
+        AUDITS_PATH,
+        headers=bearer(token),
+        files={"file": (filename, content or SAMPLE_LEDGER.read_bytes(), "text/csv")},
+    )
+    assert response.status_code == 202, response.text
+    job_id: str = response.json()["id"]
+    return job_id
+
+
+async def get_report(
+    client: httpx.AsyncClient, token: str, job_id: str | uuid.UUID, *, force: bool | None = None
+) -> httpx.Response:
+    params = {} if force is None else {"force": str(force).lower()}
+    return await client.get(report_path(job_id), headers=bearer(token), params=params)
+
+
+async def generated_report(
+    client: httpx.AsyncClient, token: str, job_id: str | uuid.UUID, *, force: bool | None = None
+) -> dict[str, Any]:
+    response = await get_report(client, token, job_id, force=force)
+    assert response.status_code == 200, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+async def stored_job(db_session: AsyncSession, job_id: str | uuid.UUID) -> AuditJob:
+    db_session.expire_all()
+    job = await db_session.scalar(select(AuditJob).where(AuditJob.id == uuid.UUID(str(job_id))))
+    assert job is not None
+    return job
+
+
+async def sample_ids(client: httpx.AsyncClient, token: str) -> list[str]:
+    response = await client.get(AUDITS_PATH, headers=bearer(token))
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert {item["filename"] for item in items if item["is_sample"]} == SAMPLE_FILENAMES
+    return [item["id"] for item in items if item["is_sample"]]
+
+
+async def job_in_status(
+    client: httpx.AsyncClient, db_session: AsyncSession, status: AuditJobStatus
+) -> tuple[str, uuid.UUID]:
+    """A standard user's job written straight to the database in `status`."""
+    token = await standard_token(client)
+    job = AuditJob(
+        user_id=decode_access_token(token).sub,
+        is_sample=False,
+        filename="ledger.csv",
+        file_format="CSV",
+        file_size_bytes=100,
+        status=status,
+        anomaly_count=0,
+        error_message="The spreadsheet has no data rows." if status == "FAILED" else None,
+        completed_at=datetime.now(UTC) if status == "FAILED" else None,
+    )
+    db_session.add(job)
+    await db_session.flush()
+    return token, job.id
+
+
+def parse_generated_at(report: dict[str, Any]) -> datetime:
+    return datetime.fromisoformat(report["generated_at"])
+
+
+# (1) First-time synthesis and persistence -------------------------------------------------------
+
+
+async def test_the_first_request_generates_and_caches_the_report(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    assert (await stored_job(db_session, job_id)).executive_report is None
+    before = datetime.now(UTC)
+
+    report = await generated_report(client, token, job_id)
+
+    ExecutiveReportResponse.model_validate(report)
+    assert report["job_id"] == job_id
+    job = await stored_job(db_session, job_id)
+    assert job.executive_report == report
+    assert job.executive_report_generated_at == parse_generated_at(report)
+    assert before <= parse_generated_at(report) <= datetime.now(UTC)
+
+
+async def test_the_report_reconciles_every_count_with_the_metadata_summary(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    report = await generated_report(client, token, job_id)
+
+    job = await stored_job(db_session, job_id)
+    summary = AuditMetadataSummary.model_validate(job.metadata_summary)
+    assert report["total_anomalies"] == summary.total_detected_anomalies == job.anomaly_count == 12
+    assert report["severity_breakdown"] == {
+        severity: summary.anomaly_counts_by_severity.get(severity, 0) for severity in SEVERITIES
+    }
+    assert report["key_patterns"], "a ledger with 12 findings has patterns to report"
+    for pattern in report["key_patterns"]:
+        assert pattern["anomaly_count"] == summary.anomaly_counts_by_type[pattern["anomaly_type"]]
+    assert 1 <= len(report["priority_remediation_actions"]) <= 10
+    assert report["total_calculated_financial_exposure"] >= 0.0
+
+
+async def test_without_vertex_ai_the_report_is_the_deterministic_fallback(
+    client: httpx.AsyncClient,
+) -> None:
+    assert get_settings().VERTEX_AI_ENABLED is False
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    report = await generated_report(client, token, job_id)
+
+    assert (report["is_fallback"], report["model_name"]) == (True, FALLBACK_MODEL)
+
+
+async def test_a_clean_audit_gets_a_clean_attestation(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token, CLEAN_CSV)
+    assert (await stored_job(db_session, job_id)).anomaly_count == 0
+
+    report = await generated_report(client, token, job_id)
+
+    assert report["total_anomalies"] == 0
+    assert report["severity_breakdown"] == dict.fromkeys(SEVERITIES, 0)
+    assert report["key_patterns"] == []
+    assert report["total_calculated_financial_exposure"] == 0.0
+    assert report["priority_remediation_actions"]
+
+
+# (2) Idempotent cached reads --------------------------------------------------------------------
+
+
+async def test_repeated_reads_return_the_cached_report(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    first = await generated_report(client, token, job_id)
+
+    again = await generated_report(client, token, job_id)
+    explicit = await generated_report(client, token, job_id, force=False)
+
+    assert again == first
+    assert explicit == first
+    job = await stored_job(db_session, job_id)
+    assert job.executive_report_generated_at == parse_generated_at(first)
+
+
+async def test_a_cached_report_is_served_without_generating_it_again(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    cached = await generated_report(client, token, job_id)
+    # Rewrite the cached payload: a read must return it as stored, not a fresh synthesis.
+    job = await stored_job(db_session, job_id)
+    job.executive_report = {**cached, "executive_summary": "Cached summary served as stored."}
+    await db_session.commit()
+
+    report = await generated_report(client, token, job_id)
+
+    assert report["executive_summary"] == "Cached summary served as stored."
+    assert report["generated_at"] == cached["generated_at"]
+
+
+async def test_cached_reads_do_not_consume_the_generation_budget(
+    limited_client: httpx.AsyncClient,
+) -> None:
+    token = await standard_token(limited_client)
+    job_id = await upload(limited_client, token)
+    await generated_report(limited_client, token, job_id)
+
+    for _ in range(5):
+        await generated_report(limited_client, token, job_id)
+
+    # Both generations of the budget are still there: one used, one left for this force.
+    forced = await get_report(limited_client, token, job_id, force=True)
+    assert forced.status_code == 200
+
+
+# (3) force=true regeneration --------------------------------------------------------------------
+
+
+async def test_force_regenerates_and_replaces_the_cached_report(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    first = await generated_report(client, token, job_id)
+
+    forced = await generated_report(client, token, job_id, force=True)
+
+    assert parse_generated_at(forced) > parse_generated_at(first)
+    job = await stored_job(db_session, job_id)
+    assert job.executive_report == forced
+    assert job.executive_report_generated_at == parse_generated_at(forced)
+    # Later plain reads serve the regenerated report.
+    assert await generated_report(client, token, job_id) == forced
+
+
+async def test_force_on_an_uncached_job_generates_the_first_report(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    report = await generated_report(client, token, job_id, force=True)
+
+    assert (await stored_job(db_session, job_id)).executive_report == report
+
+
+# (4) Generation rate limit (10/hour/IP; 2 in `limited_client`) ----------------------------------
+
+
+async def test_the_generation_after_the_budget_is_rate_limited(
+    limited_client: httpx.AsyncClient,
+) -> None:
+    token = await standard_token(limited_client)
+    job_id = await upload(limited_client, token)
+    await generated_report(limited_client, token, job_id)
+    await generated_report(limited_client, token, job_id, force=True)
+
+    response = await get_report(limited_client, token, job_id, force=True)
+
+    assert response.status_code == 429
+    assert response.json() == {
+        "detail": response.json()["detail"],
+        "error_code": "AUDIT_REPORT_RATE_LIMITED",
+    }
+    assert response.json()["detail"]
+    retry_after = int(response.headers["Retry-After"])
+    assert 0 < retry_after <= 3600
+
+
+async def test_uncached_generations_count_toward_the_budget(
+    limited_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(limited_client)
+    first, second, third = [await upload(limited_client, token) for _ in range(3)]
+    await generated_report(limited_client, token, first)
+    await generated_report(limited_client, token, second)
+
+    response = await get_report(limited_client, token, third)
+
+    assert response.status_code == 429
+    assert response.json()["error_code"] == "AUDIT_REPORT_RATE_LIMITED"
+    assert (await stored_job(db_session, third)).executive_report is None
+
+
+async def test_cached_reads_still_succeed_once_the_budget_is_spent(
+    limited_client: httpx.AsyncClient,
+) -> None:
+    token = await standard_token(limited_client)
+    job_id = await upload(limited_client, token)
+    cached = await generated_report(limited_client, token, job_id)
+    await generated_report(limited_client, token, job_id, force=True)
+    refused = await get_report(limited_client, token, job_id, force=True)
+    assert refused.status_code == 429
+
+    response = await get_report(limited_client, token, job_id)
+
+    assert response.status_code == 200
+    assert response.json()["generated_at"] != cached["generated_at"]  # the forced one
+
+
+async def test_a_refused_regeneration_keeps_the_cached_report(
+    limited_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(limited_client)
+    job_id = await upload(limited_client, token)
+    await generated_report(limited_client, token, job_id)
+    latest = await generated_report(limited_client, token, job_id, force=True)
+
+    assert (await get_report(limited_client, token, job_id, force=True)).status_code == 429
+
+    job = await stored_job(db_session, job_id)
+    assert job.executive_report == latest
+    assert job.executive_report_generated_at == parse_generated_at(latest)
+
+
+async def test_rejected_lookups_do_not_consume_the_generation_budget(
+    limited_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    # Tenant lookup and the completion guard run before the rate limit (research.md section 2).
+    token, pending_id = await job_in_status(limited_client, db_session, "PENDING")
+    for _ in range(3):
+        assert (await get_report(limited_client, token, uuid.uuid4())).status_code == 404
+        assert (await get_report(limited_client, token, pending_id, force=True)).status_code == 409
+    job_id = await upload(limited_client, token)
+
+    assert (await get_report(limited_client, token, job_id)).status_code == 200
+    assert (await get_report(limited_client, token, job_id, force=True)).status_code == 200
+
+
+async def test_the_generation_budget_is_per_client_ip_across_users(
+    limited_client: httpx.AsyncClient,
+) -> None:
+    first_user = await standard_token(limited_client)
+    second_user = await standard_token(limited_client)
+    first_job = await upload(limited_client, first_user)
+    second_job = await upload(limited_client, second_user)
+    await generated_report(limited_client, first_user, first_job)
+    await generated_report(limited_client, first_user, first_job, force=True)
+
+    response = await get_report(limited_client, second_user, second_job)
+
+    assert response.status_code == 429
+
+
+async def test_the_generation_budget_is_independent_of_the_upload_limit(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR", "1")
+    get_settings.cache_clear()
+    transport = httpx.ASGITransport(app=build_app(db_session))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        token = await standard_token(client)
+        job_id = await upload(client, token)
+
+        first = await get_report(client, token, job_id)
+        forced = await get_report(client, token, job_id, force=True)
+
+    assert (first.status_code, forced.status_code) == (200, 200)
+
+
+# (5) Demo sessions and the shared sample audits -------------------------------------------------
+
+
+async def test_a_demo_user_reads_and_regenerates_both_sample_reports(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await demo_token(client)
+
+    for sample_id in await sample_ids(client, token):
+        report = await generated_report(client, token, sample_id)
+        forced = await generated_report(client, token, sample_id, force=True)
+
+        job = await stored_job(db_session, sample_id)
+        summary = AuditMetadataSummary.model_validate(job.metadata_summary)
+        assert report["job_id"] == forced["job_id"] == sample_id
+        assert report["total_anomalies"] == summary.total_detected_anomalies == job.anomaly_count
+        assert report["severity_breakdown"] == {
+            severity: summary.anomaly_counts_by_severity.get(severity, 0) for severity in SEVERITIES
+        }
+        assert parse_generated_at(forced) > parse_generated_at(report)
+        assert job.executive_report == forced
+
+
+async def test_a_sample_report_is_cached_for_every_demo_session(
+    client: httpx.AsyncClient,
+) -> None:
+    first = await demo_token(client)
+    sample_id = (await sample_ids(client, first))[0]
+    cached = await generated_report(client, first, sample_id)
+    second = await demo_token(client)
+
+    assert await generated_report(client, second, sample_id) == cached
+
+
+async def test_a_demo_user_gets_a_report_for_their_own_upload(client: httpx.AsyncClient) -> None:
+    token = await demo_token(client)
+    job_id = await upload(client, token)
+
+    report = await generated_report(client, token, job_id)
+
+    assert (report["job_id"], report["total_anomalies"]) == (job_id, 12)
+
+
+async def test_demo_sample_generations_are_rate_limited_too(
+    limited_client: httpx.AsyncClient,
+) -> None:
+    token = await demo_token(limited_client)
+    first, second = await sample_ids(limited_client, token)
+    await generated_report(limited_client, token, first)
+    await generated_report(limited_client, token, second)
+
+    forced = await get_report(limited_client, token, first, force=True)
+    cached = await get_report(limited_client, token, second)
+
+    assert forced.status_code == 429
+    assert forced.json()["error_code"] == "AUDIT_REPORT_RATE_LIMITED"
+    assert cached.status_code == 200
+
+
+async def test_an_expired_demo_session_cannot_read_a_report(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    started = datetime.now(UTC) - timedelta(minutes=61)
+    user = User(
+        email=f"demo-{uuid.uuid4()}@demo.quantis.local",
+        hashed_password="locked",
+        is_demo=True,
+        created_at=started,
+        updated_at=started,
+    )
+    db_session.add(user)
+    await db_session.flush()
+    token = create_access_token(
+        user_id=user.id, email=user.email, is_demo=True, expires_in=timedelta(minutes=15)
+    )
+
+    response = await get_report(client, token, uuid.uuid4())
+
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "AUTH_DEMO_SESSION_EXPIRED"
+
+
+# (6) Tenant isolation: 404 AUDIT_JOB_NOT_FOUND --------------------------------------------------
+
+
+@pytest.mark.parametrize("force", [None, True])
+async def test_a_user_cannot_read_another_users_report(
+    force: bool | None, client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    owner = await standard_token(client)
+    job_id = await upload(client, owner)
+    intruder = await standard_token(client)
+
+    response = await get_report(client, intruder, job_id, force=force)
+    unknown = await get_report(client, intruder, uuid.uuid4(), force=force)
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+    # Indistinguishable from a job that does not exist, and nothing was generated.
+    assert (unknown.status_code, unknown.json()) == (404, NOT_FOUND)
+    assert (await stored_job(db_session, job_id)).executive_report is None
+
+
+async def test_a_demo_user_cannot_read_another_demo_sessions_report(
+    client: httpx.AsyncClient,
+) -> None:
+    owner = await demo_token(client)
+    job_id = await upload(client, owner)
+    intruder = await demo_token(client)
+
+    response = await get_report(client, intruder, job_id)
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+@pytest.mark.parametrize("force", [None, True])
+async def test_a_standard_user_cannot_read_a_sample_report(
+    force: bool | None, client: httpx.AsyncClient
+) -> None:
+    sample_id = (await sample_ids(client, await demo_token(client)))[0]
+    token = await standard_token(client)
+
+    response = await get_report(client, token, sample_id, force=force)
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+async def test_a_demo_user_cannot_read_a_standard_users_report(
+    client: httpx.AsyncClient,
+) -> None:
+    owner = await standard_token(client)
+    job_id = await upload(client, owner)
+    demo = await demo_token(client)
+
+    response = await get_report(client, demo, job_id)
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+# (7) Unfinished jobs: 409 AUDIT_JOB_NOT_COMPLETED -----------------------------------------------
+
+
+@pytest.mark.parametrize("force", [None, True])
+@pytest.mark.parametrize("status", ["PENDING", "PROCESSING", "FAILED"])
+async def test_an_unfinished_job_has_no_report(
+    status: AuditJobStatus,
+    force: bool | None,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    token, job_id = await job_in_status(client, db_session, status)
+
+    response = await get_report(client, token, job_id, force=force)
+
+    assert (response.status_code, response.json()) == (409, NOT_COMPLETED)
+    job = await stored_job(db_session, job_id)
+    assert (job.executive_report, job.executive_report_generated_at) == (None, None)
+
+
+@pytest.mark.usefixtures("paused_worker")
+async def test_a_just_uploaded_job_has_no_report_yet(client: httpx.AsyncClient) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    response = await get_report(client, token, job_id)
+
+    assert (response.status_code, response.json()) == (409, NOT_COMPLETED)
+
+
+async def test_another_tenants_unfinished_job_is_not_found_rather_than_not_completed(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    _, job_id = await job_in_status(client, db_session, "PENDING")
+    intruder = await standard_token(client)
+
+    response = await get_report(client, intruder, job_id)
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
