@@ -5,12 +5,15 @@ import type {
   AuditJobListResponse,
   AuditJobResponse,
   AuditReportResponse,
+  ExecutiveReportResponse,
 } from "../types/audit";
 import { API_BASE_URL } from "../types/auth";
 
 const AUDITS_URL = `${API_BASE_URL}/api/v1/audits`;
 // A 25 MB upload on a slow connection takes far longer than a JSON call.
 const UPLOAD_TIMEOUT_MS = 120_000;
+// A generation may wait for the worker slot and retry Vertex AI three times (15 s each).
+const EXECUTIVE_REPORT_TIMEOUT_MS = 120_000;
 
 /**
  * Uploads a .csv or .xlsx spreadsheet and queues its audit (202 with the PENDING job).
@@ -85,5 +88,28 @@ export function getAuditJobReport(
   return requestJson<AuditReportResponse>(
     `${jobUrl(jobId)}/report${search}`,
     authorized(accessToken),
+  );
+}
+
+export interface ExecutiveReportOptions {
+  /** Regenerate even when a report is cached; counts toward the 10/hour generation limit. */
+  force?: boolean;
+}
+
+/**
+ * The executive report of a COMPLETED job: the cached one, or a new one generated on first
+ * request. 409 `AUDIT_JOB_NOT_COMPLETED` while the audit runs; 429 `AUDIT_REPORT_RATE_LIMITED`
+ * (with Retry-After) when a generation is refused.
+ */
+export function getExecutiveReport(
+  accessToken: string,
+  jobId: string,
+  { force = false }: ExecutiveReportOptions = {},
+): Promise<ExecutiveReportResponse> {
+  const search = force ? "?force=true" : "";
+  return requestJson<ExecutiveReportResponse>(
+    `${jobUrl(jobId)}/executive-report${search}`,
+    authorized(accessToken),
+    EXECUTIVE_REPORT_TIMEOUT_MS,
   );
 }
