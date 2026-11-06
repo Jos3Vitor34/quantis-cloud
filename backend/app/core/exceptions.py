@@ -10,11 +10,14 @@ class ErrorCode(StrEnum):
     AUTH_DEMO_SESSION_EXPIRED = "AUTH_DEMO_SESSION_EXPIRED"
     AUTH_DEMO_RATE_LIMITED = "AUTH_DEMO_RATE_LIMITED"
     AUTH_RATE_LIMITED = "AUTH_RATE_LIMITED"
-    # Feature 002 (spreadsheet audits); order mirrors ErrorResponse.error_code in openapi.yaml.
+    # Features 002 (spreadsheet audits) and 003 (executive reports, exports); the order mirrors
+    # ErrorResponse.error_code in openapi.yaml.
     AUDIT_FILE_TOO_LARGE = "AUDIT_FILE_TOO_LARGE"
     AUDIT_FILE_INVALID = "AUDIT_FILE_INVALID"
     AUDIT_JOB_NOT_FOUND = "AUDIT_JOB_NOT_FOUND"
+    AUDIT_JOB_NOT_COMPLETED = "AUDIT_JOB_NOT_COMPLETED"
     AUDIT_RATE_LIMITED = "AUDIT_RATE_LIMITED"
+    AUDIT_REPORT_RATE_LIMITED = "AUDIT_REPORT_RATE_LIMITED"
     VALIDATION_ERROR = "VALIDATION_ERROR"
 
 

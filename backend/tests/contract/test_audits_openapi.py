@@ -1,8 +1,10 @@
 """Contract tests for the feature 002 slice of the API (`/api/v1/audits*`).
 
-Live responses are validated against the canonical `specs/openapi.yaml`, whose `ErrorResponse`
-carries every feature's error codes. Phase 3 (US1) covers `POST /api/v1/audits`; the polling and
-report operations are added with US3 (T030).
+Live responses are validated against `specs/002-spreadsheet-audit-engine/contracts/openapi.yaml`
+(`SPEC`), which must be the exact feature 001 + 002 subset of the canonical `specs/openapi.yaml`
+(`CANONICAL_SPEC`). Later features' operations (feature 003's executive report, export and
+internal task endpoints) are checked in their own contract module. Phase 3 (US1) covers
+`POST /api/v1/audits`; the polling and report operations are added with US3 (T030).
 """
 
 from pathlib import Path
@@ -16,11 +18,23 @@ from jsonschema import Draft202012Validator, FormatChecker
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from tests.contract.openapi_helpers import generated_spec, normalize_schema, operations
+from tests.contract.openapi_helpers import (
+    error_code_enum,
+    generated_spec,
+    normalize_schema,
+    operations,
+    referenced_schemas,
+)
 from tests.utils import build_app
 
 SPECS_DIR = Path(__file__).resolve().parents[3] / "specs"
-SPEC: dict[str, Any] = yaml.safe_load((SPECS_DIR / "openapi.yaml").read_text(encoding="utf-8"))
+CANONICAL_SPEC: dict[str, Any] = yaml.safe_load(
+    (SPECS_DIR / "openapi.yaml").read_text(encoding="utf-8")
+)
+FEATURE_001_CONTRACT = SPECS_DIR / "001-auth-and-demo-session" / "contracts" / "openapi.yaml"
+FEATURE_002_CONTRACT = SPECS_DIR / "002-spreadsheet-audit-engine" / "contracts" / "openapi.yaml"
+# The feature 002 contract; the live-response and operation checks below are scoped to it.
+SPEC: dict[str, Any] = yaml.safe_load(FEATURE_002_CONTRACT.read_text(encoding="utf-8"))
 
 AUDITS_PATH = "/api/v1/audits"
 DEMO_PATH = "/api/v1/auth/demo"
@@ -218,10 +232,11 @@ def test_generated_create_audit_job_requires_bearer_auth(generated: dict[str, An
 def test_generated_component_schemas_are_all_declared_by_the_spec(
     generated: dict[str, Any],
 ) -> None:
-    # ErrorCode is the app's named enum, which the spec inlines in ErrorResponse.
-    assert set(generated["components"]["schemas"]) <= set(SPEC["components"]["schemas"]) | {
-        "ErrorCode"
-    }
+    # ErrorCode is the app's named enum, which the spec inlines in ErrorResponse. Compared with
+    # the canonical spec, since the app also serves later features' schemas.
+    assert set(generated["components"]["schemas"]) <= set(
+        CANONICAL_SPEC["components"]["schemas"]
+    ) | {"ErrorCode"}
 
 
 # --- US3 (T030): polling, listing and report retrieval ----------------------------------------
@@ -471,7 +486,87 @@ def test_generated_us3_component_schemas_match_the_spec_structurally(
     assert normalize_schema(schemas[name], schemas) == normalize_schema(canonical[name], canonical)
 
 
-# --- T040: whole-API parity of the generated /openapi.json with the canonical spec --------------
+# --- T040 / T004: the feature 002 contract is the exact 001 + 002 subset of the canonical spec ---
+#
+# The canonical spec grew feature 003's operations and schemas; the feature 002 copy keeps only
+# features 001 and 002. Whole-API parity with the canonical spec lives in the feature 003
+# contract module (T032).
+
+FEATURE_001_OPERATIONS = sorted(
+    operations(yaml.safe_load(FEATURE_001_CONTRACT.read_text(encoding="utf-8")))
+)
+# Feature 002's own operations: upload (US1), then listing, polling and the report (US3).
+FEATURE_002_OPERATIONS = sorted(
+    [(AUDITS_PATH, "post"), (AUDITS_PATH, "get"), (JOB_PATH, "get"), (REPORT_PATH, "get")]
+)
+SPEC_OPERATIONS = sorted(operations(SPEC))
+FEATURE_002_SCHEMAS = sorted(
+    referenced_schemas(
+        [SPEC["paths"][path][method] for path, method in FEATURE_002_OPERATIONS],
+        SPEC["components"]["schemas"],
+        set(),
+    )
+)
+
+
+def test_the_feature_002_contract_declares_exactly_the_feature_001_and_002_operations() -> None:
+    assert sorted(FEATURE_001_OPERATIONS + FEATURE_002_OPERATIONS) == SPEC_OPERATIONS
+
+
+def test_the_feature_002_contract_paths_equal_the_canonical_ones() -> None:
+    for path, item in SPEC["paths"].items():
+        assert item == CANONICAL_SPEC["paths"][path], path
+
+
+def test_the_feature_002_contract_shares_the_canonical_version_info_servers_and_security() -> None:
+    assert SPEC["openapi"] == CANONICAL_SPEC["openapi"]
+    assert (SPEC["info"]["title"], SPEC["info"]["version"]) == (
+        CANONICAL_SPEC["info"]["title"],
+        CANONICAL_SPEC["info"]["version"],
+    )
+    assert SPEC["servers"] == CANONICAL_SPEC["servers"]
+    assert SPEC["components"]["securitySchemes"] == CANONICAL_SPEC["components"]["securitySchemes"]
+
+
+def test_the_feature_002_contract_declares_exactly_the_schemas_its_paths_reference() -> None:
+    reachable = referenced_schemas(SPEC["paths"], CANONICAL_SPEC["components"]["schemas"], set())
+
+    assert set(SPEC["components"]["schemas"]) == reachable
+    assert set(FEATURE_002_SCHEMAS) <= reachable
+
+
+def test_feature_002_schemas_equal_the_canonical_ones_apart_from_the_error_code_enum() -> None:
+    canonical = CANONICAL_SPEC["components"]["schemas"]
+
+    def without_error_code_enum(schema: dict[str, Any]) -> dict[str, Any]:
+        properties = dict(schema["properties"])
+        properties["error_code"] = {
+            key: value for key, value in properties["error_code"].items() if key != "enum"
+        }
+        return {**schema, "properties": properties}
+
+    for name, schema in SPEC["components"]["schemas"].items():
+        if name == "ErrorResponse":
+            assert without_error_code_enum(schema) == without_error_code_enum(canonical[name])
+        else:
+            assert schema == canonical[name], name
+
+
+def test_feature_002_error_codes_are_an_ordered_subset_of_the_canonical_ones() -> None:
+    codes = error_code_enum(SPEC)
+    canonical_codes = error_code_enum(CANONICAL_SPEC)
+
+    assert set(codes) <= set(canonical_codes)
+    assert codes == [code for code in canonical_codes if code in codes]
+
+
+def test_feature_002_error_codes_are_all_backend_error_codes() -> None:
+    from app.core.exceptions import ErrorCode
+
+    assert set(error_code_enum(SPEC)) <= {code.value for code in ErrorCode}
+
+
+# --- T040: parity of the generated /openapi.json with the feature 002 contract -----------------
 #
 # Structural constraints must match exactly. Not compared:
 # - prose (`title`, `description`, `example(s)`), which FastAPI words differently, including
@@ -480,15 +575,8 @@ def test_generated_us3_component_schemas_match_the_spec_structurally(
 # - `servers` and `info.contact`: mirroring the spec's servers in the app would make the
 #   deployed Swagger UI send "Try it out" requests to them.
 
-FEATURE_002_CONTRACT = SPECS_DIR / "002-spreadsheet-audit-engine" / "contracts" / "openapi.yaml"
-SPEC_OPERATIONS = sorted(operations(SPEC))
 
-
-def test_the_feature_002_contract_is_byte_identical_to_the_canonical_spec() -> None:
-    assert FEATURE_002_CONTRACT.read_bytes() == (SPECS_DIR / "openapi.yaml").read_bytes()
-
-
-def test_generated_openapi_declares_exactly_the_spec_operations(
+def test_generated_openapi_declares_every_feature_002_contract_operation(
     generated: dict[str, Any],
 ) -> None:
     assert generated["openapi"] == SPEC["openapi"]
@@ -496,7 +584,13 @@ def test_generated_openapi_declares_exactly_the_spec_operations(
         SPEC["info"]["title"],
         SPEC["info"]["version"],
     )
-    assert sorted(operations(generated)) == SPEC_OPERATIONS
+    assert set(SPEC_OPERATIONS) <= set(operations(generated))
+
+
+def test_generated_openapi_declares_only_canonical_operations(
+    generated: dict[str, Any],
+) -> None:
+    assert set(operations(generated)) <= set(operations(CANONICAL_SPEC))
 
 
 def test_the_spec_request_bodies_use_json_and_multipart_form_data() -> None:
@@ -540,15 +634,16 @@ def test_generated_operation_matches_the_spec(
         ), status_code
 
 
-def test_generated_component_schemas_are_exactly_the_spec_ones(
+def test_generated_component_schemas_match_the_feature_002_contract_ones(
     generated: dict[str, Any],
 ) -> None:
+    # Compared with the canonical spec: the app has one ErrorResponse carrying every feature's
+    # error codes, while the feature 002 copy lists only the 001 + 002 ones (checked above).
     actual = generated["components"]["schemas"]
-    canonical = SPEC["components"]["schemas"]
+    canonical = CANONICAL_SPEC["components"]["schemas"]
 
-    # ErrorCode is the app's named enum, which the spec inlines in ErrorResponse.
-    assert set(actual) - {"ErrorCode"} == set(canonical)
-    for name in canonical:
+    assert set(SPEC["components"]["schemas"]) <= set(actual)
+    for name in SPEC["components"]["schemas"]:
         assert normalize_schema(actual[name], actual) == normalize_schema(
             canonical[name], canonical
         ), name
