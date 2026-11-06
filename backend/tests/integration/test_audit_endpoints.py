@@ -608,7 +608,8 @@ async def test_an_upload_is_audited_in_the_background(
     [formula] = [a for a in anomalies if a.anomaly_type == "FORMULA_INJECTION"]
     assert (formula.row_index, formula.column_name) == (61, "description")
     assert formula.observed_value == "'=CMD|' /C calc'!A0"
-    assert stored_files(upload_dir) == []
+    # Kept for the feature 003 export (T008).
+    assert stored_files(upload_dir) == [upload_dir / f"{job.id}.csv"]
 
 
 async def test_the_audit_uses_the_key_columns_saved_on_the_job(
@@ -643,7 +644,7 @@ async def test_an_xlsx_upload_records_the_audited_sheet(
     assert job.status == "COMPLETED"
     assert (job.row_count, job.column_count) == (1, 2)
     assert AuditMetadataSummary.model_validate(job.metadata_summary).sheet_name == "Sheet"
-    assert stored_files(upload_dir) == []
+    assert stored_files(upload_dir) == [upload_dir / f"{job.id}.xlsx"]
 
 
 def header_only_xlsx() -> bytes:
@@ -1196,6 +1197,63 @@ async def test_listing_and_polling_leave_the_metadata_summary_unloaded(
 
     assert "metadata_summary" in inspect(listed).unloaded
     assert "metadata_summary" in inspect(polled).unloaded
+
+
+async def test_the_executive_report_is_loaded_only_when_requested(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    # Feature 003 (T008): the cached report is large JSONB that the list, status and report
+    # responses never show.
+    session = await standard_session(client)
+    owner = await user_of(db_session, session["access_token"])
+    job = await insert_job(db_session, owner)
+    job.executive_report = {"executive_summary": "cached"}
+    await db_session.commit()
+    job_id = job.id
+
+    async def fresh_owner() -> User:
+        db_session.expunge_all()
+        return await user_of(db_session, session["access_token"])
+
+    [listed] = await audit_service.list_user_audit_jobs(db_session, await fresh_owner())
+    polled = await audit_service.get_audit_job_for_user(db_session, await fresh_owner(), job_id)
+    for_report = await audit_service.get_audit_job_for_user(
+        db_session, await fresh_owner(), job_id, with_summary=True
+    )
+    with_report = await audit_service.get_audit_job_for_user(
+        db_session, await fresh_owner(), job_id, with_report=True
+    )
+
+    for loaded in (listed, polled, for_report):
+        assert "executive_report" in inspect(loaded).unloaded
+    assert "metadata_summary" not in inspect(for_report).unloaded
+    assert "executive_report" not in inspect(with_report).unloaded
+    assert with_report.executive_report == {"executive_summary": "cached"}
+    assert "metadata_summary" in inspect(with_report).unloaded
+
+
+async def test_the_report_endpoint_never_loads_the_executive_report(
+    client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = await standard_session(client)
+    owner = await user_of(db_session, session["access_token"])
+    job_id = (await insert_job(db_session, owner)).id
+    db_session.expunge_all()
+    seen: list[AuditJob] = []
+    real_get = audit_service.get_audit_job_for_user
+
+    async def recording_get(*args: Any, **kwargs: Any) -> AuditJob:
+        job = await real_get(*args, **kwargs)
+        seen.append(job)
+        return job
+
+    monkeypatch.setattr(audit_service, "get_audit_job_for_user", recording_get)
+
+    report = await get_report(client, session["access_token"], str(job_id))
+
+    assert report["job"]["id"] == str(job_id)
+    [job] = seen
+    assert "executive_report" in inspect(job).unloaded
 
 
 # Listing ----------------------------------------------------------------------------------------
