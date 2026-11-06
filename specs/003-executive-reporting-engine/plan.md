@@ -37,7 +37,7 @@ Implement the AI-assisted executive financial reporting advisor, multi-sheet hig
 **Constraints**:
 - Scale-to-zero Cloud Run architecture (`min-instances=0`, `max-instances=2`) with total monthly GCP spend `< $10/month` and `$5.00` Billing Budget Alert (Principle VI)
 - **Zero Raw Math in the LLM**: `total_calculated_financial_exposure`, `total_anomalies`, and `severity_breakdown` (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) MUST be computed deterministically in Python and overwrite any LLM-emitted numbers (`FR-001`, `SC-002`)
-- **Cloud Run Worker Memory Guard**: OpenPyXL workbook generation and Vertex AI / fallback report synthesis run inside `asyncio.to_thread(...)` bounded by `worker_slot()` (`AUDIT_WORKER_CONCURRENCY=1` default) so peak memory stays within `512 MiB`
+- **Cloud Run Worker Memory & Concurrency Guard**: OpenPyXL workbook generation and statistical spreadsheet auditing run inside `asyncio.to_thread(...)` bounded by `worker_slot()` (`AUDIT_WORKER_CONCURRENCY=1` default) so peak CPU/spreadsheet memory stays within `512 MiB`. Executive report synthesis (I/O-bound Vertex AI calls or lightweight JSON fallback) uses a dedicated `report_worker_slot()` (`asyncio.Semaphore(2)`) so report requests never queue behind 100k-row spreadsheet audits or block CPU workers during 15s–47s Vertex AI retries (`SC-001` `< 8s` p95).
 - **Loopback Standard (`FR-008`)**: `http://localhost:8000` in prose and `quickstart.md` examples; `127.0.0.1` in automated tests and runtime configurations
 
 **Scale/Scope**:
@@ -174,7 +174,8 @@ In compliance with `vertex-prompt-engineer` and Constitution Principle II:
    ```
 2. **Inference Configuration**:
    - `model = settings.VERTEX_MODEL_NAME` (`"gemini-2.5-flash"`)
-   - `temperature = 0.0`, `top_p = 0.95`, `max_output_tokens = 2048`
+   - `temperature = 0.0`, `top_p = 0.95`, `max_output_tokens = 4096`
+   - `thinking_config = ThinkingConfig(thinking_budget=0)` when `"flash" in model.lower()` (else `None`)
    - `response_mime_type = "application/json"`, `response_schema = LLMExecutiveSynthesis`
 
 ## GCP Infrastructure & Least-Privilege IAM Specification (`gcp-infra-iam-spec`)

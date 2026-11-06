@@ -12,7 +12,7 @@
 - **Decision**:
   - **SDK & Model Configuration**:
     - Use the official `google-genai` SDK (`genai.Client(vertexai=True, project=settings.GCP_PROJECT_ID, location=settings.GCP_LOCATION)`) targeting **`gemini-2.5-flash`** (`settings.VERTEX_MODEL_NAME = "gemini-2.5-flash"`).
-    - Enforce deterministic inference parameters: `temperature=0.0`, `top_p=0.95`, `max_output_tokens=2048`, `response_mime_type="application/json"`, and `response_schema=LLMExecutiveSynthesis` (a strict Pydantic v2 schema).
+    - Enforce deterministic inference parameters: `temperature=0.0`, `top_p=0.95`, `max_output_tokens=4096`, `thinking_config=ThinkingConfig(thinking_budget=0)` for Flash models, `response_mime_type="application/json"`, and `response_schema=LLMExecutiveSynthesis` (a strict Pydantic v2 schema).
   - **Strict Separation of Math vs. Narrative (Constitutional Principle II)**:
     - Vertex AI NEVER receives raw spreadsheet rows and NEVER performs arithmetic counting or monetary summation.
     - Before invoking Vertex AI, `executive_report_service.py` deterministically computes:
@@ -43,7 +43,7 @@
     2. **Completion Guard**: If `job.status != "COMPLETED"`, raise `409 Conflict` (`error_code = "AUDIT_JOB_NOT_COMPLETED"`, `detail = "Audit job has not completed processing yet."`).
     3. **Idempotent Cache Hit (`force == False` and `job.executive_report is not None`)**: Return `ExecutiveReportResponse.model_validate(job.executive_report)` immediately (`200 OK`) without consuming rate-limit tokens or invoking Vertex AI.
     4. **FinOps Rate Limit Check (`force == True` or `job.executive_report is None`)**: Enforce a sliding-window IP rate limit of `AUDIT_REPORT_RATE_LIMIT_PER_HOUR = 10` (`429 Too Many Requests`, `error_code = "AUDIT_REPORT_RATE_LIMITED"`, with `Retry-After` header) using `SlidingWindowRateLimiter` (consistent with `/auth/demo` and `/audits`).
-    5. **Off-Loop Synthesis & Cache Persistence**: Generate the report inside `asyncio.to_thread` (guarded by `worker_slot()`), persist `job.executive_report = report.model_dump(mode="json")` and `job.executive_report_generated_at = report.generated_at` in PostgreSQL, and return `200 OK`.
+    5. **Off-Loop Synthesis & Cache Persistence**: Generate the report inside `asyncio.to_thread` (guarded by a dedicated I/O semaphore `report_worker_slot()` with concurrency `2`, decoupled from the CPU-bound `worker_slot()`), persist `job.executive_report = report.model_dump(mode="json")` and `job.executive_report_generated_at = report.generated_at` in PostgreSQL, and return `200 OK`.
 - **Rationale**:
   - Satisfies Clarification #1 and Clarification #4, keeps cached `GET` reads under `150ms` p95 (`SC-001`), and protects the `$5.00` GCP Billing Budget Alert (Constitution Principle VI) against `force=true` regeneration loops.
 - **Alternatives Considered**:
