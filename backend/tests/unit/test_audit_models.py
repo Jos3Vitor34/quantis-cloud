@@ -100,6 +100,29 @@ def test_audit_job_columns_match_data_model() -> None:
     assert c.completed_at.nullable is True
 
 
+def test_audit_job_feature_003_columns_match_data_model() -> None:
+    c = _table("audit_jobs").c
+
+    assert isinstance(c.executive_report.type, JSONB)
+    # An absent report is SQL NULL, not the JSON value `null`.
+    assert c.executive_report.type.none_as_null is True
+    assert _is_timestamptz(c.executive_report_generated_at)
+    assert isinstance(c.export_storage_key.type, String)
+    assert c.export_storage_key.type.length == 512
+    for name in ("executive_report", "executive_report_generated_at", "export_storage_key"):
+        assert c[name].nullable is True, name
+        assert c[name].server_default is None, name
+        assert getattr(c[name].default, "arg", None) is None, name
+
+
+def test_audit_job_feature_003_columns_start_empty() -> None:
+    job = AuditJob(filename="ledger.csv", file_format="CSV", file_size_bytes=10)
+
+    assert job.executive_report is None
+    assert job.executive_report_generated_at is None
+    assert job.export_storage_key is None
+
+
 def test_audit_job_user_fk_cascades_on_delete() -> None:
     fk = _single_fk(_table("audit_jobs").c.user_id)
 
