@@ -59,7 +59,7 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-06)
 
-**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–2 done (T001–T009, `bfe05d3`..`5474310`; `agy` approved them, 0 blockers, 2026-11-06). Phase 3 / US1 implemented (T010–T017, `31d9f4f`..`bab9801`), after `agy`'s exposure ruling (`18b5750`). Not yet reviewed by a reviewer subagent (§9 requires it before the Phase 3 checkpoint), and the panel is not mounted in the workspace yet (T024), so there was no browser pass. Next: that review, then Phase 4 / US2 (T018+).**
+**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–2 done (T001–T009, `bfe05d3`..`5474310`; `agy` approved them, 0 blockers, 2026-11-06). Phase 3 / US1 implemented (T010–T017, `31d9f4f`..`bab9801`), after `agy`'s exposure ruling (`18b5750`). Reviewed by a reviewer subagent (no critical findings; fixes in `6990331` backend and `747de17` frontend). The panel is not mounted in the workspace yet (T024), so there was no browser pass, and no live Vertex AI call has been made. Next: `agy`'s sign-off on Phase 3 (open items in §8), then Phase 4 / US2 (T018+).**
 
 Phase 3 added:
 - **T010** `tests/contract/test_executive_reporting_openapi.py` (23): live 200 (own job, `force=true`, both samples), 401, 404, 409 ×3, 422 (malformed id, `force=maybe`/`2`), 429 + `Retry-After` against the 003 contract; generated `getExecutiveReport` parity, the four `Executive*` schemas, the 003 copy byte-identical to the canonical spec, no `LLMExecutiveSynthesis` in `/openapi.json`.
@@ -84,7 +84,15 @@ Phase 3 added:
   - Also shows the four severity counts, risk patterns (ruled list), the remediation plan (`<ol>`, priority in words) and a model or rules-engine credit with the UTC time.
   - 15 tests in `tests/ExecutiveReportPanel.test.tsx`; the `executiveReport()` fixture is in `tests/auditFixtures.ts`.
 
-Phase 3 gates: 1258 backend tests pass (1 POSIX-only skip), ruff/format/mypy clean; 186 frontend tests, eslint/tsc clean. Prettier is not configured (30 existing files differ), so it is not a gate.
+Phase 3 review (reviewer subagent, `40c1edc..02ecf52`): no critical findings. Fixed:
+- **Important 1** (`6990331`): a request commits (releasing its connection) before waiting for `worker_slot()`, and a non-forced request re-reads the cache inside the slot. When a concurrent request cached the report meanwhile (another tab, StrictMode's double effect, two demo sessions on one sample), that report is returned and the token refunded (`SlidingWindowRateLimiter.refund`, `refund_executive_report_rate_limit`). The connection is also released during generation; the result is stored with an UPDATE. Mutation-tested (refund, in-slot recheck, release).
+- **Important 2, structured part**: each pattern takes its class's highest persisted severity (else `_ClassGuide.default_severity`), only the model's first pattern per class is kept, and classes the model left out get their deterministic pattern. The credit in the panel now says the narrative is the model's and the counts, severities and exposure are computed. Numbers inside the prose are still unchecked (§8, for `agy`).
+- **Important 3**: FORMULA_INJECTION payloads are withheld from the prompt (`[formula payload withheld: N characters]`); other observed values are cut to `PROMPT_OBSERVED_VALUE_LIMIT` = 64 characters.
+- **Important 4**: models with "flash" in the name get `ThinkingConfig(thinking_budget=0)` (thinking tokens count toward `max_output_tokens`); an invalid output logs `finish_reason`. Unverified without a live call.
+- **Minor 5–7**: the fallback no longer raises `IndexError` for a summary without class counts; any unexpected error on the Vertex path falls back instead of a 500; a cached payload that no longer validates is a cache miss.
+- **Minor 8–10** (`747de17`): regenerations are tracked per job; a reply never replaces a newer report of the same load (`keepNewest`); one `role="status"` region is mounted from the start and announces loading, "Regenerating the report…" and "Report regenerated."; `aria-busy` was removed. Both guards mutation-tested.
+
+Phase 3 gates (after the review fixes): 1274 backend tests pass (1 POSIX-only skip), ruff/format/mypy clean; 188 frontend tests, eslint/tsc clean. Prettier is not configured (30 existing files differ), so it is not a gate.
 
 Flaky test (pre-existing, environmental): the FAILED-job tests in `test_audit_endpoints.py` that assert an empty upload dir fail about 1 in 6 module runs. An upper-case `<UUID>.CSV.tmp` / `.XLSX.tmp` appears beside the deleted upload. The app never writes `*.tmp` (it writes `.<random>.part` and renames it), so another process creates it, most likely antivirus scanning `%TEMP%`. The test has not been changed.
 
@@ -322,6 +330,12 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
   - Retries also cover 504 (DeadlineExceeded), besides 429/503 and client timeouts.
   - Report generation takes the audit worker's slot (`worker_slot()`, concurrency 1), so it waits behind a running audit; the client allows 120 s.
   - A demo user's generation on a shared sample is cached for every demo session (the cache lives on the sample's row), and any demo session may `force=true` it.
+  - **From the Phase 3 review**:
+    - Numbers in the model's prose (`executive_summary`, `narrative`, `financial_risk_impact`, `action`, …) are stored verbatim, so a summary can quote a figure that contradicts the reconciled KPIs. research §1 says hallucinated counts are "structurally impossible in the persisted or returned payload", which holds only for the structured fields. Options: check every number in the prose against an allow-list (counts, exposure, row indices, χ², p) and fall back on a mismatch, or have the model write placeholders (`{total_anomalies}`) that the service fills in. Needs a ruling (AI prompts are `agy`'s).
+    - Generations share the audit worker's slot (T014 requires `worker_slot()`). With concurrency 1, a slow Vertex call (up to ~47 s with retries) delays audits, and a report waits behind a 100k-row audit (past SC-001's 8 s). Suggest a separate small semaphore for generations.
+    - `max_output_tokens=2048` is below what `LLMExecutiveSynthesis` allows in the worst case (4,000-char summary plus 10 patterns of up to ~2,255 chars). Typical output should fit; truncated output falls back. Thinking is now off for Flash models (`thinking_budget=0`), a parameter the plan does not list.
+    - Exposure uses persisted findings only, so it is understated when the 1,000-finding cap drops outliers, and the report does not say so.
+    - Free-text fields of a reconciled pattern can name columns or rows in prose; only `affected_columns` is filtered.
 - *Feature 003 (Phases 1–2), for `agy`*:
   - Completed uploads are now kept for the export (T008), and nothing deletes them: in `ENV=local` they accumulate in the 256 MiB Compose tmpfs (the spec's 30-day lifecycle is a GCS bucket rule only). The stranded-upload sweep item below now also covers completed jobs.
   - data-model.md lists `export_storage_key` pattern `^[0-9a-f-]{36}\.export\.xlsx$` as a constraint, but neither tasks.md nor the migration spec adds a CHECK, so none exists.
