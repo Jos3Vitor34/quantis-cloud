@@ -1,7 +1,7 @@
 # Quantis Cloud — Canonical Domain Specification (`specs/domain.md`)
 
 **Status**: Active | **Single Source of Truth**: Domain Entities & Business Invariants  
-**Last Updated**: 2026-11-03 (Feature `002-spreadsheet-audit-engine` — Phase 3 Architectural Sync)
+**Last Updated**: 2026-11-05 (Feature `003-executive-reporting-engine` — Phase 1 Design & Contracts)
 
 ---
 
@@ -75,6 +75,9 @@ Represents an asynchronous spreadsheet ingestion and deterministic statistical a
 | `column_count` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | Total columns parsed from the spreadsheet (set upon `COMPLETED`). |
 | `anomaly_count` | `Integer` | `INTEGER` | Yes | `0` | Total number of anomalies detected across the dataset. |
 | `metadata_summary` | `AuditMetadataSummary?` | `JSONB` (Nullable) | No | `NULL` | Structured column profiles, Benford's Law Chi-square distributions, key columns used, and exact aggregate anomaly counts by type and severity. |
+| `executive_report` | `ExecutiveReport?` | `JSONB` (Nullable) | No | `NULL` | Cached AI-assisted (or deterministic fallback) executive financial risk synthesis reconciled 1:1 against `metadata_summary` (Feature 003). |
+| `executive_report_generated_at` | `TimestampUTC?` | `TIMESTAMPTZ` (Nullable) | No | `NULL` | UTC timestamp when `executive_report` was last synthesized or force-regenerated (Feature 003). |
+| `export_storage_key` | `String?` | `VARCHAR(512)` (Nullable) | No | `NULL` | Server-generated storage key (`{job_id}.export.xlsx`) for the cached multi-sheet highlighted Excel export workbook (Feature 003). |
 | `error_message` | `String?` | `TEXT` (Nullable) | No | `NULL` | User-safe diagnostic failure reason populated only when `status = 'FAILED'`. |
 | `created_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | Creation timestamp in UTC. |
 | `updated_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | Last modification timestamp in UTC. |
@@ -97,9 +100,12 @@ Represents an asynchronous spreadsheet ingestion and deterministic statistical a
      - **GAAP/IFRS Zero-Balance & Signed Number Exemption**: Isolated `-` or `+` cells, `-`/`+` followed strictly by whitespace (standard zero-balance placeholders in GAAP/IFRS general ledgers), and valid signed numeric/currency literals (e.g., `-125.50`, `- 125.50`, `-$1,200.00`, `+12.5%`) MUST NOT trigger `FORMULA_INJECTION` findings or be prefixed with `'`.
      - **XLSX Benign Standard Formula vs. Dangerous Injection Distinction**: For `.xlsx` workbooks, standard in-sheet computational formulas (`=SUM(...)`, `=ROUND(...)`, `=IF(...)`, `=VLOOKUP(...)`, arithmetic cell references like `=A2*B2`) are legitimate spreadsheet constructs and MUST NOT be flagged as `FORMULA_INJECTION` unless they contain dangerous external/command/network vectors: Dynamic Data Exchange (DDE) pipe/bang syntax (`cmd`, `powershell`, `msexe`, `!`, `|`), dangerous external/system functions (`WEBSERVICE`, `FILTERXML`, `HYPERLINK`, `CALL`, `REGISTER.ID`, `EXEC`, `SYSTEM`, `SHELL`, `RTD`, `INFO`), or external workbook/URI references (`http://`, `https://`, `ftp://`, `file://`, `\\`, `[`). When an `.xlsx` workbook contains cached formula values (`data_only=True`), benign formulas evaluate to their cached numeric/scalar values for statistical profiling while dangerous formulas are always flagged as `FORMULA_INJECTION` (`severity = 'CRITICAL'`).
 4. **Tenant Isolation & Demo Sample Visibility**:
-   - Standard users (`is_demo = false`) MUST only list, poll, or retrieve `AuditJob` records where `audit_job.user_id == current_user.id`.
-   - Demo users (`is_demo = true`) MAY access `AuditJob` records where `audit_job.user_id == current_user.id OR audit_job.is_sample == true`.
-   - Any unauthorized or unrecognized job lookup MUST return `404 Not Found` (`AUDIT_JOB_NOT_FOUND`).
+   - Standard users (`is_demo = false`) MUST only list, poll, retrieve, generate executive reports for, or export `AuditJob` records where `audit_job.user_id == current_user.id`.
+   - Demo users (`is_demo = true`) MAY access, generate executive reports for, and export `AuditJob` records where `audit_job.user_id == current_user.id OR audit_job.is_sample == true` (including the 2 preloaded sample audits: `Q3_2026_Accounts_Payable_Ledger.xlsx` and `FY2026_Travel_Expense_Reimbursements.csv`).
+   - Any unauthorized or unrecognized job lookup across `/api/v1/audits/{job_id}`, `/report`, `/executive-report`, or `/export` MUST return `404 Not Found` (`AUDIT_JOB_NOT_FOUND`).
+   - Any request to `/executive-report` or `/export` on an accessible `AuditJob` whose status is not `'COMPLETED'` (`'PENDING'`, `'PROCESSING'`, or `'FAILED'`) MUST return `409 Conflict` (`AUDIT_JOB_NOT_COMPLETED`).
+5. **Source Spreadsheet Retention for Highlighted Export**:
+   - When `process_audit_job` transitions an `AuditJob` to `'COMPLETED'`, the validated source file (`{job_id}.{csv|xlsx}`) MUST be retained in `StorageProvider` (`LocalStorageProvider` in `ENV=local`; `GCSStorageProvider` with 30-day lifecycle in `ENV=production`) so `GET /api/v1/audits/{job_id}/export` can render the full dataset grid in `Highlighted Audited Data`. When an `AuditJob` transitions to `'FAILED'`, the source file MUST be deleted immediately. For shared sample jobs (`is_sample = true`), source spreadsheet bytes are deterministically reconstructed in memory via `demo_seed.py` whenever not present on disk.
 
 ---
 
@@ -133,6 +139,51 @@ Represents a single deterministic statistical or structural anomaly detected wit
 
 ---
 
-### 2.5 Downstream Entities (Reserved for Subsequent Features)
+### 2.5 `ExecutiveReport` (`AuditJob.executive_report` JSONB)
+
+Represents the structured executive financial narrative synthesizing findings across the 7 anomaly classes for a `COMPLETED` `AuditJob`.
+
+| Attribute | Domain Type | Persistence Type | Required | Default | Description |
+|----------|-------------|------------------|----------|---------|-------------|
+| `job_id` | `UUID` | `JSONB` field | Yes | — | Matches the parent `AuditJob.id`. |
+| `executive_summary` | `String` | `JSONB` field | Yes | — | Board-level narrative (`20..4,000` chars) synthesizing audit findings and compliance exposures. |
+| `total_calculated_financial_exposure` | `Float` | `JSONB` field | Yes | `0.0` | Deterministic monetary sum (`>= 0.0`, rounded to 2 decimal places) across deduplicated anomalous rows (`OUTLIER_IQR`, `OUTLIER_MODIFIED_ZSCORE`, `DUPLICATE_EXACT`, `DUPLICATE_PARTIAL`) on the primary monetary column. |
+| `exposure_currency` | `String` | `JSONB` field | Yes | `'USD'` | ISO currency code (`3..8` chars) inferred from the monetary column header. |
+| `exposure_column` | `String?` | `JSONB` field | No | `NULL` | Sanitized name of the numeric monetary column used to compute financial exposure (`NULL` if no monetary column exists). |
+| `total_anomalies` | `Integer` | `JSONB` field | Yes | — | Exact total anomaly count across the dataset (`== metadata_summary.total_detected_anomalies`). |
+| `severity_breakdown` | `ExecutiveSeverityBreakdown` | `JSONB` field | Yes | — | Exact integer counts for `CRITICAL`, `HIGH`, `MEDIUM`, and `LOW` anomalies reconciled 1:1 against `metadata_summary.anomaly_counts_by_severity`. |
+| `key_patterns` | `List[ExecutiveKeyPattern]` | `JSONB` field | Yes | `[]` | `0..10` structured pattern findings across the 7 anomaly classes (`anomaly_type`, `severity`, `affected_columns`, `anomaly_count`, `headline`, `narrative`, `financial_risk_impact`). |
+| `priority_remediation_actions` | `List[ExecutiveRemediationAction]` | `JSONB` field | Yes | — | `1..10` ordered internal control remediation actions (`priority` in `IMMEDIATE`, `SHORT_TERM`, `MEDIUM_TERM`; `control_area`; `action`). |
+| `model_name` | `String` | `JSONB` field | Yes | — | Model identifier (`"gemini-2.5-flash"` or `"deterministic-fallback-v1"`). |
+| `is_fallback` | `Boolean` | `JSONB` field | Yes | `false` | `true` when produced by the deterministic fallback synthesizer; `false` when produced by Vertex AI. |
+| `generated_at` | `TimestampUTC` | `JSONB` field | Yes | `now() UTC` | UTC timestamp when this report was synthesized. |
+
+#### `ExecutiveReport` Business Invariants
+1. **Zero Raw Math in the LLM & Mandatory Deterministic Reconciliation**:
+   - `total_calculated_financial_exposure`, `total_anomalies`, `severity_breakdown` (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`), and per-pattern `anomaly_count` MUST be computed deterministically in Python from `AuditJob.metadata_summary` and persisted `Anomaly` records, and MUST overwrite any LLM-emitted numbers prior to persistence or return.
+2. **Idempotent Caching & `force=true` Rate Limiting**:
+   - `GET /api/v1/audits/{job_id}/executive-report?force=false` (default) MUST return the cached `AuditJob.executive_report` when present without invoking Vertex AI or consuming rate-limit quota.
+   - Initial uncached generations and explicit `?force=true` regenerations MUST be guarded by a sliding-window IP rate limit of **10 requests/hour/IP** (`429 Too Many Requests`, `AUDIT_REPORT_RATE_LIMITED`, with `Retry-After` header).
+3. **Resilience & Deterministic Fallback**:
+   - Vertex AI calls (`gemini-2.5-flash`, `temperature=0.0`) enforce a `15.0s` per-attempt timeout and up to `3` attempts with exponential backoff on transient `429`/`503`/timeout errors; if `VERTEX_AI_ENABLED=false` or all retries fail, the deterministic fallback synthesizer MUST return a schema-valid `ExecutiveReport` with `is_fallback = true` and `model_name = "deterministic-fallback-v1"`.
+
+---
+
+### 2.6 `AuditExportArtifact` (`{job_id}.export.xlsx`)
+
+Represents the multi-sheet highlighted Excel workbook generated by OpenPyXL on `GET /api/v1/audits/{job_id}/export`:
+1. **Three-Sheet Workpaper Structure**:
+   - **Sheet 1 (`Executive KPI Dashboard`)**: Audit job metadata, KPI summary, `Severity Breakdown`, `Anomalies by Class`, `Benford's Law Analysis`, and `Executive Summary & Remediation`.
+   - **Sheet 2 (`Highlighted Audited Data`)**: Full dataset grid with conditional severity fill/border styling (`CRITICAL > HIGH > MEDIUM > LOW` precedence) and embedded OpenPyXL `Comment` annotations on flagged cells/rows/headers.
+   - **Sheet 3 (`Anomaly Findings Log`)**: Filterable table of persisted `Anomaly` records (`Rank`, `Severity`, `Anomaly Type`, `Row Index`, `Column Name`, `Observed Value`, `Expected / Threshold`).
+2. **Mandatory Formula Injection Neutralization in Exported Workbooks**:
+   - Every cell or header flagged as `FORMULA_INJECTION` or starting with an unescaped executable formula prefix (`=`, `+`, `-`, `@`, including dangerous `.xlsx` formulas such as `=cmd`, `=HYPERLINK(...)`, `=WEBSERVICE(...)`) MUST be written with a leading single quote (`'`) and explicit string data type (`data_type = "s"`) so the exported `.xlsx` workbook is 100% inert when opened in spreadsheet applications.
+3. **Environment-Specific Delivery Contract**:
+   - `ENV=production` / `ENV=staging`: Stored in Google Cloud Storage (`GCS_UPLOAD_BUCKET`) and delivered via `307 Temporary Redirect` with `Location` set to a **15-minute (`900s`) GCS Signed URL v4** and an `X-Export-Expires-At` ISO-8601 UTC response header.
+   - `ENV=local`: Stored via `LocalStorageProvider` and delivered via `200 OK` binary streaming (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `Content-Disposition: attachment; filename="<sanitized_stem>_audit_report.xlsx"`).
+
+---
+
+### 2.7 Downstream Entities (Reserved for Subsequent Features)
 
 - **`WebhookLog`**: Represents outbound `httpx` webhook delivery attempts and status records upon audit completion.

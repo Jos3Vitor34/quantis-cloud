@@ -1,0 +1,120 @@
+# Phase 0 Research: Vertex AI Executive Financial Reporting, Highlighted Excel Export & Production Cloud Task Integration
+
+**Feature**: `003-executive-reporting-engine`  
+**Branch**: `feat/003-executive-reporting-export`  
+**Date**: 2026-11-05  
+**Status**: Complete (All clarifications and technical decisions resolved)
+
+---
+
+## 1. Vertex AI Structured Output, System Prompt Architecture & Deterministic Reconciliation (`FR-001`, `FR-007`)
+
+- **Decision**:
+  - **SDK & Model Configuration**:
+    - Use the official `google-genai` SDK (`genai.Client(vertexai=True, project=settings.GCP_PROJECT_ID, location=settings.GCP_LOCATION)`) targeting **`gemini-2.5-flash`** (`settings.VERTEX_MODEL_NAME = "gemini-2.5-flash"`).
+    - Enforce deterministic inference parameters: `temperature=0.0`, `top_p=0.95`, `max_output_tokens=2048`, `response_mime_type="application/json"`, and `response_schema=LLMExecutiveSynthesis` (a strict Pydantic v2 schema).
+  - **Strict Separation of Math vs. Narrative (Constitutional Principle II)**:
+    - Vertex AI NEVER receives raw spreadsheet rows and NEVER performs arithmetic counting or monetary summation.
+    - Before invoking Vertex AI, `executive_report_service.py` deterministically computes:
+      1. **Exact Anomaly & Severity Counts**: Extracted directly from `AuditJob.metadata_summary.total_detected_anomalies`, `anomaly_counts_by_severity` (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`), and `anomaly_counts_by_type` across all 7 anomaly classes (`BENFORD_VIOLATION`, `OUTLIER_IQR`, `OUTLIER_MODIFIED_ZSCORE`, `DUPLICATE_EXACT`, `DUPLICATE_PARTIAL`, `FORMULA_INJECTION`, `MISSING_VALUE`).
+      2. **Deterministic Financial Exposure (`total_calculated_financial_exposure`)**:
+         - Identify the primary monetary column from `metadata_summary.columns` (`inferred_type == "NUMERIC"`) whose sanitized header tokens intersect `MONETARY_TOKENS = {"amount", "total", "price", "cost", "balance", "payment", "usd", "eur", "gbp", "brl", "revenue", "expense", "debit", "credit", "net", "gross", "fee", "value", "claim"}` (excluding `IDENTIFIER_TOKENS` and `TEMPORAL_TOKENS`).
+         - Sum the absolute numeric magnitude of anomalous rows across value-bearing findings (`OUTLIER_IQR`, `OUTLIER_MODIFIED_ZSCORE`, `DUPLICATE_EXACT`, `DUPLICATE_PARTIAL`), **deduplicated by `row_index`** so a single row flagged by both Tukey's IQR and Modified Z-Score is counted once rather than double-counted.
+         - If no monetary column is present, `total_calculated_financial_exposure` is `0.0` (with `exposure_column = None`); if `anomaly_count == 0`, `total_calculated_financial_exposure` is `0.0`.
+    - **Post-Inference Failsafe Reconciliation**:
+      - Even though `LLMExecutiveSynthesis` constrains the model's JSON structure, the service layer constructs the final `ExecutiveReportResponse` by explicitly injecting the deterministic `total_calculated_financial_exposure`, `exposure_column`, `exposure_currency`, and `severity_breakdown` (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW` from `metadata_summary.anomaly_counts_by_severity`) and filtering/reconciling `key_patterns` against anomaly classes actually present in `metadata_summary`. Hallucinated anomaly counts are structurally impossible in the persisted or returned payload.
+  - **Resilience, Exponential Backoff & Graceful Degradation (`FR-007`)**:
+    - Each Vertex AI call is bounded by `VERTEX_TIMEOUT_SECONDS = 15.0` and retried up to `VERTEX_MAX_RETRIES = 3` times with exponential backoff (`0.5s`, `1.0s` + random jitter) on transient quota/availability errors (`429 ResourceExhausted`, `503 ServiceUnavailable`, timeout).
+    - When `VERTEX_AI_ENABLED=False` (default in `ENV=local` and CI test suites without GCP credentials) or when all retry attempts fail, `build_deterministic_fallback_report(...)` deterministically synthesizes a complete, schema-valid `ExecutiveReportResponse` (`is_fallback=True`, `model_name="deterministic-fallback-v1"`) directly from `AuditJob.metadata_summary` and the persisted `Anomaly` findings.
+- **Rationale**:
+  - Guarantees 100% mathematical accuracy (`SC-002`), sub-8s latency (`SC-001`), zero cloud credential requirements during local `pytest` execution, and uninterrupted availability during Vertex AI quota spikes.
+- **Alternatives Considered**:
+  - **Passing raw CSV rows to the LLM to calculate financial exposure**: Rejected per Constitution (`AI Advisor ... MUST use Pydantic Structured Outputs to translate Pandas metrics into executive summaries (never performing raw math in the LLM)`).
+  - **Failing the HTTP request with `502`/`503` when Vertex AI is throttled**: Rejected per `FR-007` and User Story 1 Acceptance Scenario 4, which require graceful degradation via deterministic fallback.
+
+---
+
+## 2. Idempotent Executive Report Caching & FinOps Rate Limiting (`FR-002`, `FR-004`)
+
+- **Decision**:
+  - **Endpoint Contract**: `GET /api/v1/audits/{job_id}/executive-report?force=false` (`operationId: getExecutiveReport`).
+  - **Execution Order**:
+    1. **Tenant Isolation Lookup (`FR-004`)**: Resolve the `AuditJob` via `get_audit_job_for_user(session, user, job_id, with_summary=True, with_report=True)`. Standard users (`is_demo = False`) match `AuditJob.user_id == user.id`; demo users (`is_demo = True`) match `AuditJob.user_id == user.id OR AuditJob.is_sample == True`. Missing or cross-tenant jobs raise `404 Not Found` (`AUDIT_JOB_NOT_FOUND`).
+    2. **Completion Guard**: If `job.status != "COMPLETED"`, raise `409 Conflict` (`error_code = "AUDIT_JOB_NOT_COMPLETED"`, `detail = "Audit job has not completed processing yet."`).
+    3. **Idempotent Cache Hit (`force == False` and `job.executive_report is not None`)**: Return `ExecutiveReportResponse.model_validate(job.executive_report)` immediately (`200 OK`) without consuming rate-limit tokens or invoking Vertex AI.
+    4. **FinOps Rate Limit Check (`force == True` or `job.executive_report is None`)**: Enforce a sliding-window IP rate limit of `AUDIT_REPORT_RATE_LIMIT_PER_HOUR = 10` (`429 Too Many Requests`, `error_code = "AUDIT_REPORT_RATE_LIMITED"`, with `Retry-After` header) using `SlidingWindowRateLimiter` (consistent with `/auth/demo` and `/audits`).
+    5. **Off-Loop Synthesis & Cache Persistence**: Generate the report inside `asyncio.to_thread` (guarded by `worker_slot()`), persist `job.executive_report = report.model_dump(mode="json")` and `job.executive_report_generated_at = report.generated_at` in PostgreSQL, and return `200 OK`.
+- **Rationale**:
+  - Satisfies Clarification #1 and Clarification #4, keeps cached `GET` reads under `150ms` p95 (`SC-001`), and protects the `$5.00` GCP Billing Budget Alert (Constitution Principle VI) against `force=true` regeneration loops.
+- **Alternatives Considered**:
+  - **Rate-limiting cached `GET` reads (`force=false`)**: Rejected because refreshing the browser workspace or switching between tabs should never consume LLM quota or trigger `429` errors.
+
+---
+
+## 3. Styled Multi-Sheet OpenPyXL Workbook Engine & Source File Lifecycle (`FR-003`)
+
+- **Decision**:
+  - **Source Spreadsheet Lifecycle Adjustment in `audit_service.py`**:
+    - In Feature 002, `process_audit_job` deleted `job.upload_key` immediately upon completion because no downstream feature needed the raw grid after statistical profiling.
+    - For Feature 003, `process_audit_job` retains `job.upload_key` in `StorageProvider` when a job transitions to `COMPLETED` (and still deletes `job.upload_key` in the failure path when a job transitions to `FAILED`). In `ENV=production`, the GCS bucket's 30-day lifecycle policy automatically cleans up stored objects.
+    - For the 2 preloaded demo sample audits (`is_sample = True`: `Q3_2026_Accounts_Payable_Ledger.xlsx` and `FY2026_Travel_Expense_Reimbursements.csv`), if `job.upload_key` is not present in `StorageProvider`, the export service reconstructs the deterministic source spreadsheet bytes in memory via `demo_seed.SAMPLE_AUDITS`.
+  - **Export Artifact Caching (`export_key`)**:
+    - Once generated for a `COMPLETED` `AuditJob`, the highlighted `.xlsx` workbook is saved in `StorageProvider` under `export_key(job.id)` (`f"{job.id}.export.xlsx"`) and its key is recorded in `AuditJob.export_storage_key`. Subsequent calls to `GET /api/v1/audits/{job_id}/export` reuse the cached `.xlsx` artifact directly from `StorageProvider` (regenerating transparently if the local temp file was evicted).
+  - **Multi-Sheet Workbook Layout (`excel_exporter.py`)**:
+    1. **Tab 1 — `Executive KPI Dashboard`**:
+       - Executive header banner (`#0F172A` navy fill, bold white typography) with audit metadata (`Filename`, `Job ID`, `Source Format`, `Sheet Audited`, `Total Rows`, `Total Columns`, `Total Detected Anomalies`, `Completed At UTC`).
+       - `Severity Breakdown` table (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW` exact counts from `metadata_summary.anomaly_counts_by_severity` with color-coded badges).
+       - `Anomaly Class Summary` table across all 7 classes (`BENFORD_VIOLATION`, `OUTLIER_IQR`, `OUTLIER_MODIFIED_ZSCORE`, `DUPLICATE_EXACT`, `DUPLICATE_PARTIAL`, `FORMULA_INJECTION`, `MISSING_VALUE`).
+       - `Benford's Law Conformity Summary` table (`Column`, `Eligible`, `Sample Size`, `Chi-Square`, `p-value`, `Critical Value`, `Status`).
+       - `Executive Risk Synthesis` section displaying the cached `ExecutiveReport` (or deterministic synthesis summary, financial exposure, and top remediation actions).
+    2. **Tab 2 — `Highlighted Audited Data`**:
+       - Writes the sanitized headers in row 1 (`#1E293B` dark slate fill, bold white text) and all data rows starting at row 2 (`excel_row = data_row_index + 1`).
+       - **Strict Formula Injection Neutralization (`FR-003`, `SC-004`)**: Every header or cell flagged as `FORMULA_INJECTION` or starting with an unescaped executable formula prefix (`=`, `+`, `-`, `@` per Feature 002's sanitizer rules, including dangerous `.xlsx` formulas like `=HYPERLINK(...)` or `=WEBSERVICE(...)`) is neutralized with a leading single quote (`'`) and explicitly assigned `cell.data_type = "s"` (string) so Excel never evaluates it as a formula.
+       - **Conditional Severity Styling & Precedence (`CRITICAL > HIGH > MEDIUM > LOW`)**:
+         - `CRITICAL`: Fill `#FEE2E2` (light crimson), border `#DC2626` (red).
+         - `HIGH`: Fill `#FFEDD5` (light orange), border `#EA580C` (orange).
+         - `MEDIUM`: Fill `#FEF9C3` (light amber), border `#CA8A04` (amber).
+         - `LOW`: Fill `#E0F2FE` (light sky blue), border `#0284C7` (blue).
+       - Row-wide anomalies (`DUPLICATE_EXACT`, `DUPLICATE_PARTIAL` where `column_name` is `None` or across key columns) apply a subtle row highlight across the row's cells while preserving higher-severity fills on specific cells.
+       - Column-wide anomalies (`BENFORD_VIOLATION` where `row_index is None`) highlight and attach an OpenPyXL `Comment` to the corresponding column header cell in row 1.
+       - Cell-specific anomalies attach an OpenPyXL `Comment(text, author="Quantis Cloud Audit Engine")` to the target cell; when multiple anomalies target the same cell, their descriptions are concatenated in deterministic severity order and the highest-severity fill/border is applied.
+    3. **Tab 3 — `Anomaly Findings Log`**:
+       - Tabular audit workpaper of persisted `Anomaly` records (`Rank`, `Severity`, `Anomaly Type`, `Spreadsheet Row`, `Column Name`, `Observed Value`, `Expected / Threshold`) with auto-filter enabled (`ws.auto_filter.ref`) and frozen header panes (`ws.freeze_panes = "A2"`).
+- **Rationale**:
+  - Produces an immediately usable, auditor-grade `.xlsx` workpaper while neutralizing 100% of formula injection vectors (`SC-004`) and keeping memory bounded within `512 MiB` via `worker_slot()` + `asyncio.to_thread` (`SC-003`).
+- **Alternatives Considered**:
+  - **Highlighting only anomalous rows and omitting clean rows**: Rejected because User Story 2 explicitly requires anomalous rows and cells to be highlighted *directly in the spreadsheet grid* alongside surrounding ledger context.
+
+---
+
+## 4. Production Cloud Tasks OIDC Worker & 15-Minute GCS Signed URLs v4 (`FR-005`, `FR-006`)
+
+- **Decision**:
+  - **1. `StorageProvider` & 15-Minute GCS Signed URLs v4 (`storage_service.py`)**:
+    - Extend `_KEY_PATTERN` to allow both `{uuid}.(csv|xlsx)` (`upload_key`) and `{uuid}.export.xlsx` (`export_key`).
+    - Add `signed_download_url(self, key: str, *, download_filename: str, expires_seconds: int = 900) -> tuple[str, datetime] | None` to `StorageProvider`:
+      - `LocalStorageProvider.signed_download_url(...)` returns `None`. `GET /api/v1/audits/{job_id}/export` streams the `.xlsx` bytes directly (`200 OK`, `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`, `Content-Disposition: attachment; filename="<stem>_audit_report.xlsx"`).
+      - `GCSStorageProvider` implements `save`, `read`, `delete`, and `signed_download_url` using `google.cloud.storage` (wrapped in `asyncio.to_thread`), generating a V4 `GET` Signed URL with `expiration=timedelta(seconds=900)` (`15 minutes`) and `response_disposition=f'attachment; filename="{download_filename}"'`. `GET /api/v1/audits/{job_id}/export` returns `307 Temporary Redirect` with `Location: <signed_url>` and `X-Export-Expires-At: <ISO-8601 UTC>`.
+  - **2. `TaskDispatcher` & OIDC Worker Endpoint (`task_dispatcher.py` + `POST /api/v1/internal/tasks/audit-jobs/{job_id}`)**:
+    - Define a `TaskDispatcher` protocol with `LocalTaskDispatcher` (delegating to FastAPI `BackgroundTasks.add_task(process_audit_job, job.id)` when `ENV == "local"` or `CLOUD_TASKS_QUEUE_PATH` is unset) and `CloudTasksDispatcher` (dispatching an OIDC-authenticated HTTP `POST` task to `{CLOUD_TASKS_HANDLER_URL}/api/v1/internal/tasks/audit-jobs/{job.id}` in `ENV in {"staging", "production"}`).
+    - Expose `POST /api/v1/internal/tasks/audit-jobs/{job_id}` (`operationId: executeAuditJobTask`):
+      - Validates the `Authorization: Bearer <OIDC_TOKEN>` header using `google.oauth2.id_token.verify_oauth2_token` against `settings.CLOUD_TASKS_OIDC_AUDIENCE` and verifies `claims.get("email") == settings.CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL` and `claims.get("email_verified") is True`.
+      - Missing, malformed, expired, or unauthorized OIDC tokens raise `401 Unauthorized` (`AUTH_TOKEN_INVALID`).
+      - Invokes `await process_audit_job(job_id)` idempotently and returns `200 OK` with `MessageResponse(message="Audit job task processed.")`.
+- **Rationale**:
+  - Satisfies `FR-005`, `FR-006`, Clarification #2, and Clarification #3 while keeping `ENV=local` 100% self-contained with zero cloud dependencies required to run local development or `pytest`.
+- **Alternatives Considered**:
+  - **Shared static API key header for Cloud Tasks worker authentication**: Rejected in favor of cryptographically signed short-lived GCP Service Account OIDC JWT tokens per `gcp-infra-iam-spec` and Constitution Principle V (*Zero Hardcoded Secrets*).
+
+---
+
+## 5. Feature-Scoped Contract Test Isolation & Loopback Standards (`FR-008`, `FR-009`)
+
+- **Decision**:
+  - **Contract Test Isolation (`test_audits_openapi.py` vs. `test_executive_reporting_openapi.py`)**:
+    - Following the exact precedent established in Feature 002 (where `test_auth_openapi.py` was scoped to `specs/001-auth-and-demo-session/contracts/openapi.yaml` so Feature 001 contract tests remained green while Feature 002 endpoints were being built), `backend/tests/contract/test_audits_openapi.py` will load `specs/002-spreadsheet-audit-engine/contracts/openapi.yaml` and scope its operation/schema parity checks to the Feature 001 + Feature 002 slice, while `backend/tests/contract/test_executive_reporting_openapi.py` will validate the new Feature 003 endpoints (`GET /api/v1/audits/{job_id}/executive-report`, `GET /api/v1/audits/{job_id}/export`, `POST /api/v1/internal/tasks/audit-jobs/{job_id}`), schemas (`ExecutiveReportResponse`, etc.), and whole-API parity between `specs/003-executive-reporting-engine/contracts/openapi.yaml`, `specs/openapi.yaml`, and FastAPI's generated `/openapi.json`.
+  - **Loopback Standard (`http://localhost:8000` vs. `127.0.0.1`)**:
+    - All prose descriptions, OpenAPI `servers` entries, and `quickstart.md` `curl` commands use `http://localhost:8000`.
+    - All automated tests (`pytest`, `httpx`), `.env.example` database/service hosts, and runtime loopback connections use `127.0.0.1` to prevent Windows IPv6 (`::1`) TCP SYN timeout delays.
+- **Rationale**:
+  - Preserves 100% green regression status across existing contract suites and guarantees fast (`~37s`) test suite execution on Windows and Linux CI alike.
