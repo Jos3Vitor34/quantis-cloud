@@ -90,9 +90,9 @@ Represents the structured executive financial narrative and reconciled risk metr
 |-------|------|----------|-------------|-------------|
 | `job_id` | `UUID` | `NO` | Must equal `AuditJob.id` | Identifier of the parent `AuditJob`. |
 | `executive_summary` | `str` | `NO` | `minLength=20`, `maxLength=4000` | Board-level narrative synthesizing findings across the 7 anomaly classes. |
-| `total_calculated_financial_exposure` | `float` | `NO` | `>= 0.0` (rounded to 2 decimal places) | Deterministic monetary exposure summed across deduplicated anomalous rows (`OUTLIER_*`, `DUPLICATE_*`) on the primary monetary column (`0.0` when no monetary column or zero anomalies). |
-| `exposure_currency` | `str` | `NO` | `minLength=3`, `maxLength=8`, default `"USD"` | ISO currency code inferred from the monetary column header (e.g., `"USD"`, `"EUR"`, `"GBP"`, `"BRL"`). |
-| `exposure_column` | `str \| None` | `YES` | `maxLength=255` | Sanitized name of the numeric monetary column used to compute `total_calculated_financial_exposure` (`None` if no monetary column exists). |
+| `total_calculated_financial_exposure` | `float` | `NO` | `>= 0.0` (rounded to 2 decimal places) | Deterministic monetary exposure summed across deduplicated `OUTLIER_IQR` and `OUTLIER_MODIFIED_ZSCORE` rows targeting `exposure_column` (`0.0` when no monetary column or zero outlier anomalies on `exposure_column`). |
+| `exposure_currency` | `str` | `NO` | `minLength=3`, `maxLength=8`, default `"USD"` | ISO currency code inferred from `exposure_column` header tokens (e.g., `"USD"`, `"EUR"`, `"GBP"`, `"BRL"`). |
+| `exposure_column` | `str \| None` | `YES` | `maxLength=255` | Sanitized name of the first qualifying numeric monetary column in left-to-right header order (`None` only if no monetary column exists in `metadata_summary.columns`; populated even when `total_anomalies == 0`). |
 | `total_anomalies` | `int` | `NO` | `>= 0`, `== metadata_summary.total_detected_anomalies` | Exact total anomaly count across the dataset, deterministically reconciled against `metadata_summary`. |
 | `severity_breakdown` | `ExecutiveSeverityBreakdown` | `NO` | Exact match with `metadata_summary.anomaly_counts_by_severity` | Explicit integer counts for `CRITICAL`, `HIGH`, `MEDIUM`, and `LOW` anomalies. |
 | `key_patterns` | `list[ExecutiveKeyPattern]` | `NO` | `0..10` items | Synthesized cross-column and behavioral patterns mapped to the 7 `AnomalyType` classes. |
