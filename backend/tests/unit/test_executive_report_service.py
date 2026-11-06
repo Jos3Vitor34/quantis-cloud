@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from google import genai
 from google.genai import errors, types
 from pydantic import ValidationError
 
@@ -493,7 +494,7 @@ def test_the_vertex_client_targets_the_project_with_the_attempt_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     created: list[dict[str, Any]] = []
-    monkeypatch.setattr(service.genai, "Client", lambda **kwargs: created.append(kwargs))
+    monkeypatch.setattr(genai, "Client", lambda **kwargs: created.append(kwargs))
 
     service.build_vertex_client(settings(GCP_PROJECT_ID="quantis-prod", GCP_LOCATION="us-central1"))
 
