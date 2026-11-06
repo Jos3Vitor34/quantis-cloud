@@ -1,0 +1,334 @@
+"""Contract tests for feature 003 (`specs/003-executive-reporting-engine/contracts/openapi.yaml`).
+
+The feature 003 contract copy is byte-identical to the canonical `specs/openapi.yaml`. Phase 3
+(US1, T010) covers `GET /api/v1/audits/{job_id}/executive-report`: live responses are validated
+against the spec, and the generated `/openapi.json` must declare the operation and its schemas
+exactly as the spec does. The export (US2) and internal task (US3) operations, and whole-API
+parity (T032), are added in later phases.
+"""
+
+import uuid
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import yaml
+from fastapi import FastAPI
+from jsonschema import Draft202012Validator, FormatChecker
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.security import decode_access_token
+from app.models import AuditJob
+from app.models.audit_job import AuditJobStatus
+from app.services import audit_service
+from tests.contract.openapi_helpers import generated_spec, normalize_schema, operations
+from tests.utils import build_app
+
+SPECS_DIR = Path(__file__).resolve().parents[3] / "specs"
+FEATURE_003_CONTRACT = SPECS_DIR / "003-executive-reporting-engine" / "contracts" / "openapi.yaml"
+SPEC: dict[str, Any] = yaml.safe_load(FEATURE_003_CONTRACT.read_text(encoding="utf-8"))
+SAMPLE_LEDGER = Path(__file__).resolve().parents[3] / "sample_data" / "demo_ledger_anomalies.csv"
+
+AUDITS_PATH = "/api/v1/audits"
+EXECUTIVE_REPORT_PATH = "/api/v1/audits/{job_id}/executive-report"
+DEMO_PATH = "/api/v1/auth/demo"
+REGISTER_PATH = "/api/v1/auth/register"
+LOGIN_PATH = "/api/v1/auth/login"
+UNKNOWN_JOB_ID = "00000000-0000-4000-8000-000000000000"
+EXECUTIVE_SCHEMAS = [
+    "ExecutiveSeverityBreakdown",
+    "ExecutiveKeyPattern",
+    "ExecutiveRemediationAction",
+    "ExecutiveReportResponse",
+]
+
+
+def schema_validator(schema: dict[str, Any]) -> Draft202012Validator:
+    return Draft202012Validator(
+        {**schema, "components": SPEC["components"]}, format_checker=FormatChecker()
+    )
+
+
+def assert_conforms(response: httpx.Response, path: str, method: str) -> None:
+    """The status code, documented headers and JSON body must all match the spec."""
+    documented = SPEC["paths"][path][method]["responses"]
+    assert str(response.status_code) in documented, (
+        f"{method.upper()} {path} returned undocumented status {response.status_code}"
+    )
+    operation_response = documented[str(response.status_code)]
+
+    for header in operation_response.get("headers", {}):
+        assert header in response.headers, f"documented header {header} is missing"
+
+    schema = operation_response["content"]["application/json"]["schema"]
+    schema_validator(schema).validate(response.json())
+
+
+def executive_report_url(job_id: str | uuid.UUID) -> str:
+    return f"{AUDITS_PATH}/{job_id}/executive-report"
+
+
+@pytest.fixture(autouse=True)
+def upload_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "uploads"
+    monkeypatch.setenv("LOCAL_UPLOAD_DIR", str(directory))
+    get_settings.cache_clear()
+    return directory
+
+
+async def demo_headers(client: httpx.AsyncClient) -> dict[str, str]:
+    token = (await client.post(DEMO_PATH)).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def standard_headers(client: httpx.AsyncClient) -> dict[str, str]:
+    credentials = {
+        "email": f"contract-003-{uuid.uuid4().hex[:8]}@quantis.io",
+        "password": "Audit2026!",
+    }
+    assert (await client.post(REGISTER_PATH, json=credentials)).status_code == 201
+    token = (await client.post(LOGIN_PATH, json=credentials)).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def completed_job(client: httpx.AsyncClient) -> tuple[dict[str, str], str]:
+    """A standard user's job for the reference ledger, audited before the upload returns."""
+    headers = await standard_headers(client)
+    response = await client.post(
+        AUDITS_PATH,
+        headers=headers,
+        files={"file": ("ledger.csv", SAMPLE_LEDGER.read_bytes(), "text/csv")},
+    )
+    assert response.status_code == 202
+    assert response.json()["status"] == "PENDING"
+    return headers, response.json()["id"]
+
+
+async def job_in_status(
+    client: httpx.AsyncClient, db_session: AsyncSession, status: AuditJobStatus
+) -> tuple[dict[str, str], uuid.UUID]:
+    """A job of a standard user, written straight to the database in `status`."""
+    headers = await standard_headers(client)
+    owner_id = decode_access_token(headers["Authorization"].removeprefix("Bearer ")).sub
+    job = AuditJob(
+        user_id=owner_id,
+        is_sample=False,
+        filename="ledger.csv",
+        file_format="CSV",
+        file_size_bytes=100,
+        status=status,
+        anomaly_count=0,
+        error_message="The spreadsheet has no data rows." if status == "FAILED" else None,
+    )
+    db_session.add(job)
+    await db_session.flush()
+    return headers, job.id
+
+
+# --- Live responses vs the spec ----------------------------------------------------------------
+
+
+async def test_executive_report_conforms_to_executive_report_response(
+    client: httpx.AsyncClient,
+) -> None:
+    headers, job_id = await completed_job(client)
+
+    response = await client.get(executive_report_url(job_id), headers=headers)
+
+    assert response.status_code == 200
+    assert_conforms(response, EXECUTIVE_REPORT_PATH, "get")
+    assert response.json()["job_id"] == job_id
+
+
+async def test_a_forced_executive_report_conforms_to_executive_report_response(
+    client: httpx.AsyncClient,
+) -> None:
+    headers, job_id = await completed_job(client)
+
+    response = await client.get(
+        executive_report_url(job_id), headers=headers, params={"force": "true"}
+    )
+
+    assert response.status_code == 200
+    assert_conforms(response, EXECUTIVE_REPORT_PATH, "get")
+
+
+@pytest.mark.parametrize(
+    "sample_index", [pytest.param(0, id="first-sample"), pytest.param(1, id="second-sample")]
+)
+async def test_sample_audit_executive_reports_conform_to_executive_report_response(
+    sample_index: int, client: httpx.AsyncClient
+) -> None:
+    headers = await demo_headers(client)
+    sample_id = (await client.get(AUDITS_PATH, headers=headers)).json()["items"][sample_index]["id"]
+
+    response = await client.get(executive_report_url(sample_id), headers=headers)
+
+    assert response.status_code == 200
+    assert_conforms(response, EXECUTIVE_REPORT_PATH, "get")
+
+
+@pytest.mark.parametrize(
+    ("job_id", "with_token", "status_code"),
+    [
+        pytest.param(UNKNOWN_JOB_ID, False, 401, id="no-token"),
+        pytest.param(UNKNOWN_JOB_ID, True, 404, id="unknown-job"),
+        pytest.param("not-a-uuid", True, 422, id="malformed-id"),
+    ],
+)
+async def test_executive_report_errors_conform_to_error_response(
+    job_id: str, with_token: bool, status_code: int, client: httpx.AsyncClient
+) -> None:
+    headers = await demo_headers(client) if with_token else {}
+
+    response = await client.get(executive_report_url(job_id), headers=headers)
+
+    assert response.status_code == status_code
+    assert_conforms(response, EXECUTIVE_REPORT_PATH, "get")
+
+
+async def test_a_missing_job_is_reported_as_audit_job_not_found(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get(
+        executive_report_url(UNKNOWN_JOB_ID), headers=await demo_headers(client)
+    )
+
+    assert response.json() == {
+        "detail": "Audit job not found.",
+        "error_code": "AUDIT_JOB_NOT_FOUND",
+    }
+
+
+@pytest.mark.parametrize("force", ["maybe", "2"])
+async def test_an_invalid_force_flag_conforms_to_error_response(
+    force: str, client: httpx.AsyncClient
+) -> None:
+    headers, job_id = await completed_job(client)
+
+    response = await client.get(
+        executive_report_url(job_id), headers=headers, params={"force": force}
+    )
+
+    assert response.status_code == 422
+    assert_conforms(response, EXECUTIVE_REPORT_PATH, "get")
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize("status", ["PENDING", "PROCESSING", "FAILED"])
+async def test_an_unfinished_job_conforms_to_error_response(
+    status: AuditJobStatus, client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    headers, job_id = await job_in_status(client, db_session, status)
+
+    response = await client.get(executive_report_url(job_id), headers=headers)
+
+    assert response.status_code == 409
+    assert_conforms(response, EXECUTIVE_REPORT_PATH, "get")
+    assert response.json() == {
+        "detail": "Audit job has not completed processing yet.",
+        "error_code": "AUDIT_JOB_NOT_COMPLETED",
+    }
+
+
+async def test_a_pending_upload_conforms_to_error_response(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def do_not_process(job_id: uuid.UUID) -> None:
+        return None
+
+    monkeypatch.setattr(audit_service, "process_audit_job", do_not_process)
+    headers, job_id = await completed_job(client)
+
+    response = await client.get(executive_report_url(job_id), headers=headers)
+
+    assert response.status_code == 409
+    assert_conforms(response, EXECUTIVE_REPORT_PATH, "get")
+
+
+async def test_the_generation_rate_limit_conforms_to_error_response_with_retry_after(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUDIT_REPORT_RATE_LIMIT_PER_HOUR", "1")
+    get_settings.cache_clear()
+    app: FastAPI = build_app(db_session)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        headers, job_id = await completed_job(client)
+        first = await client.get(executive_report_url(job_id), headers=headers)
+        response = await client.get(
+            executive_report_url(job_id), headers=headers, params={"force": "true"}
+        )
+
+    assert first.status_code == 200
+    assert response.status_code == 429
+    assert_conforms(response, EXECUTIVE_REPORT_PATH, "get")
+    assert response.json()["error_code"] == "AUDIT_REPORT_RATE_LIMITED"
+    assert int(response.headers["Retry-After"]) > 0
+
+
+# --- The generated /openapi.json vs the spec ---------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def generated() -> dict[str, Any]:
+    return generated_spec()
+
+
+def test_the_feature_003_contract_is_byte_identical_to_the_canonical_spec() -> None:
+    assert FEATURE_003_CONTRACT.read_bytes() == (SPECS_DIR / "openapi.yaml").read_bytes()
+
+
+def test_generated_openapi_declares_the_executive_report_operation(
+    generated: dict[str, Any],
+) -> None:
+    operation = operations(generated)[(EXECUTIVE_REPORT_PATH, "get")]
+    documented = SPEC["paths"][EXECUTIVE_REPORT_PATH]["get"]
+
+    for key in ("operationId", "tags", "security"):
+        assert operation.get(key) == documented.get(key), key
+
+
+def test_generated_executive_report_operation_matches_the_spec(
+    generated: dict[str, Any],
+) -> None:
+    actual = operations(generated)[(EXECUTIVE_REPORT_PATH, "get")]
+    documented = SPEC["paths"][EXECUTIVE_REPORT_PATH]["get"]
+    actual_schemas = generated["components"]["schemas"]
+    spec_schemas = SPEC["components"]["schemas"]
+
+    assert "requestBody" not in actual
+    assert normalize_schema(actual.get("parameters", []), actual_schemas) == normalize_schema(
+        documented["parameters"], spec_schemas
+    )
+    assert set(actual["responses"]) == set(documented["responses"])
+    for status_code, response in documented["responses"].items():
+        produced = actual["responses"][status_code]
+        assert normalize_schema(produced.get("content"), actual_schemas) == normalize_schema(
+            response.get("content"), spec_schemas
+        ), status_code
+        assert normalize_schema(produced.get("headers"), actual_schemas) == normalize_schema(
+            response.get("headers"), spec_schemas
+        ), status_code
+
+
+@pytest.mark.parametrize("name", EXECUTIVE_SCHEMAS)
+def test_generated_executive_component_schemas_match_the_spec_structurally(
+    name: str, generated: dict[str, Any]
+) -> None:
+    schemas = generated["components"]["schemas"]
+    canonical = SPEC["components"]["schemas"]
+
+    assert normalize_schema(schemas[name], schemas) == normalize_schema(canonical[name], canonical)
+
+
+def test_the_internal_llm_schema_is_not_part_of_the_public_api(
+    generated: dict[str, Any],
+) -> None:
+    # LLMExecutiveSynthesis (with data-model.md's length bounds) is only Vertex AI's
+    # response_schema; the public payload is ExecutiveReportResponse.
+    assert "LLMExecutiveSynthesis" not in generated["components"]["schemas"]
