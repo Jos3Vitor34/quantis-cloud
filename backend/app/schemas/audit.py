@@ -111,3 +111,47 @@ class AuditReportResponse(_AuditModel):
     total_anomalies: int
     limit: int
     offset: int
+
+
+# --- Feature 003: executive financial report (GET /api/v1/audits/{job_id}/executive-report) ---
+# No Field() bounds: openapi.yaml declares none, and the generated schemas must match it 1:1.
+
+ExecutiveRemediationPriority = Literal["IMMEDIATE", "SHORT_TERM", "MEDIUM_TERM"]
+
+
+class ExecutiveSeverityBreakdown(_AuditModel):
+    CRITICAL: int
+    HIGH: int
+    MEDIUM: int
+    LOW: int
+
+
+class ExecutiveKeyPattern(_AuditModel):
+    anomaly_type: AnomalyType
+    severity: AnomalySeverity
+    affected_columns: list[str]
+    anomaly_count: int
+    headline: str
+    narrative: str
+    financial_risk_impact: str
+
+
+class ExecutiveRemediationAction(_AuditModel):
+    priority: ExecutiveRemediationPriority
+    control_area: str
+    action: str
+
+
+class ExecutiveReportResponse(_AuditModel):
+    job_id: uuid.UUID
+    executive_summary: str
+    total_calculated_financial_exposure: float
+    exposure_currency: str
+    exposure_column: str | None
+    total_anomalies: int
+    severity_breakdown: ExecutiveSeverityBreakdown
+    key_patterns: list[ExecutiveKeyPattern]
+    priority_remediation_actions: list[ExecutiveRemediationAction]
+    model_name: str
+    is_fallback: bool
+    generated_at: datetime

@@ -19,6 +19,10 @@ from app.schemas.audit import (
     BenfordColumnAnalysis,
     BenfordDigitStat,
     ColumnProfile,
+    ExecutiveKeyPattern,
+    ExecutiveRemediationAction,
+    ExecutiveReportResponse,
+    ExecutiveSeverityBreakdown,
 )
 
 SPEC_PATH = Path(__file__).resolve().parents[3] / "specs" / "openapi.yaml"
@@ -37,6 +41,11 @@ SCHEMAS: list[type[BaseModel]] = [
     AuditMetadataSummary,
     AnomalyResponse,
     AuditReportResponse,
+    # Feature 003 (T007)
+    ExecutiveSeverityBreakdown,
+    ExecutiveKeyPattern,
+    ExecutiveRemediationAction,
+    ExecutiveReportResponse,
 ]
 
 
@@ -214,3 +223,93 @@ def test_metadata_summary_rejects_unknown_keys() -> None:
                 "unexpected": True,
             }
         )
+
+
+# --- Feature 003: executive report schemas (T007) ---------------------------------------------
+
+
+def _executive_report(**overrides: Any) -> dict[str, Any]:
+    return {
+        "job_id": str(uuid.uuid4()),
+        "executive_summary": "Twelve findings; one CRITICAL formula payload needs action.",
+        "total_calculated_financial_exposure": 18250.5,
+        "exposure_currency": "USD",
+        "exposure_column": "amount",
+        "total_anomalies": 12,
+        "severity_breakdown": {"CRITICAL": 1, "HIGH": 4, "MEDIUM": 3, "LOW": 4},
+        "key_patterns": [
+            {
+                "anomaly_type": "FORMULA_INJECTION",
+                "severity": "CRITICAL",
+                "affected_columns": ["description"],
+                "anomaly_count": 1,
+                "headline": "Executable formula in a ledger cell",
+                "narrative": "A DDE payload was neutralized before display.",
+                "financial_risk_impact": "Workstation compromise on open.",
+            }
+        ],
+        "priority_remediation_actions": [
+            {
+                "priority": "IMMEDIATE",
+                "control_area": "Spreadsheet Formula Sanitization",
+                "action": "Strip executable formulas at the export boundary.",
+            }
+        ],
+        "model_name": "deterministic-fallback-v1",
+        "is_fallback": True,
+        "generated_at": "2026-11-06T12:00:00Z",
+        **overrides,
+    }
+
+
+def test_executive_report_round_trips_a_cached_jsonb_payload() -> None:
+    payload = _executive_report()
+
+    report = ExecutiveReportResponse.model_validate(payload)
+
+    assert report.severity_breakdown.CRITICAL == 1
+    assert report.key_patterns[0].anomaly_type == "FORMULA_INJECTION"
+    assert report.priority_remediation_actions[0].priority == "IMMEDIATE"
+    dumped = report.model_dump(mode="json")
+    assert dumped["job_id"] == payload["job_id"]
+    assert dumped["generated_at"].startswith("2026-11-06T12:00:00")
+    assert ExecutiveReportResponse.model_validate(dumped) == report
+
+
+def test_executive_report_requires_exposure_column_but_allows_null() -> None:
+    assert (
+        ExecutiveReportResponse.model_validate(
+            _executive_report(exposure_column=None)
+        ).exposure_column
+        is None
+    )
+
+    payload = _executive_report()
+    del payload["exposure_column"]
+    with pytest.raises(ValidationError, match="exposure_column"):
+        ExecutiveReportResponse.model_validate(payload)
+
+
+@pytest.mark.parametrize("priority", ["LONG_TERM", "immediate", ""])
+def test_remediation_priority_is_limited_to_the_three_horizons(priority: str) -> None:
+    with pytest.raises(ValidationError, match="priority"):
+        ExecutiveRemediationAction.model_validate(
+            {"priority": priority, "control_area": "AP Controls", "action": "Review approvals."}
+        )
+
+
+def test_key_pattern_rejects_an_unknown_anomaly_type() -> None:
+    pattern = _executive_report()["key_patterns"][0]
+
+    with pytest.raises(ValidationError, match="anomaly_type"):
+        ExecutiveKeyPattern.model_validate({**pattern, "anomaly_type": "FRAUD"})
+
+
+def test_severity_breakdown_requires_all_four_levels() -> None:
+    with pytest.raises(ValidationError, match="LOW"):
+        ExecutiveSeverityBreakdown.model_validate({"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0})
+
+
+def test_executive_report_rejects_unknown_keys() -> None:
+    with pytest.raises(ValidationError, match="unexpected"):
+        ExecutiveReportResponse.model_validate(_executive_report(unexpected=True))
