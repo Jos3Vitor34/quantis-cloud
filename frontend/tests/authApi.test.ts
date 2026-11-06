@@ -118,7 +118,9 @@ describe("authApi", () => {
       "AUDIT_FILE_INVALID",
       "AUDIT_JOB_NOT_FOUND",
       "AUDIT_RATE_LIMITED",
-    ] as const)("keeps the feature 002 error code %s from the shared ErrorResponse", async (code) => {
+      "AUDIT_JOB_NOT_COMPLETED",
+      "AUDIT_REPORT_RATE_LIMITED",
+    ] as const)("keeps the audit error code %s from the shared ErrorResponse", async (code) => {
       fetchMock.mockResolvedValue(
         json({ detail: "Audit request rejected.", error_code: code }, { status: 422 }),
       );

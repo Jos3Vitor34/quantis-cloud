@@ -15,6 +15,11 @@ import type {
   BenfordStatus,
   ColumnInferredType,
   ColumnProfile,
+  ExecutiveKeyPattern,
+  ExecutiveRemediationAction,
+  ExecutiveRemediationPriority,
+  ExecutiveReportResponse,
+  ExecutiveSeverityBreakdown,
 } from "../src/types/audit";
 
 describe("audit types mirror specs/openapi.yaml", () => {
@@ -145,6 +150,60 @@ describe("audit types mirror specs/openapi.yaml", () => {
       total_anomalies: number;
       limit: number;
       offset: number;
+    }>();
+  });
+});
+
+describe("executive report types mirror specs/openapi.yaml (feature 003)", () => {
+  it("remediation priorities are the three horizons", () => {
+    expectTypeOf<ExecutiveRemediationPriority>().toEqualTypeOf<
+      "IMMEDIATE" | "SHORT_TERM" | "MEDIUM_TERM"
+    >();
+  });
+
+  it("ExecutiveSeverityBreakdown counts every severity level", () => {
+    expectTypeOf<ExecutiveSeverityBreakdown>().toEqualTypeOf<{
+      CRITICAL: number;
+      HIGH: number;
+      MEDIUM: number;
+      LOW: number;
+    }>();
+  });
+
+  it("ExecutiveKeyPattern ties a narrative to one anomaly class", () => {
+    expectTypeOf<ExecutiveKeyPattern>().toEqualTypeOf<{
+      anomaly_type: AnomalyType;
+      severity: AnomalySeverity;
+      affected_columns: string[];
+      anomaly_count: number;
+      headline: string;
+      narrative: string;
+      financial_risk_impact: string;
+    }>();
+  });
+
+  it("ExecutiveRemediationAction is a prioritized control action", () => {
+    expectTypeOf<ExecutiveRemediationAction>().toEqualTypeOf<{
+      priority: ExecutiveRemediationPriority;
+      control_area: string;
+      action: string;
+    }>();
+  });
+
+  it("ExecutiveReportResponse is the reconciled synthesis of one job", () => {
+    expectTypeOf<ExecutiveReportResponse>().toEqualTypeOf<{
+      job_id: string;
+      executive_summary: string;
+      total_calculated_financial_exposure: number;
+      exposure_currency: string;
+      exposure_column: string | null;
+      total_anomalies: number;
+      severity_breakdown: ExecutiveSeverityBreakdown;
+      key_patterns: ExecutiveKeyPattern[];
+      priority_remediation_actions: ExecutiveRemediationAction[];
+      model_name: string;
+      is_fallback: boolean;
+      generated_at: string;
     }>();
   });
 });

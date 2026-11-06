@@ -122,3 +122,51 @@ export interface AuditReportResponse {
   limit: number;
   offset: number;
 }
+
+// --- Feature 003: executive financial report (GET /api/v1/audits/{job_id}/executive-report) ---
+
+export type ExecutiveRemediationPriority = "IMMEDIATE" | "SHORT_TERM" | "MEDIUM_TERM";
+
+/** Exact anomaly counts per severity, reconciled with the job's metadata_summary. */
+export interface ExecutiveSeverityBreakdown {
+  CRITICAL: number;
+  HIGH: number;
+  MEDIUM: number;
+  LOW: number;
+}
+
+export interface ExecutiveKeyPattern {
+  anomaly_type: AnomalyType;
+  severity: AnomalySeverity;
+  affected_columns: string[];
+  /** Reconciled with metadata_summary.anomaly_counts_by_type. */
+  anomaly_count: number;
+  headline: string;
+  narrative: string;
+  financial_risk_impact: string;
+}
+
+export interface ExecutiveRemediationAction {
+  priority: ExecutiveRemediationPriority;
+  control_area: string;
+  action: string;
+}
+
+export interface ExecutiveReportResponse {
+  job_id: string;
+  executive_summary: string;
+  /** Computed deterministically by the server, never by the model. */
+  total_calculated_financial_exposure: number;
+  /** ISO currency code, e.g. "USD". */
+  exposure_currency: string;
+  /** Monetary column the exposure was summed over; null when there is none. */
+  exposure_column: string | null;
+  total_anomalies: number;
+  severity_breakdown: ExecutiveSeverityBreakdown;
+  key_patterns: ExecutiveKeyPattern[];
+  priority_remediation_actions: ExecutiveRemediationAction[];
+  /** e.g. "gemini-2.5-flash" or "deterministic-fallback-v1". */
+  model_name: string;
+  is_fallback: boolean;
+  generated_at: string;
+}

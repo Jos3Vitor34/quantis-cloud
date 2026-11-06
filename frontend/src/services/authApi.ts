@@ -26,7 +26,9 @@ const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
   AUDIT_FILE_TOO_LARGE: true,
   AUDIT_FILE_INVALID: true,
   AUDIT_JOB_NOT_FOUND: true,
+  AUDIT_JOB_NOT_COMPLETED: true,
   AUDIT_RATE_LIMITED: true,
+  AUDIT_REPORT_RATE_LIMITED: true,
   VALIDATION_ERROR: true,
 };
 
