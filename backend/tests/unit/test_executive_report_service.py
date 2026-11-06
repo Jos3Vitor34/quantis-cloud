@@ -1,0 +1,958 @@
+"""Unit tests for `executive_report_service` (feature 003, US1, T011). No database, no network.
+
+Covers the deterministic financial exposure (agy's ruling of 2026-11-06: outlier findings on the
+first monetary column only), the Vertex AI call and its post-inference reconciliation, bounded
+retries with fallback, and the deterministic fallback report, including clean audits.
+"""
+
+import json
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import pytest
+from google.genai import errors, types
+from pydantic import ValidationError
+
+from app.core.config import Settings
+from app.models.anomaly import AnomalySeverity, AnomalyType
+from app.schemas.audit import (
+    AuditMetadataSummary,
+    BenfordColumnAnalysis,
+    ColumnProfile,
+    ExecutiveReportResponse,
+)
+from app.services import executive_report_service as service
+from app.services.executive_report_service import (
+    EXECUTIVE_ADVISOR_SYSTEM_PROMPT,
+    FALLBACK_MODEL_NAME,
+    MONETARY_EXCLUSION_TOKENS,
+    MONETARY_TOKENS,
+    AdvisorUnavailableError,
+    FinancialExposure,
+    LLMExecutiveSynthesis,
+    ReportContext,
+    ReportFinding,
+    VertexAIAdvisor,
+    build_advisor_prompt,
+    build_deterministic_fallback_report,
+    compute_financial_exposure,
+    generate_executive_report,
+    infer_currency,
+    reconcile_synthesis,
+    select_exposure_column,
+)
+
+JOB_ID = uuid.UUID("6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f")
+GENERATED_AT = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
+ALL_TYPES: tuple[AnomalyType, ...] = (
+    "BENFORD_VIOLATION",
+    "OUTLIER_IQR",
+    "OUTLIER_MODIFIED_ZSCORE",
+    "DUPLICATE_EXACT",
+    "DUPLICATE_PARTIAL",
+    "FORMULA_INJECTION",
+    "MISSING_VALUE",
+)
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+
+
+# --- Builders ----------------------------------------------------------------------------------
+
+
+def column(
+    name: str, inferred_type: str = "NUMERIC", *, raw_name: str | None = None
+) -> ColumnProfile:
+    numeric = inferred_type == "NUMERIC"
+    return ColumnProfile.model_validate(
+        {
+            "name": name,
+            "raw_name": raw_name if raw_name is not None else name,
+            "inferred_type": inferred_type,
+            "non_null_count": 60,
+            "missing_count": 0,
+            "missing_ratio": 0.0,
+            "unique_count": 60,
+            "mean": 100.0 if numeric else None,
+            "median": 100.0 if numeric else None,
+            "std_dev": 10.0 if numeric else None,
+            "min_value": 1.0 if numeric else None,
+            "max_value": 9000.0 if numeric else None,
+            "iqr": 20.0 if numeric else None,
+            "mad": 5.0 if numeric else None,
+        }
+    )
+
+
+def summary(
+    columns: list[ColumnProfile] | None = None,
+    *,
+    by_type: dict[str, int] | None = None,
+    by_severity: dict[str, int] | None = None,
+    benford_violation_on: str | None = None,
+) -> AuditMetadataSummary:
+    columns = columns if columns is not None else [column("invoice_id", "CATEGORICAL")]
+    by_type = by_type or {}
+    analyses = []
+    if benford_violation_on is not None:
+        analyses.append(
+            BenfordColumnAnalysis(
+                column_name=benford_violation_on,
+                eligible=True,
+                sample_size=362,
+                chi_square=329.93,
+                p_value=0.0,
+                critical_value=15.507,
+                conforms=False,
+                status="VIOLATION",
+                digit_distribution=[],
+            )
+        )
+    return AuditMetadataSummary(
+        sheet_name=None,
+        sanitized_headers=[profile.name for profile in columns],
+        key_columns_used=[],
+        total_detected_anomalies=sum(by_type.values()),
+        persisted_anomaly_count=sum(by_type.values()),
+        anomaly_counts_by_type=by_type,
+        anomaly_counts_by_severity=by_severity or {},
+        columns=columns,
+        benford_analyses=analyses,
+    )
+
+
+def finding(
+    anomaly_type: AnomalyType,
+    *,
+    row_index: int | None = None,
+    column_name: str | None = None,
+    severity: AnomalySeverity = "MEDIUM",
+    observed_value: str = "1",
+    details: dict[str, Any] | None = None,
+) -> ReportFinding:
+    return ReportFinding(
+        anomaly_type=anomaly_type,
+        severity=severity,
+        row_index=row_index,
+        column_name=column_name,
+        observed_value=observed_value,
+        expected_or_threshold="0",
+        details=details,
+    )
+
+
+def outlier(
+    row_index: int | None, value: float, *, kind: AnomalyType = "OUTLIER_IQR", col: str = "amount"
+) -> ReportFinding:
+    return finding(
+        kind,
+        row_index=row_index,
+        column_name=col,
+        observed_value=str(value),
+        details={"value": value},
+    )
+
+
+def context(
+    audit_summary: AuditMetadataSummary, findings: list[ReportFinding] | None = None
+) -> ReportContext:
+    return ReportContext(
+        job_id=JOB_ID,
+        filename="ledger.csv",
+        row_count=63,
+        column_count=len(audit_summary.columns),
+        summary=audit_summary,
+        findings=findings or [],
+    )
+
+
+def ledger_context() -> ReportContext:
+    """Every anomaly class present, as in the two seeded samples taken together."""
+    by_type = {
+        "BENFORD_VIOLATION": 1,
+        "OUTLIER_IQR": 2,
+        "OUTLIER_MODIFIED_ZSCORE": 2,
+        "DUPLICATE_EXACT": 1,
+        "DUPLICATE_PARTIAL": 1,
+        "FORMULA_INJECTION": 1,
+        "MISSING_VALUE": 3,
+    }
+    by_severity = {"CRITICAL": 1, "HIGH": 5, "MEDIUM": 3, "LOW": 2}
+    columns = [
+        column("invoice_id", "CATEGORICAL"),
+        column("vendor_name", "CATEGORICAL"),
+        column("amount"),
+        column("memo", "CATEGORICAL"),
+    ]
+    findings = [
+        finding("FORMULA_INJECTION", row_index=61, column_name="memo", severity="CRITICAL"),
+        finding("BENFORD_VIOLATION", column_name="amount", severity="HIGH"),
+        outlier(55, 98000.0),
+        outlier(55, 98000.0, kind="OUTLIER_MODIFIED_ZSCORE"),
+        outlier(56, -45000.0),
+        outlier(56, -45000.0, kind="OUTLIER_MODIFIED_ZSCORE"),
+        finding("DUPLICATE_EXACT", row_index=62, severity="MEDIUM"),
+        finding("DUPLICATE_PARTIAL", row_index=63, severity="HIGH"),
+        finding("MISSING_VALUE", row_index=58, column_name="vendor_name", severity="LOW"),
+        finding("MISSING_VALUE", row_index=59, column_name="vendor_name", severity="LOW"),
+        finding("MISSING_VALUE", row_index=60, column_name="memo", severity="LOW"),
+    ]
+    audit_summary = summary(
+        columns, by_type=by_type, by_severity=by_severity, benford_violation_on="amount"
+    )
+    return context(audit_summary, findings)
+
+
+def settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "ENV": "local",
+        "DATABASE_URL": "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis",
+        "JWT_SECRET_KEY": "x" * 48,
+        "VERTEX_AI_ENABLED": True,
+        "GCP_PROJECT_ID": "quantis-test",
+    }
+    values.update(overrides)
+    return Settings(**values)
+
+
+# --- (1) Deterministic financial exposure ------------------------------------------------------
+
+
+@pytest.mark.parametrize("token", sorted(MONETARY_TOKENS))
+def test_every_monetary_token_marks_a_numeric_column_as_monetary(token: str) -> None:
+    columns = [column("invoice_id", "CATEGORICAL"), column(f"line_{token}")]
+
+    selected = select_exposure_column(columns)
+
+    assert selected is not None
+    assert selected.name == f"line_{token}"
+
+
+def test_the_monetary_token_set_is_the_ruled_one() -> None:
+    assert {
+        "amount", "total", "price", "cost", "balance", "payment", "usd", "eur", "gbp", "brl",
+        "revenue", "expense", "debit", "credit", "net", "gross", "fee", "value", "claim",
+    } == MONETARY_TOKENS  # fmt: skip
+    assert {
+        "id", "uuid", "code", "number", "num", "no", "sku", "email", "date", "time", "dt",
+        "timestamp", "period", "year", "month", "day",
+    } == MONETARY_EXCLUSION_TOKENS  # fmt: skip
+
+
+@pytest.mark.parametrize("token", sorted(MONETARY_EXCLUSION_TOKENS))
+def test_an_exclusion_token_disqualifies_a_monetary_header(token: str) -> None:
+    assert select_exposure_column([column(f"amount_{token}")]) is None
+
+
+@pytest.mark.parametrize(
+    "header",
+    ["invoice_amount", "amount_due", "po_total", "posted_balance", "claim_amount", "InvoiceAmount"],
+)
+def test_entity_and_state_modifiers_are_allowed_beside_a_monetary_token(header: str) -> None:
+    selected = select_exposure_column([column(header)])
+
+    assert selected is not None
+    assert selected.name == header
+
+
+@pytest.mark.parametrize("header", ["amountdue", "discounted", "networth_id", "netid"])
+def test_tokens_match_whole_words_not_substrings(header: str) -> None:
+    # `_HEADER_TOKEN` splits on case and separators: "amountdue" is one token, not "amount".
+    assert select_exposure_column([column(header)]) is None
+
+
+def test_only_numeric_columns_qualify() -> None:
+    columns = [column("amount_text", "CATEGORICAL"), column("posted_amount", "DATETIME")]
+
+    assert select_exposure_column(columns) is None
+
+
+def test_the_first_qualifying_column_from_the_left_is_selected() -> None:
+    columns = [
+        column("invoice_id", "CATEGORICAL"),
+        column("tax_amount"),
+        column("gross_total"),
+        column("net_value"),
+    ]
+
+    selected = select_exposure_column(columns)
+
+    assert selected is not None
+    assert selected.name == "tax_amount"
+
+
+def test_exposure_sums_outliers_on_the_exposure_column_once_per_row() -> None:
+    audit_summary = summary([column("invoice_id", "CATEGORICAL"), column("amount"), column("qty")])
+    findings = [
+        outlier(5, 1000.0),
+        outlier(5, 1000.0, kind="OUTLIER_MODIFIED_ZSCORE"),  # same row: counted once
+        outlier(7, -250.0, kind="OUTLIER_MODIFIED_ZSCORE"),  # magnitude
+        outlier(9, 777.0, col="qty"),  # another column
+        outlier(None, 5000.0),  # not row-level
+        finding("DUPLICATE_EXACT", row_index=11),  # carries no amount
+        finding("DUPLICATE_PARTIAL", row_index=12),
+        finding("MISSING_VALUE", row_index=13, column_name="amount"),
+    ]
+
+    exposure = compute_financial_exposure(audit_summary, findings)
+
+    assert exposure == FinancialExposure(amount=1250.0, currency="USD", column="amount")
+
+
+def test_a_duplicate_row_counts_only_through_its_outlier_finding() -> None:
+    audit_summary = summary([column("amount")])
+    findings = [finding("DUPLICATE_EXACT", row_index=4), outlier(4, 300.0)]
+
+    assert compute_financial_exposure(audit_summary, findings).amount == 300.0
+
+
+def test_the_amount_comes_from_details_value_before_the_observed_text() -> None:
+    audit_summary = summary([column("amount")])
+    findings = [
+        finding(
+            "OUTLIER_IQR",
+            row_index=1,
+            column_name="amount",
+            observed_value="$9,999.00",
+            details={"value": 120.0, "q1": 1.0},
+        )
+    ]
+
+    assert compute_financial_exposure(audit_summary, findings).amount == 120.0
+
+
+@pytest.mark.parametrize(
+    ("details", "observed", "expected"),
+    [
+        pytest.param(None, "$1,234.50", 1234.5, id="no-details"),
+        pytest.param({}, "(2,000.25)", 2000.25, id="empty-details"),
+        pytest.param({"q1": 1.0}, "-75.5", 75.5, id="no-value-key"),
+        pytest.param(None, "not a number", 0.0, id="unparseable"),
+    ],
+)
+def test_the_observed_text_is_parsed_when_details_has_no_value(
+    details: dict[str, Any] | None, observed: str, expected: float
+) -> None:
+    audit_summary = summary([column("amount")])
+    findings = [
+        finding(
+            "OUTLIER_IQR",
+            row_index=1,
+            column_name="amount",
+            observed_value=observed,
+            details=details,
+        )
+    ]
+
+    assert compute_financial_exposure(audit_summary, findings).amount == expected
+
+
+def test_exposure_is_rounded_to_cents() -> None:
+    audit_summary = summary([column("amount")])
+
+    exposure = compute_financial_exposure(audit_summary, [outlier(1, 1.004), outlier(2, 2.003)])
+
+    assert exposure.amount == 3.01
+
+
+def test_a_clean_audit_keeps_its_monetary_column_with_zero_exposure() -> None:
+    audit_summary = summary([column("invoice_id", "CATEGORICAL"), column("amount_eur")])
+
+    exposure = compute_financial_exposure(audit_summary, [])
+
+    assert exposure == FinancialExposure(amount=0.0, currency="EUR", column="amount_eur")
+
+
+def test_without_a_monetary_column_there_is_no_exposure() -> None:
+    audit_summary = summary([column("invoice_id", "CATEGORICAL"), column("quantity")])
+
+    exposure = compute_financial_exposure(audit_summary, [outlier(3, 500.0, col="quantity")])
+
+    assert exposure == FinancialExposure(amount=0.0, currency="USD", column=None)
+
+
+@pytest.mark.parametrize(
+    ("name", "raw_name", "currency"),
+    [
+        ("amount_usd", "amount_usd", "USD"),
+        ("amount_eur", "Amount EUR", "EUR"),
+        ("gbp_total", "GBP Total", "GBP"),
+        ("valor_brl", "Valor BRL", "BRL"),
+        ("amount", "Amount (€)", "EUR"),
+        ("amount", "Amount (£)", "GBP"),
+        ("amount", "Amount (R$)", "BRL"),
+        ("net_value", "Net Value", "USD"),
+    ],
+)
+def test_the_currency_is_inferred_from_the_exposure_column_header(
+    name: str, raw_name: str, currency: str
+) -> None:
+    assert infer_currency(column(name, raw_name=raw_name)) == currency
+
+
+def test_without_a_column_the_currency_is_usd() -> None:
+    assert infer_currency(None) == "USD"
+
+
+# --- (2) Vertex AI invocation and reconciliation -----------------------------------------------
+
+
+class FakeModels:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self.outcomes = list(outcomes)
+        self.calls: list[dict[str, Any]] = []
+
+    def generate_content(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return types.GenerateContentResponse.model_validate(
+            {"candidates": [{"content": {"role": "model", "parts": [{"text": outcome}]}}]}
+        )
+
+
+class FakeClient:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self.models = FakeModels(outcomes)
+
+
+def llm_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "executive_summary": "The ledger shows a material formula injection and duplicate risk.",
+        "total_anomalies": 11,
+        "severity_breakdown": {"CRITICAL": 1, "HIGH": 5, "MEDIUM": 3, "LOW": 2},
+        "key_patterns": [
+            {
+                "anomaly_type": "OUTLIER_IQR",
+                "severity": "HIGH",
+                "affected_columns": ["amount"],
+                "anomaly_count": 2,
+                "headline": "Extreme payment spikes",
+                "narrative": "Two payments sit far outside the ledger's interquartile fences.",
+                "financial_risk_impact": "Possible overpayment.",
+            }
+        ],
+        "priority_remediation_actions": [
+            {
+                "priority": "IMMEDIATE",
+                "control_area": "Accounts Payable Approval Controls",
+                "action": "Review and approve both outlier payments before release.",
+            }
+        ],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def advisor_for(
+    outcomes: list[Any], *, sleeps: list[float] | None = None, **setting_overrides: Any
+) -> tuple[VertexAIAdvisor, FakeClient]:
+    client = FakeClient(outcomes)
+    recorded = sleeps if sleeps is not None else []
+    advisor = VertexAIAdvisor(
+        settings(**setting_overrides),
+        client_factory=lambda _: client,
+        sleep=recorded.append,
+        jitter=lambda: 0.0,
+    )
+    return advisor, client
+
+
+def test_the_advisor_calls_gemini_with_the_deterministic_configuration() -> None:
+    advisor, client = advisor_for([json.dumps(llm_payload())])
+
+    synthesis = advisor.synthesize("prompt text")
+
+    assert isinstance(synthesis, LLMExecutiveSynthesis)
+    [call] = client.models.calls
+    assert call["model"] == "gemini-2.5-flash"
+    assert call["contents"] == "prompt text"
+    config: types.GenerateContentConfig = call["config"]
+    assert config.temperature == 0.0
+    assert config.top_p == 0.95
+    assert config.max_output_tokens == 2048
+    assert config.response_mime_type == "application/json"
+    assert config.response_schema is LLMExecutiveSynthesis
+    assert config.system_instruction == EXECUTIVE_ADVISOR_SYSTEM_PROMPT
+
+
+def test_the_advisor_uses_the_configured_model_name() -> None:
+    advisor, client = advisor_for(
+        [json.dumps(llm_payload())], VERTEX_MODEL_NAME="gemini-2.5-flash-lite"
+    )
+
+    advisor.synthesize("prompt")
+
+    assert client.models.calls[0]["model"] == "gemini-2.5-flash-lite"
+
+
+def test_the_vertex_client_targets_the_project_with_the_attempt_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    created: list[dict[str, Any]] = []
+    monkeypatch.setattr(service.genai, "Client", lambda **kwargs: created.append(kwargs))
+
+    service.build_vertex_client(settings(GCP_PROJECT_ID="quantis-prod", GCP_LOCATION="us-central1"))
+
+    [kwargs] = created
+    assert (kwargs["vertexai"], kwargs["project"], kwargs["location"]) == (
+        True,
+        "quantis-prod",
+        "us-central1",
+    )
+    http_options: types.HttpOptions = kwargs["http_options"]
+    assert http_options.timeout == 15_000  # milliseconds
+
+
+def test_the_llm_schema_enforces_the_data_model_bounds() -> None:
+    LLMExecutiveSynthesis.model_validate(llm_payload())
+    invalid = [
+        llm_payload(executive_summary="Too short."),
+        llm_payload(executive_summary="x" * 4001),
+        llm_payload(priority_remediation_actions=[]),
+        llm_payload(
+            priority_remediation_actions=llm_payload()["priority_remediation_actions"] * 11
+        ),
+        llm_payload(key_patterns=llm_payload()["key_patterns"] * 11),
+        llm_payload(key_patterns=[{**llm_payload()["key_patterns"][0], "headline": "Hi"}]),
+        llm_payload(key_patterns=[{**llm_payload()["key_patterns"][0], "anomaly_count": 0}]),
+        llm_payload(key_patterns=[{**llm_payload()["key_patterns"][0], "narrative": "x" * 1501}]),
+        llm_payload(
+            key_patterns=[{**llm_payload()["key_patterns"][0], "financial_risk_impact": "x" * 501}]
+        ),
+        llm_payload(
+            priority_remediation_actions=[
+                {"priority": "LATER", "control_area": "Payables", "action": "Review the payments."}
+            ]
+        ),
+        llm_payload(
+            priority_remediation_actions=[
+                {"priority": "IMMEDIATE", "control_area": "AP", "action": "Review the payments."}
+            ]
+        ),
+    ]
+    for payload in invalid:
+        with pytest.raises(ValidationError):
+            LLMExecutiveSynthesis.model_validate(payload)
+
+
+def test_hallucinated_counts_are_overwritten_from_the_metadata_summary() -> None:
+    ctx = ledger_context()
+    exposure = compute_financial_exposure(ctx.summary, ctx.findings)
+    hallucinated = LLMExecutiveSynthesis.model_validate(
+        llm_payload(
+            total_anomalies=999,
+            severity_breakdown={"CRITICAL": 40, "HIGH": 0, "MEDIUM": 0, "LOW": 0},
+            key_patterns=[
+                {**llm_payload()["key_patterns"][0], "anomaly_count": 77},
+                {
+                    **llm_payload()["key_patterns"][0],
+                    "anomaly_type": "MISSING_VALUE",
+                    "anomaly_count": 1,
+                    "affected_columns": ["vendor_name", "approver_signature"],
+                },
+            ],
+        )
+    )
+
+    report = reconcile_synthesis(
+        hallucinated, ctx, exposure, model_name="gemini-2.5-flash", generated_at=GENERATED_AT
+    )
+
+    assert report.total_anomalies == 11
+    assert report.severity_breakdown.model_dump() == {
+        "CRITICAL": 1,
+        "HIGH": 5,
+        "MEDIUM": 3,
+        "LOW": 2,
+    }
+    assert [(p.anomaly_type, p.anomaly_count) for p in report.key_patterns] == [
+        ("OUTLIER_IQR", 2),
+        ("MISSING_VALUE", 3),
+    ]
+    # A column the dataset does not have is dropped from the pattern.
+    assert report.key_patterns[1].affected_columns == ["vendor_name"]
+
+
+def test_patterns_for_anomaly_classes_absent_from_the_summary_are_dropped() -> None:
+    ctx = context(summary([column("amount")], by_type={"OUTLIER_IQR": 2}))
+    synthesis = LLMExecutiveSynthesis.model_validate(
+        llm_payload(
+            key_patterns=[
+                {**llm_payload()["key_patterns"][0], "anomaly_type": "FORMULA_INJECTION"},
+                llm_payload()["key_patterns"][0],
+            ]
+        )
+    )
+
+    report = reconcile_synthesis(
+        synthesis,
+        ctx,
+        compute_financial_exposure(ctx.summary, ctx.findings),
+        model_name="gemini-2.5-flash",
+        generated_at=GENERATED_AT,
+    )
+
+    assert [p.anomaly_type for p in report.key_patterns] == ["OUTLIER_IQR"]
+
+
+def test_the_reconciled_report_carries_the_deterministic_exposure_and_attribution() -> None:
+    ctx = ledger_context()
+    exposure = FinancialExposure(amount=143000.0, currency="USD", column="amount")
+    synthesis = LLMExecutiveSynthesis.model_validate(llm_payload())
+
+    report = reconcile_synthesis(
+        synthesis, ctx, exposure, model_name="gemini-2.5-flash", generated_at=GENERATED_AT
+    )
+
+    assert report.job_id == JOB_ID
+    assert report.executive_summary == synthesis.executive_summary
+    assert (
+        report.total_calculated_financial_exposure,
+        report.exposure_currency,
+        report.exposure_column,
+    ) == (143000.0, "USD", "amount")
+    assert (report.model_name, report.is_fallback, report.generated_at) == (
+        "gemini-2.5-flash",
+        False,
+        GENERATED_AT,
+    )
+    assert report.priority_remediation_actions[0].priority == "IMMEDIATE"
+
+
+def test_generation_returns_the_reconciled_vertex_report() -> None:
+    ctx = ledger_context()
+    advisor, client = advisor_for([json.dumps(llm_payload(total_anomalies=4))])
+
+    report = generate_executive_report(ctx, settings(), advisor=advisor, now=lambda: GENERATED_AT)
+
+    assert len(client.models.calls) == 1
+    assert (report.is_fallback, report.model_name) == (False, "gemini-2.5-flash")
+    assert report.total_anomalies == 11
+    assert report.total_calculated_financial_exposure == 143000.0
+    assert report.generated_at == GENERATED_AT
+
+
+def test_the_prompt_carries_the_deterministic_figures_but_no_raw_rows() -> None:
+    ctx = ledger_context()
+    exposure = compute_financial_exposure(ctx.summary, ctx.findings)
+
+    prompt = build_advisor_prompt(ctx, exposure)
+
+    assert '"total_detected_anomalies": 11' in prompt
+    assert '"total_calculated_financial_exposure": 143000.0' in prompt
+    assert '"exposure_column": "amount"' in prompt
+    assert '"OUTLIER_IQR": 2' in prompt
+    assert "VIOLATION" in prompt  # the Benford result
+    assert "ledger.csv" in prompt
+    # Findings, never raw spreadsheet rows; the column profiles' statistics are not row data.
+    assert '"row_index": 61' in prompt
+
+
+def test_the_prompt_lists_at_most_the_top_findings() -> None:
+    audit_summary = summary([column("amount")], by_type={"MISSING_VALUE": 200})
+    findings = [
+        finding("MISSING_VALUE", row_index=row, column_name="amount", severity="LOW")
+        for row in range(1, 201)
+    ]
+
+    prompt = build_advisor_prompt(
+        context(audit_summary, findings), FinancialExposure(0.0, "USD", None)
+    )
+
+    assert '"row_index": 1,' in prompt
+    assert f'"row_index": {service.PROMPT_FINDINGS_LIMIT},' in prompt
+    assert f'"row_index": {service.PROMPT_FINDINGS_LIMIT + 1},' not in prompt
+
+
+# --- (3) Bounded backoff and fallback ----------------------------------------------------------
+
+
+def rate_limited() -> errors.APIError:
+    return errors.ClientError(
+        429,
+        {"error": {"code": 429, "message": "Resource exhausted.", "status": "RESOURCE_EXHAUSTED"}},
+    )
+
+
+def unavailable() -> errors.APIError:
+    return errors.ServerError(
+        503, {"error": {"code": 503, "message": "Unavailable.", "status": "UNAVAILABLE"}}
+    )
+
+
+def bad_request() -> errors.APIError:
+    return errors.ClientError(
+        400, {"error": {"code": 400, "message": "Bad request.", "status": "INVALID_ARGUMENT"}}
+    )
+
+
+@pytest.mark.parametrize(
+    "transient",
+    [
+        pytest.param(rate_limited, id="429"),
+        pytest.param(unavailable, id="503"),
+        pytest.param(lambda: httpx.ReadTimeout("timed out"), id="timeout"),
+    ],
+)
+def test_transient_errors_are_retried_with_exponential_backoff(
+    transient: Callable[[], BaseException],
+) -> None:
+    sleeps: list[float] = []
+    advisor, client = advisor_for(
+        [transient(), transient(), json.dumps(llm_payload())], sleeps=sleeps
+    )
+
+    synthesis = advisor.synthesize("prompt")
+
+    assert synthesis.total_anomalies == 11
+    assert len(client.models.calls) == 3
+    assert sleeps == [0.5, 1.0]
+
+
+def test_backoff_adds_jitter() -> None:
+    sleeps: list[float] = []
+    client = FakeClient([rate_limited(), json.dumps(llm_payload())])
+    advisor = VertexAIAdvisor(
+        settings(), client_factory=lambda _: client, sleep=sleeps.append, jitter=lambda: 0.2
+    )
+
+    advisor.synthesize("prompt")
+
+    assert sleeps == [0.7]
+
+
+def test_the_default_jitter_is_bounded() -> None:
+    for _ in range(200):
+        assert 0.0 <= service.default_jitter() < service.BACKOFF_MAX_JITTER_SECONDS
+
+
+def test_retries_stop_after_vertex_max_retries_attempts() -> None:
+    sleeps: list[float] = []
+    advisor, client = advisor_for([unavailable() for _ in range(5)], sleeps=sleeps)
+
+    with pytest.raises(AdvisorUnavailableError):
+        advisor.synthesize("prompt")
+
+    assert len(client.models.calls) == 3
+    assert sleeps == [0.5, 1.0]
+
+
+def test_vertex_max_retries_bounds_the_attempts() -> None:
+    advisor, client = advisor_for([rate_limited() for _ in range(5)], VERTEX_MAX_RETRIES=1)
+
+    with pytest.raises(AdvisorUnavailableError):
+        advisor.synthesize("prompt")
+
+    assert len(client.models.calls) == 1
+
+
+def test_a_non_transient_error_is_not_retried() -> None:
+    sleeps: list[float] = []
+    advisor, client = advisor_for([bad_request(), json.dumps(llm_payload())], sleeps=sleeps)
+
+    with pytest.raises(AdvisorUnavailableError):
+        advisor.synthesize("prompt")
+
+    assert (len(client.models.calls), sleeps) == (1, [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("not json", id="malformed"),
+        pytest.param(json.dumps(llm_payload(executive_summary="Too short.")), id="out-of-bounds"),
+        pytest.param("", id="empty"),
+    ],
+)
+def test_an_invalid_model_output_falls_back_without_retrying(text: str) -> None:
+    advisor, client = advisor_for([text, json.dumps(llm_payload())])
+
+    with pytest.raises(AdvisorUnavailableError):
+        advisor.synthesize("prompt")
+
+    assert len(client.models.calls) == 1
+
+
+def test_exhausted_retries_degrade_to_the_deterministic_fallback() -> None:
+    ctx = ledger_context()
+    advisor, client = advisor_for([rate_limited() for _ in range(3)])
+
+    report = generate_executive_report(ctx, settings(), advisor=advisor, now=lambda: GENERATED_AT)
+
+    assert len(client.models.calls) == 3
+    assert (report.is_fallback, report.model_name) == (True, FALLBACK_MODEL_NAME)
+    assert report.total_anomalies == 11
+    assert report.generated_at == GENERATED_AT
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"VERTEX_AI_ENABLED": False}, id="disabled"),
+        pytest.param({"GCP_PROJECT_ID": ""}, id="no-project"),
+    ],
+)
+def test_without_vertex_ai_configured_the_fallback_is_used_without_a_client(
+    overrides: dict[str, Any],
+) -> None:
+    def no_client(_: Settings) -> Any:
+        raise AssertionError("Vertex AI must not be called")
+
+    advisor = VertexAIAdvisor(settings(**overrides), client_factory=no_client)
+
+    report = generate_executive_report(
+        ledger_context(), settings(**overrides), advisor=advisor, now=lambda: GENERATED_AT
+    )
+
+    assert (report.is_fallback, report.model_name) == (True, FALLBACK_MODEL_NAME)
+
+
+def test_generation_defaults_to_the_current_utc_time() -> None:
+    before = datetime.now(UTC)
+
+    report = generate_executive_report(ledger_context(), settings(VERTEX_AI_ENABLED=False))
+
+    assert before <= report.generated_at <= datetime.now(UTC)
+    assert report.generated_at.tzinfo is not None
+
+
+# --- Deterministic fallback report -------------------------------------------------------------
+
+
+def fallback(ctx: ReportContext) -> ExecutiveReportResponse:
+    return build_deterministic_fallback_report(
+        ctx, compute_financial_exposure(ctx.summary, ctx.findings), generated_at=GENERATED_AT
+    )
+
+
+def test_the_fallback_reports_every_anomaly_class_present() -> None:
+    report = fallback(ledger_context())
+
+    assert {p.anomaly_type for p in report.key_patterns} == set(ALL_TYPES)
+    counts = ledger_context().summary.anomaly_counts_by_type
+    for pattern in report.key_patterns:
+        assert pattern.anomaly_count == counts[pattern.anomaly_type]
+    assert (report.is_fallback, report.model_name) == (True, FALLBACK_MODEL_NAME)
+    assert report.total_anomalies == 11
+    assert report.severity_breakdown.model_dump() == {
+        "CRITICAL": 1,
+        "HIGH": 5,
+        "MEDIUM": 3,
+        "LOW": 2,
+    }
+    assert report.total_calculated_financial_exposure == 143000.0
+    assert (report.exposure_column, report.exposure_currency) == ("amount", "USD")
+
+
+@pytest.mark.parametrize("anomaly_type", ALL_TYPES)
+def test_the_fallback_describes_each_anomaly_class_on_its_own(anomaly_type: AnomalyType) -> None:
+    columns = [column("invoice_id", "CATEGORICAL"), column("amount")]
+    ctx = context(
+        summary(columns, by_type={anomaly_type: 3}, by_severity={"MEDIUM": 3}),
+        [finding(anomaly_type, row_index=4, column_name="amount", severity="MEDIUM")],
+    )
+
+    report = fallback(ctx)
+
+    [pattern] = report.key_patterns
+    assert (pattern.anomaly_type, pattern.anomaly_count) == (anomaly_type, 3)
+    assert pattern.severity == "MEDIUM"
+    assert report.priority_remediation_actions
+
+
+def test_fallback_patterns_take_the_highest_persisted_severity_and_columns() -> None:
+    ctx = context(
+        summary(
+            [column("vendor_name", "CATEGORICAL"), column("memo", "CATEGORICAL")],
+            by_type={"MISSING_VALUE": 3},
+        ),
+        [
+            finding("MISSING_VALUE", row_index=1, column_name="memo", severity="LOW"),
+            finding("MISSING_VALUE", row_index=2, column_name="vendor_name", severity="MEDIUM"),
+            finding("MISSING_VALUE", row_index=3, column_name="memo", severity="LOW"),
+        ],
+    )
+
+    [pattern] = fallback(ctx).key_patterns
+
+    assert pattern.severity == "MEDIUM"
+    assert pattern.affected_columns == ["memo", "vendor_name"]
+
+
+def test_fallback_patterns_are_ordered_by_severity() -> None:
+    report = fallback(ledger_context())
+
+    ranks = [SEVERITIES.index(p.severity) for p in report.key_patterns]
+    assert ranks == sorted(ranks)
+
+
+def test_the_fallback_narrative_fits_the_llm_bounds() -> None:
+    report = fallback(ledger_context())
+
+    LLMExecutiveSynthesis.model_validate(
+        {
+            "executive_summary": report.executive_summary,
+            "total_anomalies": report.total_anomalies,
+            "severity_breakdown": report.severity_breakdown.model_dump(),
+            "key_patterns": [p.model_dump() for p in report.key_patterns],
+            "priority_remediation_actions": [
+                a.model_dump() for a in report.priority_remediation_actions
+            ],
+        }
+    )
+
+
+def test_the_fallback_puts_formula_injection_first_for_immediate_action() -> None:
+    report = fallback(ledger_context())
+
+    assert report.priority_remediation_actions[0].priority == "IMMEDIATE"
+    priorities = [a.priority for a in report.priority_remediation_actions]
+    order = ["IMMEDIATE", "SHORT_TERM", "MEDIUM_TERM"]
+    assert priorities == sorted(priorities, key=order.index)
+    assert len({a.control_area for a in report.priority_remediation_actions}) == len(priorities)
+
+
+def test_the_fallback_summary_quotes_the_exposure_and_counts() -> None:
+    report = fallback(ledger_context())
+
+    assert "11" in report.executive_summary
+    assert "143,000.00" in report.executive_summary
+    assert "USD" in report.executive_summary
+
+
+def test_the_fallback_is_deterministic() -> None:
+    assert fallback(ledger_context()) == fallback(ledger_context())
+
+
+# --- (4) Clean audits --------------------------------------------------------------------------
+
+
+def test_a_clean_audit_gets_an_attestation_without_invented_risks() -> None:
+    ctx = context(summary([column("invoice_id", "CATEGORICAL"), column("amount")]))
+
+    report = fallback(ctx)
+
+    assert report.total_anomalies == 0
+    assert report.severity_breakdown.model_dump() == dict.fromkeys(SEVERITIES, 0)
+    assert report.key_patterns == []
+    assert (report.total_calculated_financial_exposure, report.exposure_column) == (0.0, "amount")
+    assert "no anomalies" in report.executive_summary.lower()
+    assert "63" in report.executive_summary  # the dataset volume
+    assert len(report.priority_remediation_actions) == 1
+    assert report.priority_remediation_actions[0].priority == "MEDIUM_TERM"
+
+
+def test_a_clean_audit_with_vertex_ai_still_reports_zero_counts() -> None:
+    ctx = context(summary([column("amount")]))
+    advisor, _ = advisor_for([json.dumps(llm_payload())])
+
+    report = generate_executive_report(ctx, settings(), advisor=advisor, now=lambda: GENERATED_AT)
+
+    assert report.total_anomalies == 0
+    assert report.severity_breakdown.model_dump() == dict.fromkeys(SEVERITIES, 0)
+    assert report.key_patterns == []
+    assert report.total_calculated_financial_exposure == 0.0
