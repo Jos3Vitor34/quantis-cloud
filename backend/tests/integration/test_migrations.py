@@ -168,7 +168,7 @@ def _audit_schema(conn: Connection) -> dict[str, Any]:
 def test_upgrade_creates_audit_jobs_and_anomalies(
     scratch_database_url: str, alembic_config: Config
 ) -> None:
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, "0002")
 
     schema = _inspect_database(scratch_database_url, _audit_schema)
 
@@ -206,6 +206,44 @@ def test_upgrade_creates_audit_jobs_and_anomalies(
     assert schema["jobs_columns"]["key_columns"]["nullable"] is True
     assert "ck_audit_jobs_sample_ownership" in schema["jobs_checks"]
     assert {"ck_anomalies_anomaly_type", "ck_anomalies_severity"} <= schema["anomaly_checks"]
+
+
+FEATURE_003_COLUMNS = {"executive_report", "executive_report_generated_at", "export_storage_key"}
+HEAD_REVISION = "0003_exec_report_export"
+
+
+def test_upgrade_adds_the_executive_report_and_export_columns(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "head")
+
+    schema = _inspect_database(scratch_database_url, _audit_schema)
+    columns = schema["jobs_columns"]
+
+    assert schema["version"] == HEAD_REVISION
+    assert columns["executive_report"]["type"].__class__.__name__ == "JSONB"
+    assert columns["executive_report_generated_at"]["type"].timezone is True
+    assert columns["export_storage_key"]["type"].length == 512
+    for name in FEATURE_003_COLUMNS:
+        assert columns[name]["nullable"] is True, name
+        assert columns[name]["default"] is None, name
+
+
+def test_downgrade_to_0002_drops_only_the_feature_003_columns(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0002")
+    before = _inspect_database(scratch_database_url, _audit_schema)
+    command.upgrade(alembic_config, "head")
+
+    command.downgrade(alembic_config, "0002")
+
+    after = _inspect_database(scratch_database_url, _audit_schema)
+    assert after["version"] == "0002"
+    assert not FEATURE_003_COLUMNS & set(after["jobs_columns"])
+    assert set(after["jobs_columns"]) == set(before["jobs_columns"])
+    assert set(after["jobs_indexes"]) == set(before["jobs_indexes"])
+    assert after["jobs_checks"] == before["jobs_checks"]
 
 
 def test_downgrade_to_0001_removes_only_the_audit_tables(
