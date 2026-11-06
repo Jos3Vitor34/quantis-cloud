@@ -159,7 +159,10 @@ def test_decode_rejects_a_non_access_token_type() -> None:
 
 
 def test_decode_rejects_unsigned_alg_none_tokens() -> None:
-    unsigned = jwt.encode(_valid_payload(), key=None, algorithm="none")
+    # PyJWT's "none" algorithm takes "" as no key (None no longer type-checks once cryptography,
+    # a google-auth dependency, makes PyJWT's key annotations concrete).
+    unsigned = jwt.encode(_valid_payload(), key="", algorithm="none")
+    assert unsigned.endswith(".")  # header.payload. with an empty signature
 
     with pytest.raises(TokenInvalidError):
         decode_access_token(unsigned)
