@@ -12,13 +12,14 @@ uploaded job is already audited when the upload response arrives.
 
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -26,7 +27,7 @@ from app.core.security import create_access_token, decode_access_token
 from app.models import AuditJob, User
 from app.models.audit_job import AuditJobStatus
 from app.schemas.audit import AuditMetadataSummary, ExecutiveReportResponse
-from app.services import audit_service
+from app.services import audit_service, executive_report_service
 from tests.utils import build_app
 
 AUDITS_PATH = "/api/v1/audits"
@@ -622,3 +623,97 @@ async def test_another_tenants_unfinished_job_is_not_found_rather_than_not_compl
     response = await get_report(client, intruder, job_id)
 
     assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+# Review fixes: concurrent first requests and stale cache payloads ------------------------------
+
+
+async def test_a_report_cached_while_waiting_for_the_worker_is_served_without_a_generation(
+    limited_client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    # Two first requests (two tabs, or React StrictMode's double effect) both miss the cache;
+    # the second waits for the worker slot while the first generates and caches the report.
+    token = await standard_token(limited_client)
+    job_id = await upload(limited_client, token)
+    cached = {
+        **ExecutiveReportResponse.model_validate(
+            await generated_report(limited_client, token, await upload(limited_client, token))
+        ).model_dump(mode="json"),
+        "job_id": job_id,
+        "executive_summary": "Written by the request that won the race.",
+    }
+    held_a_transaction: list[bool] = []
+
+    @asynccontextmanager
+    async def slot_after_another_request() -> AsyncIterator[None]:
+        held_a_transaction.append(db_session.in_transaction())
+        await db_session.execute(
+            update(AuditJob)
+            .where(AuditJob.id == uuid.UUID(job_id))
+            .values(
+                executive_report=cached,
+                executive_report_generated_at=datetime.fromisoformat(cached["generated_at"]),
+            )
+        )
+        await db_session.commit()
+        yield
+
+    def no_generation(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the report must not be generated twice")
+
+    third = await upload(limited_client, token)
+    # Scoped, so the db_session fixture's own patches stay in place.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(audit_service, "worker_slot", slot_after_another_request)
+        patch.setattr(executive_report_service, "generate_executive_report", no_generation)
+
+        report = await generated_report(limited_client, token, job_id)
+
+    assert report == cached
+    # The request released its connection before waiting for the slot.
+    assert held_a_transaction == [False]
+    # Its token was refunded: one generation is still left in the budget of two.
+    assert (await get_report(limited_client, token, third)).status_code == 200
+
+
+async def test_a_forced_regeneration_does_not_reuse_a_report_cached_meanwhile(
+    client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    first = await generated_report(client, token, job_id)
+    real_slot = audit_service.worker_slot
+
+    @asynccontextmanager
+    async def slot_after_another_request() -> AsyncIterator[None]:
+        await db_session.execute(
+            update(AuditJob)
+            .where(AuditJob.id == uuid.UUID(job_id))
+            .values(executive_report={**first, "executive_summary": "Another request's report."})
+        )
+        await db_session.commit()
+        async with real_slot():
+            yield
+
+    monkeypatch.setattr(audit_service, "worker_slot", slot_after_another_request)
+
+    forced = await generated_report(client, token, job_id, force=True)
+
+    assert forced["executive_summary"] != "Another request's report."
+    assert parse_generated_at(forced) > parse_generated_at(first)
+    assert (await stored_job(db_session, job_id)).executive_report == forced
+
+
+async def test_a_cached_payload_that_no_longer_validates_is_regenerated(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    job = await stored_job(db_session, job_id)
+    job.executive_report = {"executive_summary": "an older shape of the report"}
+    await db_session.commit()
+
+    report = await generated_report(client, token, job_id)
+
+    ExecutiveReportResponse.model_validate(report)
+    assert (await stored_job(db_session, job_id)).executive_report == report

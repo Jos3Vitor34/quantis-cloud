@@ -65,6 +65,12 @@ class SlidingWindowRateLimiter:
         hits.append(now)
         return None
 
+    def refund(self, key: str) -> None:
+        """Give back the newest recorded hit, e.g. for work that turned out to be unneeded."""
+        hits = self._hits.get(key)
+        if hits:
+            hits.pop()
+
     def _expire(self, hits: deque[float], now: float) -> None:
         while hits and hits[0] <= now - self._window:
             hits.popleft()
@@ -95,12 +101,15 @@ def resolve_client_ip(request: Request) -> str:
     return request.client.host if request.client else UNKNOWN_CLIENT
 
 
+def _client_key(request: Request) -> str:
+    return hash_client_ip(resolve_client_ip(request), secret=get_settings().JWT_SECRET_KEY)
+
+
 def _enforce(
     request: Request, limiter: SlidingWindowRateLimiter, *, error_code: ErrorCode, detail: str
 ) -> None:
     """429 + `Retry-After` once the client's budget on `limiter` is spent."""
-    key = hash_client_ip(resolve_client_ip(request), secret=get_settings().JWT_SECRET_KEY)
-    retry_after = limiter.hit(key)
+    retry_after = limiter.hit(_client_key(request))
     if retry_after is not None:
         raise AuthError(
             error_code,
@@ -166,3 +175,8 @@ def check_executive_report_rate_limit(request: Request) -> None:
         error_code=ErrorCode.AUDIT_REPORT_RATE_LIMITED,
         detail="Too many executive report generations. Try again later.",
     )
+
+
+def refund_executive_report_rate_limit(request: Request) -> None:
+    """Give the generation back when another request cached the report while this one waited."""
+    request.app.state.executive_report_rate_limiter.refund(_client_key(request))

@@ -29,13 +29,16 @@ from fastapi import Request, status
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthError, ErrorCode
-from app.core.rate_limit import check_executive_report_rate_limit
-from app.models import Anomaly, User
+from app.core.rate_limit import (
+    check_executive_report_rate_limit,
+    refund_executive_report_rate_limit,
+)
+from app.models import Anomaly, AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.schemas.audit import (
     AuditMetadataSummary,
@@ -238,6 +241,9 @@ STRICT OPERATING RULES:
 
 # Findings are already ordered by severity, row, column and type (audit_service.REPORT_ORDER).
 PROMPT_FINDINGS_LIMIT = 20
+# Observed values are text from the audited spreadsheet: short excerpts only, and formula
+# payloads not at all (their length stands in), so the audited party cannot steer the prose.
+PROMPT_OBSERVED_VALUE_LIMIT = 64
 TEMPERATURE = 0.0
 TOP_P = 0.95
 MAX_OUTPUT_TOKENS = 2048
@@ -315,6 +321,19 @@ def _is_transient(exc: Exception) -> bool:
     return isinstance(exc, httpx.TimeoutException)
 
 
+def _thinking_config(model_name: str) -> types.ThinkingConfig | None:
+    """Flash models think by default, and thinking tokens count toward `max_output_tokens`, which
+    could truncate the JSON. Budget 0 turns it off; Pro models cannot, so they keep the default.
+    """
+    return types.ThinkingConfig(thinking_budget=0) if "flash" in model_name.lower() else None
+
+
+def _finish_reason(response: types.GenerateContentResponse) -> str | None:
+    candidates = response.candidates or []
+    reason = candidates[0].finish_reason if candidates else None
+    return None if reason is None else str(reason)
+
+
 class VertexAIAdvisor:
     """Gemini narrative synthesis with bounded exponential backoff (0.5 s, 1.0 s, ... + jitter).
 
@@ -352,6 +371,7 @@ class VertexAIAdvisor:
             max_output_tokens=MAX_OUTPUT_TOKENS,
             response_mime_type="application/json",
             response_schema=LLMExecutiveSynthesis,
+            thinking_config=_thinking_config(self._settings.VERTEX_MODEL_NAME),
         )
         attempts = self._settings.VERTEX_MAX_RETRIES
         for attempt in range(1, attempts + 1):
@@ -372,7 +392,10 @@ class VertexAIAdvisor:
                 return LLMExecutiveSynthesis.model_validate_json(response.text or "")
             except ValidationError as exc:
                 # Malformed or out-of-bounds output is not retried: same prompt, temperature 0.
-                raise AdvisorUnavailableError("Vertex AI returned an invalid synthesis.") from exc
+                reason = _finish_reason(response)
+                raise AdvisorUnavailableError(
+                    f"Vertex AI returned an invalid synthesis (finish_reason={reason})."
+                ) from exc
         raise AdvisorUnavailableError("Vertex AI made no attempt.")  # VERTEX_MAX_RETRIES >= 1
 
 
@@ -395,6 +418,15 @@ def _severity_counts(summary: AuditMetadataSummary) -> dict[str, int]:
     return {
         severity: summary.anomaly_counts_by_severity.get(severity, 0) for severity in SEVERITIES
     }
+
+
+def _prompt_observed_value(finding: ReportFinding) -> str:
+    text = finding.observed_value
+    if finding.anomaly_type == "FORMULA_INJECTION":
+        return f"[formula payload withheld: {len(text)} characters]"
+    if len(text) > PROMPT_OBSERVED_VALUE_LIMIT:
+        return text[:PROMPT_OBSERVED_VALUE_LIMIT] + "…"
+    return text
 
 
 def build_advisor_prompt(context: ReportContext, exposure: FinancialExposure) -> str:
@@ -440,7 +472,7 @@ def build_advisor_prompt(context: ReportContext, exposure: FinancialExposure) ->
                 "severity": finding.severity,
                 "row_index": finding.row_index,
                 "column_name": finding.column_name,
-                "observed_value": finding.observed_value,
+                "observed_value": _prompt_observed_value(finding),
                 "expected_or_threshold": finding.expected_or_threshold,
             }
             for finding in context.findings[:PROMPT_FINDINGS_LIMIT]
@@ -465,27 +497,34 @@ def reconcile_synthesis(
     model_name: str,
     generated_at: datetime,
 ) -> ExecutiveReportResponse:
-    """The final report: the model's prose with every number taken from the deterministic side.
+    """The final report: the model's prose, with every structured figure from the audit.
 
-    Patterns for classes the audit did not find are dropped, each pattern's count is the class
-    total, and columns the dataset does not have are removed.
+    One pattern per class the audit found: the model's first pattern for it, with the class total
+    as its count, the class's highest persisted severity, and only columns the dataset has. A
+    class the model left out gets its deterministic pattern. The prose itself is not checked.
     """
     summary = context.summary
     counts = summary.anomaly_counts_by_type
     headers = set(summary.sanitized_headers)
-    patterns = [
-        ExecutiveKeyPattern(
+    deterministic = {pattern.anomaly_type: pattern for pattern in _fallback_patterns(context)}
+    chosen: dict[AnomalyType, ExecutiveKeyPattern] = {}
+    for pattern in synthesis.key_patterns:
+        reference = deterministic.get(pattern.anomaly_type)
+        if reference is None or pattern.anomaly_type in chosen:
+            continue
+        chosen[pattern.anomaly_type] = ExecutiveKeyPattern(
             anomaly_type=pattern.anomaly_type,
-            severity=pattern.severity,
+            severity=reference.severity,
             affected_columns=_unique(c for c in pattern.affected_columns if c in headers),
             anomaly_count=counts[pattern.anomaly_type],
             headline=pattern.headline,
             narrative=pattern.narrative,
             financial_risk_impact=pattern.financial_risk_impact,
         )
-        for pattern in synthesis.key_patterns
-        if counts.get(pattern.anomaly_type, 0) > 0
+    patterns = [
+        chosen.get(anomaly_type, reference) for anomaly_type, reference in deterministic.items()
     ]
+    patterns.sort(key=lambda pattern: SEVERITIES.index(pattern.severity))  # stable
     return ExecutiveReportResponse(
         job_id=context.job_id,
         executive_summary=synthesis.executive_summary,
@@ -744,12 +783,13 @@ def _fallback_summary(
         parts.append(
             f"Benford's Law first-digit testing flags a violation in {', '.join(violations)}."
         )
-    leading = patterns[0]
-    parts.append(
-        f"The most severe finding is {leading.headline.lower()} "
-        f"({leading.severity}, {_plural(leading.anomaly_count, 'finding')}), "
-        "which should be remediated first."
-    )
+    if patterns:
+        leading = patterns[0]
+        parts.append(
+            f"The most severe finding is {leading.headline.lower()} "
+            f"({leading.severity}, {_plural(leading.anomaly_count, 'finding')}), "
+            "which should be remediated first."
+        )
     parts.append(
         "This summary was produced by the deterministic fallback engine from the audit's "
         "statistical results."
@@ -795,19 +835,24 @@ def generate_executive_report(
     if advisor.enabled:
         try:
             synthesis = advisor.synthesize(build_advisor_prompt(context, exposure))
-        except AdvisorUnavailableError:
-            logger.warning(
-                "Executive report for job %s fell back to the deterministic engine",
-                context.job_id,
-                exc_info=True,
-            )
-        else:
             return reconcile_synthesis(
                 synthesis,
                 context,
                 exposure,
                 model_name=settings.VERTEX_MODEL_NAME,
                 generated_at=now(),
+            )
+        except AdvisorUnavailableError:
+            logger.warning(
+                "Executive report for job %s fell back to the deterministic engine",
+                context.job_id,
+                exc_info=True,
+            )
+        except Exception:
+            # The quota is already spent; an unexpected SDK or validation error must not 500.
+            logger.exception(
+                "Unexpected error on the Vertex AI path for job %s; using the fallback",
+                context.job_id,
             )
     return build_deterministic_fallback_report(context, exposure, generated_at=now())
 
@@ -832,6 +877,17 @@ def _summary_of(context_summary: dict[str, Any] | None, anomaly_count: int) -> A
     )
 
 
+def _cached_report(payload: dict[str, Any] | None) -> ExecutiveReportResponse | None:
+    """The cached report, or None when there is none or it no longer fits the schema."""
+    if payload is None:
+        return None
+    try:
+        return ExecutiveReportResponse.model_validate(payload)
+    except ValidationError:
+        logger.warning("Ignoring a cached executive report that no longer validates")
+        return None
+
+
 async def get_or_generate_executive_report(
     session: AsyncSession,
     request: Request,
@@ -844,6 +900,11 @@ async def get_or_generate_executive_report(
 
     Order (research.md section 2): tenant lookup (404), completion guard (409), cache hit,
     generation rate limit (429), then generation off the event loop inside a worker slot.
+
+    The session's connection is released before waiting for the slot and while the report is
+    generated (up to a minute with Vertex AI retries). Inside the slot a non-forced request
+    checks the cache again: if a concurrent request (another tab, React StrictMode's second
+    effect) cached the report meanwhile, that report is returned and the generation refunded.
     """
     job = await audit_service.get_audit_job_for_user(
         session, user, job_id, with_summary=True, with_report=True
@@ -854,25 +915,46 @@ async def get_or_generate_executive_report(
             JOB_NOT_COMPLETED_DETAIL,
             status_code=status.HTTP_409_CONFLICT,
         )
-    if not force and job.executive_report is not None:
-        return ExecutiveReportResponse.model_validate(job.executive_report)
+    if not force and (cached := _cached_report(job.executive_report)) is not None:
+        return cached
 
     check_executive_report_rate_limit(request)
-    anomalies = await session.scalars(
-        select(Anomaly).where(Anomaly.audit_job_id == job.id).order_by(*audit_service.REPORT_ORDER)
-    )
-    context = ReportContext(
-        job_id=job.id,
-        filename=job.filename,
-        row_count=job.row_count or 0,
-        column_count=job.column_count or 0,
-        summary=_summary_of(job.metadata_summary, job.anomaly_count),
-        findings=[ReportFinding.from_anomaly(anomaly) for anomaly in anomalies],
-    )
-    settings = get_settings()
+    summary = _summary_of(job.metadata_summary, job.anomaly_count)
+    filename, row_count, column_count = job.filename, job.row_count or 0, job.column_count or 0
+    await session.commit()  # nothing pending; this returns the connection to the pool
+
     async with audit_service.worker_slot():
-        report = await asyncio.to_thread(generate_executive_report, context, settings)
-    job.executive_report = report.model_dump(mode="json")
-    job.executive_report_generated_at = report.generated_at
+        if not force:
+            current = await session.scalar(
+                select(AuditJob.executive_report).where(AuditJob.id == job_id)
+            )
+            if (cached := _cached_report(current)) is not None:
+                await session.commit()
+                refund_executive_report_rate_limit(request)
+                return cached
+        anomalies = await session.scalars(
+            select(Anomaly)
+            .where(Anomaly.audit_job_id == job_id)
+            .order_by(*audit_service.REPORT_ORDER)
+        )
+        context = ReportContext(
+            job_id=job_id,
+            filename=filename,
+            row_count=row_count,
+            column_count=column_count,
+            summary=summary,
+            findings=[ReportFinding.from_anomaly(anomaly) for anomaly in anomalies],
+        )
+        await session.commit()
+        report = await asyncio.to_thread(generate_executive_report, context, get_settings())
+
+    await session.execute(
+        update(AuditJob)
+        .where(AuditJob.id == job_id)
+        .values(
+            executive_report=report.model_dump(mode="json"),
+            executive_report_generated_at=report.generated_at,
+        )
+    )
     await session.commit()
     return report

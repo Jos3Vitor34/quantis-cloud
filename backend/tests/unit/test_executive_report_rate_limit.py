@@ -11,6 +11,7 @@ from app.core.rate_limit import (
     EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
     check_executive_report_rate_limit,
+    refund_executive_report_rate_limit,
 )
 
 
@@ -67,3 +68,36 @@ def test_each_app_gets_a_limiter_sized_by_the_setting(monkeypatch: pytest.Monkey
     assert create_app().state.executive_report_rate_limiter is not (
         app.state.executive_report_rate_limiter
     )
+
+
+def test_a_refund_returns_the_newest_slot() -> None:
+    limiter = SlidingWindowRateLimiter(limit=1, window_seconds=3600)
+    assert limiter.hit("client") is None
+    assert limiter.hit("client") is not None
+
+    limiter.refund("client")
+
+    assert limiter.hit("client") is None
+
+
+def test_refunding_an_unknown_or_spent_key_does_nothing() -> None:
+    limiter = SlidingWindowRateLimiter(limit=1, window_seconds=3600)
+
+    limiter.refund("never-seen")
+    assert limiter.hit("client") is None
+    limiter.refund("client")
+    limiter.refund("client")
+
+    assert limiter.hit("client") is None
+    assert limiter.hit("client") is not None
+
+
+def test_a_refunded_generation_can_be_spent_again() -> None:
+    app = limited_app(1)
+    check_executive_report_rate_limit(request_from(app))
+
+    refund_executive_report_rate_limit(request_from(app))
+
+    check_executive_report_rate_limit(request_from(app))
+    with pytest.raises(AuthError):
+        check_executive_report_rate_limit(request_from(app))
