@@ -305,8 +305,10 @@ class CommittedDb:
     user_ids: list[uuid.UUID] = field(default_factory=list)
 
     async def add_user_with_token(self, user: User) -> str:
+        # Issued on the real clock, which the races also use: a token issued at the fixed `NOW`
+        # expired 7 days later (2026-11-06 12:00 UTC), so every racer would see it as expired.
         async with self.factory() as session:
-            token = await persist_session(session, user)
+            token = await persist_session(session, user, issued_at=datetime.now(UTC))
         self.user_ids.append(user.id)
         return token
 
