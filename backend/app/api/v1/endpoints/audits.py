@@ -1,7 +1,17 @@
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Query,
+    Request,
+    UploadFile,
+    status,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_upload_storage
@@ -11,9 +21,14 @@ from app.core.database import get_db_session
 from app.core.rate_limit import enforce_audit_upload_rate_limit
 from app.models import AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
-from app.schemas.audit import AuditJobListResponse, AuditJobResponse, AuditReportResponse
+from app.schemas.audit import (
+    AuditJobListResponse,
+    AuditJobResponse,
+    AuditReportResponse,
+    ExecutiveReportResponse,
+)
 from app.schemas.auth import ErrorResponse
-from app.services import audit_service
+from app.services import audit_service, executive_report_service
 from app.services.storage_service import StorageProvider
 
 router = APIRouter(prefix="/audits", tags=["audits"])
@@ -155,4 +170,38 @@ async def get_audit_job_report(
         severity=severity,
         limit=limit,
         offset=offset,
+    )
+
+
+@router.get(
+    "/{job_id}/executive-report",
+    operation_id="getExecutiveReport",
+    summary="Retrieve or synthesize the Vertex AI executive financial report for a completed "
+    "audit job",
+    response_model=ExecutiveReportResponse,
+    responses={
+        **UNAUTHORIZED_RESPONSE,
+        **NOT_FOUND_RESPONSE,
+        409: {
+            "model": ErrorResponse,
+            "description": "Audit job has not completed processing yet "
+            "(`PENDING`, `PROCESSING`, or `FAILED`).",
+        },
+        **_validation_error_response("Query or path parameter validation error."),
+        # The generation limit, not a route dependency: cached reads must not spend it.
+        429: rate_limited_response(
+            "Executive report generation rate limit exceeded (maximum 10 uncached or forced "
+            "generations per hour per client IP)."
+        ),
+    },
+)
+async def get_executive_report(
+    job_id: uuid.UUID,
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    force: Annotated[bool, Query()] = False,
+) -> ExecutiveReportResponse:
+    return await executive_report_service.get_or_generate_executive_report(
+        session, request, user, job_id, force=force
     )
