@@ -71,7 +71,7 @@ describe("ExecutiveReportPanel", () => {
     expect(screen.getByRole("region", { name: "Executive summary" })).toBeInTheDocument();
     await settle(0, executiveReport());
 
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
     expect(
       screen.getByText(/carries a material formula injection payload/i),
     ).toBeInTheDocument();
@@ -175,8 +175,10 @@ describe("ExecutiveReportPanel", () => {
   it("credits the model that wrote a Vertex AI report", async () => {
     await renderLoaded();
 
-    const credit = screen.getByText(/written by gemini-2\.5-flash/i);
-    expect(credit).toHaveTextContent(/figures are computed from the audit/i);
+    const credit = screen.getByText(/narrative written by gemini-2\.5-flash/i);
+    expect(credit).toHaveTextContent(
+      /counts, severities and exposure are computed from the audit, not by the model/i,
+    );
     expect(credit).toHaveTextContent("6 Nov 2026, 12:00 UTC");
   });
 
@@ -200,10 +202,10 @@ describe("ExecutiveReportPanel", () => {
     expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: true });
     const button = screen.getByRole("button", { name: "Regenerating…" });
     expect(button).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByRole("region", { name: "Executive summary" })).toHaveAttribute(
+    expect(screen.getByRole("region", { name: "Executive summary" })).not.toHaveAttribute(
       "aria-busy",
-      "true",
     );
+    expect(screen.getByRole("status")).toHaveTextContent("Regenerating the report…");
     expect(screen.getByText(/carries a material formula injection/i)).toBeInTheDocument();
 
     await user.click(button);
@@ -212,6 +214,7 @@ describe("ExecutiveReportPanel", () => {
     await settle(1, executiveReport({ executive_summary: "A fresh synthesis of the ledger." }));
 
     expect(screen.getByText("A fresh synthesis of the ledger.")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Report regenerated.");
     expect(screen.getByRole("button", { name: "Regenerate report" })).not.toHaveAttribute(
       "aria-disabled",
       "true",
@@ -270,5 +273,50 @@ describe("ExecutiveReportPanel", () => {
 
     expect(screen.getByText("The other job's summary.")).toBeInTheDocument();
     expect(screen.queryByText("A stale summary.")).not.toBeInTheDocument();
+  });
+
+  it("keeps another job's regeneration pending when an earlier one finishes", async () => {
+    const user = userEvent.setup();
+    const { loader, settle } = controlledLoader();
+    const { rerender } = render(<ExecutiveReportPanel jobId={JOB_ID} loadReport={loader} />);
+    await settle(0, executiveReport());
+    await user.click(screen.getByRole("button", { name: "Regenerate report" }));
+
+    rerender(<ExecutiveReportPanel jobId={OTHER_JOB_ID} loadReport={loader} />);
+    await settle(2, executiveReport({ job_id: OTHER_JOB_ID }));
+    await user.click(screen.getByRole("button", { name: "Regenerate report" }));
+    expect(loader).toHaveBeenLastCalledWith(OTHER_JOB_ID, { force: true });
+
+    await settle(1, executiveReport({ generated_at: "2026-11-06T12:05:00Z" }));
+
+    const button = screen.getByRole("button", { name: "Regenerating…" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await user.click(button);
+    expect(loader).toHaveBeenCalledTimes(4);
+  });
+
+  it("keeps a regenerated report over a late cached read of the same job", async () => {
+    const user = userEvent.setup();
+    const { loader, settle } = controlledLoader();
+    const { rerender } = render(<ExecutiveReportPanel jobId={JOB_ID} loadReport={loader} />);
+    await settle(0, executiveReport({ executive_summary: "The cached summary of the ledger." }));
+    await user.click(screen.getByRole("button", { name: "Regenerate report" }));
+
+    rerender(<ExecutiveReportPanel jobId={OTHER_JOB_ID} loadReport={loader} />);
+    await settle(2, executiveReport({ job_id: OTHER_JOB_ID }));
+    rerender(<ExecutiveReportPanel jobId={JOB_ID} loadReport={loader} />);
+    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: false });
+
+    await settle(
+      1,
+      executiveReport({
+        executive_summary: "The regenerated summary of the ledger.",
+        generated_at: "2026-11-06T12:05:00Z",
+      }),
+    );
+    await settle(3, executiveReport({ executive_summary: "The cached summary of the ledger." }));
+
+    expect(screen.getByText("The regenerated summary of the ledger.")).toBeInTheDocument();
+    expect(screen.queryByText("The cached summary of the ledger.")).not.toBeInTheDocument();
   });
 });

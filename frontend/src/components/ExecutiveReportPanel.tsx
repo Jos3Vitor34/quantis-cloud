@@ -72,10 +72,28 @@ interface Outcome {
   error: string | null;
 }
 
+/** One job's latest regeneration; kept per job, so switching jobs never mixes them up. */
 interface Regeneration {
-  jobId: string;
   pending: boolean;
   error: string | null;
+  done: boolean;
+}
+
+function generatedAtMs(report: ExecutiveReportResponse | null): number {
+  return report === null ? Number.NEGATIVE_INFINITY : Date.parse(report.generated_at);
+}
+
+/** A reply never replaces a newer report of the same load (e.g. a regeneration). */
+function keepNewest(previous: Outcome | null, next: Outcome): Outcome {
+  if (
+    previous?.key === next.key &&
+    previous.report !== null &&
+    next.report !== null &&
+    generatedAtMs(previous.report) > generatedAtMs(next.report)
+  ) {
+    return previous;
+  }
+  return next;
 }
 
 /**
@@ -86,22 +104,24 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
   const headingId = useId();
   const [attempt, setAttempt] = useState(0);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const [regeneration, setRegeneration] = useState<Regeneration | null>(null);
-  const currentJob = useRef(jobId);
+  const [regenerations, setRegenerations] = useState<Record<string, Regeneration>>({});
+  const shown = useRef({ jobId, key: "" });
   const key = `${jobId}:${String(attempt)}`;
 
   useEffect(() => {
-    currentJob.current = jobId;
+    shown.current = { jobId, key };
     let active = true;
     loadReport(jobId, { force: false }).then(
       (report) => {
         if (active) {
-          setOutcome({ key, report, error: null });
+          setOutcome((previous) => keepNewest(previous, { key, report, error: null }));
         }
       },
       (error: unknown) => {
         if (active) {
-          setOutcome({ key, report: null, error: describeError(error) });
+          setOutcome((previous) =>
+            keepNewest(previous, { key, report: null, error: describeError(error) }),
+          );
         }
       },
     );
@@ -112,39 +132,55 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
 
   const settled = outcome?.key === key ? outcome : null;
   const report = settled?.report ?? null;
-  const ownRegeneration = regeneration?.jobId === jobId ? regeneration : null;
-  const regenerating = ownRegeneration?.pending ?? false;
+  const regeneration = regenerations[jobId] ?? null;
+  const regenerating = regeneration?.pending ?? false;
+
+  function track(id: string, next: Regeneration) {
+    setRegenerations((previous) => ({ ...previous, [id]: next }));
+  }
 
   function regenerate() {
     if (regenerating) {
       return;
     }
     const requestedFor = jobId;
-    setRegeneration({ jobId: requestedFor, pending: true, error: null });
+    track(requestedFor, { pending: true, error: null, done: false });
     loadReport(requestedFor, { force: true }).then(
       (fresh) => {
-        if (currentJob.current === requestedFor) {
-          setOutcome({ key, report: fresh, error: null });
+        const current = shown.current;
+        if (current.jobId === requestedFor) {
+          setOutcome((previous) =>
+            keepNewest(previous, { key: current.key, report: fresh, error: null }),
+          );
         }
-        setRegeneration({ jobId: requestedFor, pending: false, error: null });
+        track(requestedFor, { pending: false, error: null, done: true });
       },
       (error: unknown) => {
-        setRegeneration({ jobId: requestedFor, pending: false, error: describeError(error) });
+        track(requestedFor, { pending: false, error: describeError(error), done: false });
       },
     );
   }
 
+  let status = "";
+  if (settled === null) {
+    status = "Preparing the executive summary… Writing a new one can take up to a minute.";
+  } else if (regenerating) {
+    status = "Regenerating the report…";
+  } else if (regeneration?.done === true && report !== null) {
+    status = "Report regenerated.";
+  }
+
   return (
-    <section aria-labelledby={headingId} aria-busy={regenerating} className="min-w-0">
+    <section aria-labelledby={headingId} className="min-w-0">
       <h3 id={headingId} className="font-display text-xl font-semibold">
         Executive summary
       </h3>
 
-      {settled === null && (
-        <p role="status" className="mt-2 max-w-[65ch]">
-          Preparing the executive summary… Writing a new one can take up to a minute.
-        </p>
-      )}
+      {/* Mounted from the start, so screen readers announce each change of its text. Only the
+          first-load message is shown; the button already says when a regeneration runs. */}
+      <p role="status" className={settled === null ? "mt-2 max-w-[65ch]" : "sr-only"}>
+        {status}
+      </p>
 
       {settled?.error != null && (
         <div className="mt-2">
@@ -167,7 +203,7 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
         <ReportBody
           report={report}
           regenerating={regenerating}
-          regenerationError={ownRegeneration?.error ?? null}
+          regenerationError={regeneration?.error ?? null}
           onRegenerate={regenerate}
         />
       )}
@@ -284,10 +320,10 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
             </>
           ) : (
             <>
-              Written by {report.model_name} on {generatedAt}.
+              Narrative written by {report.model_name} on {generatedAt}.
             </>
           )}{" "}
-          Figures are computed from the audit, not by the model.
+          The counts, severities and exposure are computed from the audit, not by the model.
         </p>
         <div>
           <button
