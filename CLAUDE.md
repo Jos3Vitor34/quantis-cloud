@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-06 (feature 003 Phases 1–2, T001–T009). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-09 (feature 003 through Phase 4, T001–T025 + T017a/T017b). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/003-executive-reporting-engine/tasks.md` (features 001 and 002 are complete). The 003 contract copy is byte-identical to the canonical spec; the 002 copy is now its exact 001 + 002 subset (checked by `test_audits_openapi.py`).
+- Active Tasks: `specs/003-executive-reporting-engine/tasks.md` (features 001 and 002 are complete; 003 is done through T025). The 003 contract copy is byte-identical to the canonical spec; the 002 copy is now its exact 001 + 002 subset (checked by `test_audits_openapi.py`).
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
 ## 3. Core Technical Invariants
@@ -57,9 +57,67 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
   - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
   - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
-## 6. Current Project State (as of 2026-11-06)
+## 6. Current Project State (as of 2026-11-09)
 
-**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–2 done (T001–T009, `bfe05d3`..`5474310`; `agy` approved them, 0 blockers, 2026-11-06). Phase 3 / US1 implemented (T010–T017, `31d9f4f`..`bab9801`), after `agy`'s exposure ruling (`18b5750`), and reviewed (`6990331` backend, `747de17` frontend, `e751a39` docs). `agy` signed off on Phase 3 (APPROVED, 0 blockers, 2026-11-06) and issued binding rulings recorded in §8 (`T017a`–`T017b`). Next: execute `T017a`–`T017b` (Post-Phase 3 rulings) and advance to Phase 4 / US2 (`T018`–`T025`: Highlighted Multi-Sheet Excel Audit Workbook Export).**
+**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–2 done (T001–T009, `bfe05d3`..`5474310`; `agy` approved them, 0 blockers, 2026-11-06). Phase 3 / US1 implemented (T010–T017, `31d9f4f`..`bab9801`), after `agy`'s exposure ruling (`18b5750`), and reviewed (`6990331` backend, `747de17` frontend, `e751a39` docs). `agy` signed off on Phase 3 (APPROVED, 0 blockers, 2026-11-06) and issued binding rulings recorded in §8 (`T017a`–`T017b`). `T017a`–`T017b` are implemented (`f40e218`, `4012e45`). Phase 4 / US2 (T018–T025) is implemented (`d4db934`..`9c88e42`) and reviewed: the reviewer subagent found nothing critical, and the fixes are in `f1616ef` plus `dfe807d`. Next: `agy`'s sign-off on Phase 4 (open items in §8), then Phase 5 / US3 (T026–T031).**
+
+Phase 4 added:
+- **T018** (contract):
+  - live 200 xlsx attachments (an upload and both samples);
+  - 401, 404, 422, and 409 ×3;
+  - `exportAuditWorkbook` parity, including the 307 headers. The live 307 is T028.
+- **T019** `tests/unit/test_excel_exporter.py` (52, DB-free; the workbooks are built from spreadsheets audited by the real engine).
+- **T020** integration:
+  - caching under `{job_id}.export.xlsx`, and a rebuild when that file is evicted;
+  - the build runs in `worker_slot`;
+  - the dashboard quotes the cached report;
+  - the cache is invalidated by a new report, including one written during a build;
+  - an in-slot recheck, and a failed cache write;
+  - a source file that is gone;
+  - both samples exported without their files on disk;
+  - BOLA ×3 and 409 ×3.
+- **T021** `services/excel_exporter.py`:
+  - **`build_highlighted_audit_workbook(source, ExportContext)`**: openpyxl write-only; clean rows stream as plain values, and parsed rows are freed as they are written.
+    - *Executive KPI Dashboard*: a `#0F172A` banner, the metadata, tables for severity (with fills), class and Benford, then the executive summary, exposure, report source, remediation actions and key patterns.
+    - *Highlighted Audited Data*: the source is re-read with the engine's `_load_csv`/`_load_xlsx` within the standard caps, so `row_index` is worksheet row `row_index + 1`. Headers are `#1E293B`, bold white.
+      - Cell findings: the fill and border of their highest severity, and one comment listing every finding on the cell, by severity.
+      - Row findings (duplicates): tint the whole row, noted on its first cell.
+      - Column findings (Benford): a medium border and a comment on the header.
+    - *Anomaly Findings Log*: `FINDINGS_HEADERS`, the severity filled, an A2 freeze and an auto-filter.
+  - **No formula cell is ever written.** Text that `is_formula_injection` flags is written `'`-prefixed with `data_type="s"`, in every sheet. Excel error literals stay text. XML-illegal control characters are dropped.
+  - **`sanitize_export_filename`**: an NFKD ASCII stem limited to `[A-Za-z0-9._-]`, at most 120 characters, with a `spreadsheet` fallback, plus `_audit_report.xlsx`.
+  - **`export_audit_workbook_for_user`**:
+    1. 404, then 409.
+    2. The cached `export_storage_key`.
+    3. Else the job's data is read, and the connection released.
+    4. In `audit_service.worker_slot()`: re-check the cache, then the source (storage, or `demo_seed.SAMPLE_AUDITS` for samples), then the build in `to_thread`.
+    5. Save the workbook. Record the key only if `executive_report_generated_at` is unchanged since step 3.
+- **T022** `GET /audits/{job_id}/export` (`exportAuditWorkbook`): `response_class=Response`. A 200 with `Content-Disposition`. The 307 is declared only. CORS now exposes `Content-Disposition`.
+- **`executive_report_service` changes:**
+  - `metadata_summary_of` and `cached_report` are now public, and shared with the exporter.
+  - Writing a report clears `export_storage_key`.
+  - Generation uses `report_worker_slot()`.
+- **T023**:
+  - `authApi.requestResponse` (the error handling, without JSON parsing).
+  - `auditApi.downloadAuditExport(token, jobId, fallbackFilename)`: a 120 s timeout, follows redirects, saves the blob via an `<a download>`, and revokes the object URL after 10 s.
+  - `auditExportFilename`.
+- **T024** `WorkspacePage.tsx`, for COMPLETED jobs:
+  - `ExportWorkbookButton`: keyed per job, shows "Preparing the workbook…" with `aria-disabled`, ignores repeat clicks, shows an error alert, and has a mounted guard.
+  - `ExecutiveReportPanel` is wired through `authorizedRequest`.
+  - The lifecycle live region is now named "Audit status".
+- **T025**: 7 new tests in `WorkspaceAuditFlow` (`routeFetch` answers any `.../executive-report` with the fixture), plus `tests/auditExport.test.ts` (11).
+- Unrelated fix (`dfe807d`): `SlidingWindowRateLimiter.hit` returned `window + 1` for about 0.1% of monotonic clock readings (float rounding), which made a rate-limit unit test flaky.
+- Environment: Smart App Control now blocks mypy's compiled `.pyd`. The venv's mypy 2.4.1 was reinstalled from source: `uv pip install --python .venv\Scripts\python.exe --reinstall-package mypy --no-binary mypy "mypy==2.4.1"`.
+
+Phase 4 gates:
+- Backend: 1389 tests pass (1 POSIX-only skip); ruff, format and mypy are clean.
+- Frontend: 206 tests pass; eslint and tsc are clean; no `act()` warnings. The `act()` warning the kickoff mentioned did not reproduce, before or after this work.
+- Quickstart Scenario 2 was run with curl against live uvicorn:
+  - the Q3 sample export returned 200 in 0.15 s (0.01 s cached), with the documented filename;
+  - row 123's `=HYPERLINK(...)` is `'`-prefixed text with `data_type "s"`;
+  - 0 formula cells, 12 comments, a 14-row log, an A2 freeze, and `A1:G15` filtered.
+- No browser pass: the Playwright MCP needs Chrome, and installing `playwright-core` was denied in this session.
+
 
 Phase 3 added:
 - **T010** `tests/contract/test_executive_reporting_openapi.py` (23): live 200 (own job, `force=true`, both samples), 401, 404, 409 ×3, 422 (malformed id, `force=maybe`/`2`), 429 + `Retry-After` against the 003 contract; generated `getExecutiveReport` parity, the four `Executive*` schemas, the 003 copy byte-identical to the canonical spec, no `LLMExecutiveSynthesis` in `/openapi.json`.
@@ -74,7 +132,7 @@ Phase 3 added:
   - The user prompt is JSON: audit facts, deterministic figures, column profiles, Benford results and the top 20 findings (`PROMPT_FINDINGS_LIMIT`), introduced as untrusted data.
   - `reconcile_synthesis` overwrites `total_anomalies`, the breakdown and every pattern's `anomaly_count`, drops patterns of absent classes and columns not in `sanitized_headers`, and caps the list at 10.
   - `build_deterministic_fallback_report`: one pattern per class present (severity = highest persisted, else a per-class default; columns = persisted, or `key_columns_used` for DUPLICATE_PARTIAL), ordered by severity; one action per control area, ordered IMMEDIATE → MEDIUM_TERM. Clean audits get an attestation and one MEDIUM_TERM action. The fallback fits `LLMExecutiveSynthesis`'s bounds.
-  - `get_or_generate_executive_report`: 404 → 409 → cache hit (`model_validate(job.executive_report)`) → rate limit → findings in `REPORT_ORDER` → `worker_slot()` + `asyncio.to_thread(generate_executive_report)` → `model_dump(mode="json")` and `generated_at` written to the job, committed on the request session. Generation shares the audit worker's slot, so it waits behind a running audit.
+  - `get_or_generate_executive_report`: 404 → 409 → cache hit (`model_validate(job.executive_report)`) → rate limit → findings in `REPORT_ORDER` → `report_worker_slot()` (T017b; was `worker_slot()`) + `asyncio.to_thread(generate_executive_report)` → `model_dump(mode="json")` and `generated_at` written to the job (clearing `export_storage_key`), committed on the request session.
 - **T015** `GET /audits/{job_id}/executive-report` (`getExecutiveReport`, `force: bool = False`); the limit is enforced in the service, not as a route dependency.
 - **T016** `getExecutiveReport(token, jobId, { force })`: `?force=true` only when forced; 120 s timeout (slot wait + up to 3 × 15 s Vertex attempts).
 - **T017** `components/ExecutiveReportPanel.tsx`:
@@ -325,32 +383,40 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
-- *Feature 003 (Phase 3), ruled by `agy` (2026-11-06 — implement via `T017a`–`T017b` before or alongside Phase 4)*:
-  - **Architectural Ruling 1 — Unchecked Numerals in LLM Narrative (`Option A` Selected: Post-Inference Ground-Truth Allow-List Validation)**:
-    - **Why Option A over Option B**: Placeholder tokens (`{{total_anomalies}}`) in `Option B` break grammatical singular/plural agreement, fail to prevent the model from inventing *additional* literal numbers alongside placeholders, and complicate structured schema validation across dynamic `key_patterns` arrays.
-    - **Binding Specification (`_validate_prose_numerals`)**:
-      - Keep `EXECUTIVE_ADVISOR_SYSTEM_PROMPT` verbatim.
-      - Before returning the reconciled report in `generate_executive_report` (or inside `reconcile_synthesis`), validate the LLM prose strings (`synthesis.executive_summary`, and for each kept pattern in `chosen.values()`: `pattern.headline`, `pattern.narrative`, `pattern.financial_risk_impact`, plus each action's `control_area` and `action`).
-      - Build the deterministic ground-truth numeric allow-list (`set[float]`, rounded to `round(val, 2)`, plus integer equivalents `float(int(round(val)))`) from `context` and `exposure`:
-        1. Dataset & anomaly counts: `context.row_count`, `context.column_count`, `summary.total_detected_anomalies`, `summary.persisted_anomaly_count`, all values in `_severity_counts(summary).values()`, all values in `summary.anomaly_counts_by_type.values()`, and `len(chosen)` / number of present anomaly classes (`len([c for c in summary.anomaly_counts_by_type.values() if c > 0])`).
-        2. Financial exposure: `exposure.amount` (and `int(exposure.amount)`).
-        3. Column profile metrics (`summary.columns`): `non_null_count`, `missing_count`, `unique_count`, `round(missing_ratio * 100, 2)`, and any non-null `mean`, `median`, `std_dev`, `min_value`, `max_value`, `iqr`, `mad`.
-        4. Benford metrics (`summary.benford_analyses`): `sample_size`, `chi_square`, `p_value`, `critical_value`, plus `15.51` / `15.507` ($\chi^2$ critical value for $df=8$).
-        5. Prompted top findings (`context.findings[:PROMPT_FINDINGS_LIMIT]`): `row_index`, `_finding_amount(f)`, and any numeric literals extracted from `observed_value` (when not `FORMULA_INJECTION`) or `expected_or_threshold`.
-      - Extract numeric literals from the prose using a regex matching standalone numbers (e.g., `r"(?<![A-Za-z0-9_.-])\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_.-])"`, stripping commas and parsing as `float`).
-      - **Exemptions (to prevent false-positive fallbacks on benign prose)**: Ignore small integers `0..10` (used in ordinary English/audit phrasing such as `"7 anomaly classes"`, `"2-step review"`, `"3-way match"`, `"1st quarter"`, `"100%"` — also exempt `100` / `100.0`) and ignore numbers that appear as substrings inside `context.filename`, `summary.sheet_name`, or `summary.sanitized_headers` (e.g., `2026` or `3` in `Q3_2026_Accounts_Payable_Ledger.xlsx`).
-      - If any remaining extracted number in the LLM prose does not match a value in the ground-truth allow-list (within `abs(extracted - truth) <= 0.01`), raise `AdvisorUnavailableError("LLM prose contains unverified quantitative figure: ...")` so `generate_executive_report` logs a warning and falls back cleanly to `build_deterministic_fallback_report` (`is_fallback=True`).
-  - **Architectural Ruling 2 — Dedicated I/O Worker Semaphore (`report_worker_slot`)**:
-    - **Decision**: **APPROVED & MANDATED**. Decouple executive report synthesis from `audit_service.worker_slot()` (`AUDIT_WORKER_CONCURRENCY = 1`, which guards CPU- and memory-intensive spreadsheet parsing and OpenPyXL workbook generation).
-    - **Binding Specification**: Define `REPORT_WORKER_CONCURRENCY = 2` and a per-event-loop `report_worker_slot()` context manager (`weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]`, `asyncio.Semaphore(REPORT_WORKER_CONCURRENCY)`) in `backend/app/services/executive_report_service.py`. Use `async with report_worker_slot():` in `get_or_generate_executive_report`. Keep `audit_service.worker_slot()` exclusively for `process_audit_job` and Phase 4's `excel_exporter.py`.
-  - **Advisory Ruling 3a — Increase `MAX_OUTPUT_TOKENS` from `2048` to `4096`**:
-    - **Decision**: **APPROVED & MANDATED**. Update `MAX_OUTPUT_TOKENS = 4096` in `backend/app/services/executive_report_service.py` (and update `test_the_advisor_calls_gemini_with_the_deterministic_configuration` in `test_executive_report_service.py`) so worst-case `LLMExecutiveSynthesis` payloads never truncate mid-JSON. `specs/003-executive-reporting-engine/plan.md` and `research.md` have been updated accordingly.
-  - **Advisory Ruling 3b — Disabling Thinking Tokens on Flash Models (`thinking_budget=0`)**:
-    - **Decision**: **RATIFIED**. `_thinking_config(model_name)` setting `types.ThinkingConfig(thinking_budget=0)` when `"flash" in model_name.lower()` is formally ratified in `plan.md` and `research.md`.
-  - **Advisory Ruling 3c — Financial Exposure Summation Scope (Top-1,000 Persisted Findings)**:
-    - **Decision**: **CONFIRMED AS-IS FOR FEATURE 003**. Summing `abs(value)` across the persisted `OUTLIER_IQR` and `OUTLIER_MODIFIED_ZSCORE` findings (up to `MAX_PERSISTED_ANOMALIES_PER_JOB = 1,000`, which are already priority-ranked by `REPORT_ORDER`) is confirmed without modifying `statistical_engine.py`.
-  - **Other Ratifications**:
-    - Untrusted data framing line in `build_advisor_prompt`, `504 DeadlineExceeded` in `TRANSIENT_STATUS_CODES`, shared demo sample report caching + `force=true` regeneration under `10/hr/IP` rate limiting, and `FORMULA_INJECTION` payload withholding (`[formula payload withheld: N characters]`) + 64-char truncation are all formally ratified.
+- *Feature 003, `agy`'s post-Phase 3 rulings (2026-11-06)*: implemented in `T017a`/`T017b` (`f40e218`, `4012e45`, review fix `f1616ef`).
+  - Ruling 1 (`_validate_prose_numerals` / `ground_truth_figures`) follows the ruled allow-list and exemptions, with these deviations:
+    - The prose pattern is `(?<![A-Za-z0-9_.,-])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_-]|[.,]\d)`. The ruled `(?![A-Za-z0-9_.-])` skipped sentence-final figures ("... 99.") or cut "143,000.00." to `143`.
+    - A comma is a boundary, and a leading `-` belongs to the figure. Without that, `-48,000` was read as the exempt `000`, and `-5,291.86` as `291.86`.
+    - Figures are compared unsigned, and the allow-list holds `abs()` values too.
+  - Rulings 2 / 3a / 3b / 3c and the other ratifications are as written: `report_worker_slot()` (2 per loop) and `MAX_OUTPUT_TOKENS = 4096`.
+- *Feature 003 (Phase 4), for `agy`* (from the build and the Phase 4 review):
+  - **The numeral guard has never seen real model output, and its false positives are predictable.** These all fall back to the rules engine (probe-confirmed):
+    - remediation timelines ("within 30 days", "48 hours");
+    - Benford's expected shares ("30.1%", "17.6%"; not in the prompt, but models quote them);
+    - a chi-square rounded to one decimal ("329.9" vs 329.93, outside the 0.01 tolerance);
+    - derived shares ("25% of findings").
+    - Before enabling `VERTEX_AI_ENABLED`, measure the fallback rate on both samples. Decide whether to exempt Benford shares and durations, or allow one-decimal rounding.
+  - **Loopholes in the ruled exemptions.** The names exemption matches any substring: for `Q3_2026_...`, the numbers 20, 26, 202 and 3 are never checked. Magnitude suffixes (`$1.2M`, `143K`) and hyphenated ranges never reach the check, so invented amounts in those forms pass.
+  - **SC-003 timing.** A 100k×25 XLSX export builds in 26.3 s, against a 25 s target (CSV: 13.1 s). openpyxl's read plus its write-only save is the floor. Options: lxml, or a lighter writer; each needs a dependency decision.
+  - **SC-003 memory.** Peak working set while building a 100k×25 export (baseline ~135 MiB):
+    - CSV: 384 MiB;
+    - XLSX: 272 MiB.
+    - Not counted: openpyxl write-only also spools each sheet to a temp file (~100 MiB of `sheet2.xml`), and on Cloud Run `/tmp` is memory. A 25 MB source is higher still.
+    - Further cuts: stream the output to a file and serve it with `FileResponse`, and free the source bytes once parsed. These need the storage/endpoint shape to change.
+  - **Production 307 (T029/T031).** `downloadAuditExport` lets `fetch` follow the redirect:
+    - Browsers differ on dropping `Authorization` across origins.
+    - The redirected request carries `Origin: null`.
+    - The GCS bucket would need CORS for it, with `Content-Disposition` exposed.
+    - A JSON `{url, expires_at}` reply, or navigating to the signed URL, avoids all of this; it would be a contract change.
+  - **Export decisions made by the builder:**
+    - **A completed job whose source file is gone still exports.** Sheet 2 holds the headers and a notice; the dashboard and the log are complete. No spec response covers this. It is common today: jobs completed before T008, and the never-swept tmpfs.
+    - **A newly written executive report clears `export_storage_key`**, because the dashboard quotes the report. A build that raced a regeneration is not cached.
+    - **Plain CSV decimals become numbers.** Integers with at most 11 digits, no leading zeros. Grouped and currency text stays text.
+    - **A benign XLSX formula without a cached value** is written as `'`-prefixed text, so the export never contains a live formula.
+    - **Non-ASCII filenames** collapse to an ASCII stem (`relatório` → `relatorio`); there is no RFC 5987 `filename*`.
+    - **`storage_service.export_key` and the key pattern were added in T021.** They overlap T029.
+  - **Exports pile up beside the uploads.** `{job_id}.export.xlsx` files accumulate next to the never-swept uploads (see the stranded-upload item below).
+  - **The user's request named the route `/api/v1/audits/{audit_id}/export/excel`.** The canonical spec's `/api/v1/audits/{job_id}/export` was built.
 - *Feature 003 (Phases 1–2), for `agy`*:
   - Completed uploads are now kept for the export (T008), and nothing deletes them: in `ENV=local` they accumulate in the 256 MiB Compose tmpfs (the spec's 30-day lifecycle is a GCS bucket rule only). The stranded-upload sweep item below now also covers completed jobs.
   - data-model.md lists `export_storage_key` pattern `^[0-9a-f-]{36}\.export\.xlsx$` as a constraint, but neither tasks.md nor the migration spec adds a CHECK, so none exists.
