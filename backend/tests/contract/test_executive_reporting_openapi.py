@@ -3,8 +3,11 @@
 The feature 003 contract copy is byte-identical to the canonical `specs/openapi.yaml`. Phase 3
 (US1, T010) covers `GET /api/v1/audits/{job_id}/executive-report`: live responses are validated
 against the spec, and the generated `/openapi.json` must declare the operation and its schemas
-exactly as the spec does. Phase 4 (US2, T018) adds `GET /api/v1/audits/{job_id}/export`. The
-internal task operation (US3) and whole-API parity (T032) are added in later phases.
+exactly as the spec does. Phase 4 (US2, T018) adds `GET /api/v1/audits/{job_id}/export`. Phase 5
+(US3, T026) adds the internal Cloud Tasks operation
+`POST /api/v1/internal/tasks/audit-jobs/{job_id}` and whole-API parity: the generated
+`/openapi.json` declares exactly the canonical operations and component schemas, each
+structurally equal to the spec.
 """
 
 import uuid
@@ -22,7 +25,7 @@ from app.core.config import get_settings
 from app.core.security import decode_access_token
 from app.models import AuditJob
 from app.models.audit_job import AuditJobStatus
-from app.services import audit_service
+from app.services import audit_service, task_dispatcher
 from tests.contract.openapi_helpers import generated_spec, normalize_schema, operations
 from tests.utils import build_app
 
@@ -462,3 +465,165 @@ def test_generated_export_operation_matches_the_spec(generated: dict[str, Any]) 
         assert normalize_schema(produced.get("headers"), actual_schemas) == normalize_schema(
             response.get("headers"), spec_schemas
         ), status_code
+
+
+# --- Phase 5 / US3 (T026): POST /api/v1/internal/tasks/audit-jobs/{job_id} -----------------------
+# Google's ID token check is monkeypatched (no network): it accepts only VALID_OIDC_TOKEN, issued
+# for the configured audience to the configured Cloud Tasks service account.
+
+TASK_PATH = "/api/v1/internal/tasks/audit-jobs/{job_id}"
+OIDC_AUDIENCE = "https://quantis-api-test-uc.a.run.app"
+TASKS_SERVICE_ACCOUNT = "quantis-tasks-invoker@quantis-test.iam.gserviceaccount.com"
+VALID_OIDC_TOKEN = "valid.cloud-tasks.oidc-token"
+
+
+def task_url(job_id: str | uuid.UUID) -> str:
+    return f"/api/v1/internal/tasks/audit-jobs/{job_id}"
+
+
+@pytest.fixture
+def cloud_tasks_oidc(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLOUD_TASKS_OIDC_AUDIENCE", OIDC_AUDIENCE)
+    monkeypatch.setenv("CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL", TASKS_SERVICE_ACCOUNT)
+    get_settings.cache_clear()
+
+    def verify(token: str, request: object, audience: str | None = None) -> dict[str, Any]:
+        if token != VALID_OIDC_TOKEN or audience != OIDC_AUDIENCE:
+            raise ValueError("Could not verify token signature.")
+        return {
+            "iss": "https://accounts.google.com",
+            "aud": audience,
+            "email": TASKS_SERVICE_ACCOUNT,
+            "email_verified": True,
+        }
+
+    monkeypatch.setattr(task_dispatcher.id_token, "verify_oauth2_token", verify)
+
+
+OIDC_HEADERS = {"Authorization": f"Bearer {VALID_OIDC_TOKEN}"}
+
+
+@pytest.mark.usefixtures("cloud_tasks_oidc")
+async def test_a_verified_task_delivery_conforms_to_message_response(
+    client: httpx.AsyncClient,
+) -> None:
+    # An unknown (or already claimed) job is skipped idempotently, so Cloud Tasks stops retrying.
+    response = await client.post(task_url(UNKNOWN_JOB_ID), headers=OIDC_HEADERS)
+
+    assert response.status_code == 200
+    assert_conforms(response, TASK_PATH, "post")
+    assert response.json() == {"message": "Audit job task processed."}
+
+
+@pytest.mark.usefixtures("cloud_tasks_oidc")
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param({}, id="no-token"),
+        pytest.param({"Authorization": "Bearer forged.oidc.token"}, id="forged-token"),
+        pytest.param({"Authorization": f"Basic {VALID_OIDC_TOKEN}"}, id="not-bearer"),
+    ],
+)
+async def test_unverified_task_deliveries_conform_to_error_response(
+    headers: dict[str, str], client: httpx.AsyncClient
+) -> None:
+    response = await client.post(task_url(UNKNOWN_JOB_ID), headers=headers)
+
+    assert response.status_code == 401
+    assert_conforms(response, TASK_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+
+
+@pytest.mark.usefixtures("cloud_tasks_oidc")
+async def test_a_quantis_access_token_is_not_a_cloud_tasks_token(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post(task_url(UNKNOWN_JOB_ID), headers=await demo_headers(client))
+
+    assert response.status_code == 401
+    assert_conforms(response, TASK_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+
+
+@pytest.mark.usefixtures("cloud_tasks_oidc")
+async def test_a_malformed_task_job_id_conforms_to_error_response(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post(task_url("not-a-uuid"), headers=OIDC_HEADERS)
+
+    assert response.status_code == 422
+    assert_conforms(response, TASK_PATH, "post")
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+def test_generated_openapi_declares_the_task_operation(generated: dict[str, Any]) -> None:
+    operation = operations(generated)[(TASK_PATH, "post")]
+    documented = SPEC["paths"][TASK_PATH]["post"]
+
+    for key in ("operationId", "tags", "security"):
+        assert operation.get(key) == documented.get(key), key
+
+
+# --- Whole-API parity (T026, ahead of T032) ------------------------------------------------------
+# Structural constraints must match exactly; prose, `servers` and `info.contact` are not compared
+# (see test_audits_openapi.py).
+
+CANONICAL_OPERATIONS = sorted(operations(SPEC))
+
+
+def test_generated_openapi_declares_exactly_the_canonical_operations(
+    generated: dict[str, Any],
+) -> None:
+    assert generated["openapi"] == SPEC["openapi"]
+    assert (generated["info"]["title"], generated["info"]["version"]) == (
+        SPEC["info"]["title"],
+        SPEC["info"]["version"],
+    )
+    assert sorted(operations(generated)) == CANONICAL_OPERATIONS
+
+
+@pytest.mark.parametrize(("path", "method"), CANONICAL_OPERATIONS)
+def test_every_generated_operation_matches_the_canonical_spec(
+    path: str, method: str, generated: dict[str, Any]
+) -> None:
+    actual = operations(generated)[(path, method)]
+    documented = SPEC["paths"][path][method]
+    actual_schemas = generated["components"]["schemas"]
+    spec_schemas = SPEC["components"]["schemas"]
+
+    for key in ("operationId", "tags", "security"):
+        assert actual.get(key) == documented.get(key), key
+    assert normalize_schema(actual.get("requestBody"), actual_schemas) == normalize_schema(
+        documented.get("requestBody"), spec_schemas
+    )
+    assert normalize_schema(actual.get("parameters", []), actual_schemas) == normalize_schema(
+        documented.get("parameters", []), spec_schemas
+    )
+    assert set(actual["responses"]) == set(documented["responses"])
+    for status_code, response in documented["responses"].items():
+        produced = actual["responses"][status_code]
+        assert normalize_schema(produced.get("content"), actual_schemas) == normalize_schema(
+            response.get("content"), spec_schemas
+        ), status_code
+        assert normalize_schema(produced.get("headers"), actual_schemas) == normalize_schema(
+            response.get("headers"), spec_schemas
+        ), status_code
+
+
+def test_generated_component_schemas_are_exactly_the_canonical_ones(
+    generated: dict[str, Any],
+) -> None:
+    actual = generated["components"]["schemas"]
+    canonical = SPEC["components"]["schemas"]
+
+    assert set(actual) - {"ErrorCode"} == set(canonical)
+    for name in canonical:
+        assert normalize_schema(actual[name], actual) == normalize_schema(
+            canonical[name], canonical
+        ), name
+
+
+def test_generated_security_schemes_match_the_canonical_spec(generated: dict[str, Any]) -> None:
+    assert normalize_schema(generated["components"]["securitySchemes"], {}) == normalize_schema(
+        SPEC["components"]["securitySchemes"], {}
+    )

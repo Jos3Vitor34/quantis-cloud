@@ -8,6 +8,10 @@ ones) are limited to `AUDIT_REPORT_RATE_LIMIT_PER_HOUR` per client IP; cached re
 The suite runs with `VERTEX_AI_ENABLED=false` (the default), so every report here comes from the
 deterministic fallback. httpx's ASGI transport returns only after background tasks finish, so an
 uploaded job is already audited when the upload response arrives.
+
+Phase 4 (US2, T020) covers `GET /api/v1/audits/{job_id}/export`. Phase 5 (US3, T028) adds the
+production paths: the 307 redirect to a signed URL when the storage provider signs one, the
+upload's dispatch through the `TaskDispatcher`, and the OIDC-guarded Cloud Tasks worker endpoint.
 """
 
 import asyncio
@@ -22,10 +26,12 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import BackgroundTasks, FastAPI
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_audit_task_dispatcher, get_upload_storage
 from app.core.config import get_settings
 from app.core.security import create_access_token, decode_access_token
 from app.models import AuditJob, User
@@ -36,6 +42,7 @@ from app.services import (
     excel_exporter,
     executive_report_service,
     storage_service,
+    task_dispatcher,
 )
 from tests.utils import build_app
 
@@ -1091,3 +1098,310 @@ async def test_a_failed_cache_write_still_delivers_the_workbook(
 
     assert workbook.sheetnames == EXPORT_SHEETS
     assert (await stored_job(db_session, job_id)).export_storage_key is None
+
+
+# Phase 5 / US3 (T028): the 307 redirect to a GCS Signed URL v4 ----------------------------------
+
+
+class SigningStorage(storage_service.LocalStorageProvider):
+    """Local files that sign download URLs, as the GCS provider does when ENV=production."""
+
+    def __init__(self, base_dir: Path) -> None:
+        super().__init__(base_dir)
+        self.reads: list[str] = []
+        self.signed: list[tuple[str, str, int]] = []
+
+    async def read(self, key: str) -> bytes:
+        self.reads.append(key)
+        return await super().read(key)
+
+    async def signed_download_url(
+        self, key: str, *, download_filename: str, expires_seconds: int = 900
+    ) -> tuple[str, datetime] | None:
+        if not self.path_for(key).is_file():
+            raise FileNotFoundError(key)
+        self.signed.append((key, download_filename, expires_seconds))
+        url = (
+            f"https://storage.googleapis.com/quantis-uploads/{key}"
+            f"?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires={expires_seconds}"
+            "&X-Goog-Signature=0f1e2d"
+        )
+        return url, datetime.now(UTC) + timedelta(seconds=expires_seconds)
+
+
+@pytest.fixture
+def signing_storage(app: FastAPI, upload_dir: Path) -> SigningStorage:
+    storage = SigningStorage(upload_dir)
+    app.dependency_overrides[get_upload_storage] = lambda: storage
+    return storage
+
+
+def parse_expiry(response: httpx.Response) -> datetime:
+    header = response.headers["x-export-expires-at"]
+    assert header.endswith("Z"), header
+    assert "+00:00" not in header
+    return datetime.fromisoformat(header)
+
+
+async def test_an_export_redirects_to_a_signed_url_when_storage_signs(
+    client: httpx.AsyncClient, db_session: AsyncSession, signing_storage: SigningStorage
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    before = datetime.now(UTC)
+
+    response = await client.get(export_path(job_id), headers=bearer(token))
+
+    key = f"{job_id}.export.xlsx"
+    assert response.status_code == 307, response.text
+    assert response.content == b""
+    assert response.headers["location"].startswith(
+        f"https://storage.googleapis.com/quantis-uploads/{key}?"
+    )
+    assert signing_storage.signed == [(key, "ledger_audit_report.xlsx", 900)]
+    expires_at = parse_expiry(response)
+    assert before + timedelta(seconds=899) <= expires_at
+    assert expires_at <= datetime.now(UTC) + timedelta(seconds=901)
+    # The workbook was built and cached under its export key before it was signed.
+    assert (await stored_job(db_session, job_id)).export_storage_key == key
+    assert load_workbook(signing_storage.path_for(key)).sheetnames == EXPORT_SHEETS
+
+
+async def test_a_cached_export_is_signed_without_reading_or_rebuilding_it(
+    client: httpx.AsyncClient, signing_storage: SigningStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    assert (await client.get(export_path(job_id), headers=bearer(token))).status_code == 307
+    signing_storage.reads.clear()
+
+    def no_build(*args: Any, **kwargs: Any) -> bytes:
+        raise AssertionError("the cached workbook must be reused")
+
+    monkeypatch.setattr(excel_exporter, "build_highlighted_audit_workbook", no_build)
+    response = await client.get(export_path(job_id), headers=bearer(token))
+
+    assert response.status_code == 307
+    assert signing_storage.reads == []
+    assert len(signing_storage.signed) == 2
+
+
+async def test_an_evicted_cached_export_is_rebuilt_before_it_is_signed(
+    client: httpx.AsyncClient, signing_storage: SigningStorage, upload_dir: Path
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    assert (await client.get(export_path(job_id), headers=bearer(token))).status_code == 307
+    (upload_dir / f"{job_id}.export.xlsx").unlink()
+
+    response = await client.get(export_path(job_id), headers=bearer(token))
+
+    assert response.status_code == 307
+    assert (upload_dir / f"{job_id}.export.xlsx").is_file()
+
+
+async def test_the_signed_url_lifetime_comes_from_the_settings(
+    client: httpx.AsyncClient, signing_storage: SigningStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GCS_SIGNED_URL_EXPIRE_SECONDS", "120")
+    get_settings.cache_clear()
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    response = await client.get(export_path(job_id), headers=bearer(token))
+
+    assert response.status_code == 307
+    assert signing_storage.signed[0][2] == 120
+    assert parse_expiry(response) <= datetime.now(UTC) + timedelta(seconds=121)
+
+
+async def test_a_sample_export_redirects_for_a_demo_user(
+    client: httpx.AsyncClient, signing_storage: SigningStorage
+) -> None:
+    token = await demo_token(client)
+    sample_id = (await sample_ids(client, token))[0]
+
+    response = await client.get(export_path(sample_id), headers=bearer(token))
+
+    assert response.status_code == 307
+    assert signing_storage.signed[0][0] == f"{sample_id}.export.xlsx"
+
+
+@pytest.mark.usefixtures("signing_storage")
+async def test_signing_storage_keeps_tenant_isolation(client: httpx.AsyncClient) -> None:
+    owner = await standard_token(client)
+    job_id = await upload(client, owner)
+
+    response = await client.get(export_path(job_id), headers=bearer(await standard_token(client)))
+
+    assert response.status_code == 404
+    assert response.json() == NOT_FOUND
+    assert "location" not in response.headers
+
+
+# Phase 5 / US3 (T028): uploads dispatch through the TaskDispatcher ------------------------------
+
+
+class RecordingDispatcher:
+    """Stands in for Cloud Tasks: records the job ids it was asked to run, and runs none."""
+
+    def __init__(self) -> None:
+        self.job_ids: list[uuid.UUID] = []
+
+    async def dispatch_audit_job(
+        self, job_id: uuid.UUID, background_tasks: BackgroundTasks
+    ) -> None:
+        self.job_ids.append(job_id)
+
+
+@pytest.fixture
+def recording_dispatcher(app: FastAPI) -> RecordingDispatcher:
+    dispatcher = RecordingDispatcher()
+    app.dependency_overrides[get_audit_task_dispatcher] = lambda: dispatcher
+    return dispatcher
+
+
+async def test_an_upload_is_dispatched_through_the_task_dispatcher(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    recording_dispatcher: RecordingDispatcher,
+) -> None:
+    token = await standard_token(client)
+
+    job_id = await upload(client, token)
+
+    assert recording_dispatcher.job_ids == [uuid.UUID(job_id)]
+    # Nothing ran it in-process: the job waits for the Cloud Tasks delivery.
+    assert (await stored_job(db_session, job_id)).status == "PENDING"
+
+
+async def test_a_rejected_upload_is_not_dispatched(
+    client: httpx.AsyncClient, recording_dispatcher: RecordingDispatcher
+) -> None:
+    token = await standard_token(client)
+
+    response = await client.post(
+        AUDITS_PATH,
+        headers=bearer(token),
+        files={"file": ("ledger.csv", b"MZ\x90\x00binary", "text/csv")},
+    )
+
+    assert response.status_code == 422
+    assert recording_dispatcher.job_ids == []
+
+
+# Phase 5 / US3 (T028): POST /api/v1/internal/tasks/audit-jobs/{job_id} ---------------------------
+
+OIDC_AUDIENCE = "https://quantis-api-test-uc.a.run.app"
+TASKS_SERVICE_ACCOUNT = "quantis-tasks-invoker@quantis-test.iam.gserviceaccount.com"
+VALID_OIDC_TOKEN = "valid.cloud-tasks.oidc-token"
+OTHER_ACCOUNT_TOKEN = "valid.other-service-account.oidc-token"
+
+
+def task_path(job_id: str | uuid.UUID) -> str:
+    return f"/api/v1/internal/tasks/audit-jobs/{job_id}"
+
+
+@pytest.fixture
+def cloud_tasks_oidc(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Google's ID token check, without the network: returns the tokens it was shown."""
+    monkeypatch.setenv("CLOUD_TASKS_OIDC_AUDIENCE", OIDC_AUDIENCE)
+    monkeypatch.setenv("CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL", TASKS_SERVICE_ACCOUNT)
+    get_settings.cache_clear()
+    seen: list[str] = []
+
+    def verify(token: str, request: object, audience: str | None = None) -> dict[str, Any]:
+        seen.append(token)
+        emails = {
+            VALID_OIDC_TOKEN: TASKS_SERVICE_ACCOUNT,
+            OTHER_ACCOUNT_TOKEN: "intruder@another-project.iam.gserviceaccount.com",
+        }
+        if token not in emails or audience != OIDC_AUDIENCE:
+            raise ValueError("Could not verify token signature.")
+        return {
+            "iss": "https://accounts.google.com",
+            "aud": audience,
+            "email": emails[token],
+            "email_verified": True,
+        }
+
+    monkeypatch.setattr(task_dispatcher.id_token, "verify_oauth2_token", verify)
+    return seen
+
+
+async def pending_dispatched_job(client: httpx.AsyncClient) -> str:
+    """A standard user's upload, left PENDING for Cloud Tasks by the recording dispatcher."""
+    return await upload(client, await standard_token(client))
+
+
+@pytest.mark.usefixtures("recording_dispatcher", "cloud_tasks_oidc")
+async def test_a_verified_cloud_tasks_delivery_audits_the_pending_job(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    job_id = await pending_dispatched_job(client)
+
+    response = await client.post(task_path(job_id), headers=bearer(VALID_OIDC_TOKEN))
+
+    assert response.status_code == 200
+    assert response.json() == {"message": "Audit job task processed."}
+    job = await stored_job(db_session, job_id)
+    assert (job.status, job.row_count, job.anomaly_count) == ("COMPLETED", 63, 12)
+
+
+@pytest.mark.usefixtures("recording_dispatcher", "cloud_tasks_oidc")
+async def test_a_repeated_delivery_is_idempotent(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    job_id = await pending_dispatched_job(client)
+    assert (await client.post(task_path(job_id), headers=bearer(VALID_OIDC_TOKEN))).is_success
+    completed_at = (await stored_job(db_session, job_id)).completed_at
+
+    response = await client.post(task_path(job_id), headers=bearer(VALID_OIDC_TOKEN))
+
+    assert response.status_code == 200
+    job = await stored_job(db_session, job_id)
+    assert (job.status, job.anomaly_count, job.completed_at) == ("COMPLETED", 12, completed_at)
+
+
+@pytest.mark.usefixtures("recording_dispatcher")
+@pytest.mark.parametrize(
+    "token",
+    [
+        pytest.param(None, id="no-token"),
+        pytest.param("forged.oidc.token", id="forged"),
+        pytest.param(OTHER_ACCOUNT_TOKEN, id="another-service-account"),
+        pytest.param("user-access-token", id="quantis-access-token"),
+    ],
+)
+async def test_an_unverified_delivery_is_rejected_and_leaves_the_job_pending(
+    token: str | None,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    cloud_tasks_oidc: list[str],
+) -> None:
+    owner = await standard_token(client)
+    job_id = await upload(client, owner)
+    presented = owner if token == "user-access-token" else token
+    headers = {} if presented is None else bearer(presented)
+
+    response = await client.post(task_path(job_id), headers=headers)
+
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+    assert response.headers["www-authenticate"] == "Bearer"
+    assert (await stored_job(db_session, job_id)).status == "PENDING"
+    assert cloud_tasks_oidc == ([] if presented is None else [presented])
+
+
+@pytest.mark.usefixtures("recording_dispatcher", "cloud_tasks_oidc")
+async def test_an_unconfigured_worker_endpoint_rejects_even_a_google_verified_token(
+    client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL", "")
+    get_settings.cache_clear()
+    job_id = await pending_dispatched_job(client)
+
+    response = await client.post(task_path(job_id), headers=bearer(VALID_OIDC_TOKEN))
+
+    assert response.status_code == 401
+    assert (await stored_job(db_session, job_id)).status == "PENDING"

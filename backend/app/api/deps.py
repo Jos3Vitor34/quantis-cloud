@@ -50,3 +50,7 @@ async def get_current_user(
 def get_upload_storage() -> StorageProvider:
     """Where validated uploads wait for the audit worker (LOCAL_UPLOAD_DIR when ENV=local)."""
     return get_storage_provider(get_settings())
+
+
+def get_audit_task_dispatcher() -> object:
+    raise NotImplementedError  # Red-phase stub (T031)
