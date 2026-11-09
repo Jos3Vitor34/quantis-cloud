@@ -9,6 +9,7 @@ from fastapi import (
     Form,
     Query,
     Request,
+    Response,
     UploadFile,
     status,
 )
@@ -28,7 +29,7 @@ from app.schemas.audit import (
     ExecutiveReportResponse,
 )
 from app.schemas.auth import ErrorResponse
-from app.services import audit_service, executive_report_service
+from app.services import audit_service, excel_exporter, executive_report_service
 from app.services.storage_service import StorageProvider
 
 router = APIRouter(prefix="/audits", tags=["audits"])
@@ -173,6 +174,15 @@ async def get_audit_job_report(
     )
 
 
+NOT_COMPLETED_RESPONSE: dict[int | str, dict[str, Any]] = {
+    409: {
+        "model": ErrorResponse,
+        "description": "Audit job has not completed processing yet "
+        "(`PENDING`, `PROCESSING`, or `FAILED`).",
+    }
+}
+
+
 @router.get(
     "/{job_id}/executive-report",
     operation_id="getExecutiveReport",
@@ -182,11 +192,7 @@ async def get_audit_job_report(
     responses={
         **UNAUTHORIZED_RESPONSE,
         **NOT_FOUND_RESPONSE,
-        409: {
-            "model": ErrorResponse,
-            "description": "Audit job has not completed processing yet "
-            "(`PENDING`, `PROCESSING`, or `FAILED`).",
-        },
+        **NOT_COMPLETED_RESPONSE,
         **_validation_error_response("Query or path parameter validation error."),
         # The generation limit, not a route dependency: cached reads must not spend it.
         429: rate_limited_response(
@@ -204,4 +210,59 @@ async def get_executive_report(
 ) -> ExecutiveReportResponse:
     return await executive_report_service.get_or_generate_executive_report(
         session, request, user, job_id, force=force
+    )
+
+
+@router.get(
+    "/{job_id}/export",
+    operation_id="exportAuditWorkbook",
+    summary="Download the multi-sheet highlighted Excel audit workbook (.xlsx)",
+    response_class=Response,
+    response_model=None,
+    responses={
+        200: {
+            "description": "Streamed multi-sheet highlighted Excel workbook (`ENV=local`).",
+            "headers": {
+                "Content-Disposition": {
+                    "description": "Attachment filename for the exported `.xlsx` workbook.",
+                    "schema": {"type": "string"},
+                }
+            },
+            "content": {
+                excel_exporter.XLSX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}
+            },
+        },
+        # Production only (GCS Signed URL v4); served once the GCS storage provider exists.
+        307: {
+            "description": "Temporary redirect to a time-limited (15-minute) GCS Signed URL v4 "
+            "(`ENV=production`).",
+            "headers": {
+                "Location": {
+                    "description": "Time-limited (15-minute expiration) Google Cloud Storage "
+                    "Signed URL v4 (`GET`).",
+                    "schema": {"type": "string", "format": "uri"},
+                },
+                "X-Export-Expires-At": {
+                    "description": "ISO-8601 UTC expiration timestamp of the GCS Signed URL v4.",
+                    "schema": {"type": "string", "format": "date-time"},
+                },
+            },
+        },
+        **UNAUTHORIZED_RESPONSE,
+        **NOT_FOUND_RESPONSE,
+        **NOT_COMPLETED_RESPONSE,
+        **_validation_error_response("Path parameter validation error."),
+    },
+)
+async def export_audit_workbook(
+    job_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    storage: Annotated[StorageProvider, Depends(get_upload_storage)],
+) -> Response:
+    workbook = await excel_exporter.export_audit_workbook_for_user(session, user, job_id, storage)
+    return Response(
+        content=workbook.content,
+        media_type=excel_exporter.XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{workbook.filename}"'},
     )
