@@ -7,6 +7,7 @@ retries with fallback, and the deterministic fallback report, including clean au
 
 import asyncio
 import json
+import math
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -1396,3 +1397,254 @@ def test_a_signed_grouped_audit_figure_is_read_whole_and_allowed(text: str) -> N
 def test_an_invented_grouped_figure_is_not_split_into_exempt_fragments(text: str) -> None:
     with pytest.raises(AdvisorUnavailableError):
         reconcile(grounded_payload(summary_text=text), threshold_context())
+
+
+# --- agy's Phase 4 verdict: numeral guard hardening (T031a) -------------------------------------
+# ledger_context(): 63 rows, 11 anomalies (CRITICAL 1, HIGH 5, MEDIUM 3, LOW 2; 3 missing values,
+# 2 + 2 outliers, 1 of each other class), exposure 143,000 on `amount`, Benford chi-square 329.93
+# against a critical value of 15.507, outliers on rows 55 (98,000) and 56 (-45,000).
+
+
+def test_the_benford_expected_shares_are_the_first_digit_law() -> None:
+    assert service.BENFORD_EXPECTED_PCTS == (30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6)
+
+
+@pytest.mark.parametrize("share", [30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6])
+def test_benford_expected_digit_shares_may_be_quoted(share: float) -> None:
+    text = f"Benford's law expects {share}% of amounts to lead with this digit."
+
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def test_a_share_that_is_neither_benford_nor_an_audit_figure_is_rejected() -> None:
+    with pytest.raises(AdvisorUnavailableError, match=r"30.2"):
+        reconcile(
+            grounded_payload(summary_text="Leading 1s should make up 30.2% of amounts."),
+            ledger_context(),
+        )
+
+
+def test_the_remediation_timeframes_are_the_ruled_ones() -> None:
+    assert frozenset({14.0, 24.0, 30.0, 48.0, 60.0, 72.0, 90.0}) == (
+        service.EXEMPT_TIMEFRAME_FIGURES
+    )
+    assert service.EXEMPT_TIMEFRAME_FIGURES <= service.EXEMPT_PROSE_FIGURES
+
+
+@pytest.mark.parametrize(
+    "horizon", ["14 days", "24 hours", "30 days", "48 hours", "60 days", "72 hours", "90 days"]
+)
+def test_common_remediation_timeframes_are_exempt(horizon: str) -> None:
+    text = f"Review every flagged payment within {horizon}."
+
+    report = reconcile(grounded_payload(action={"action": text}), ledger_context())
+
+    assert report.priority_remediation_actions[0].action == text
+
+
+def test_an_unusual_timeframe_is_still_checked() -> None:
+    with pytest.raises(AdvisorUnavailableError, match="120"):
+        reconcile(
+            grounded_payload(action={"action": "Review every flagged payment within 120 days."}),
+            ledger_context(),
+        )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Benford testing gives a chi-square of 329.9 over 362 values.",
+        "The chi-square exceeds the critical value of 15.5.",
+    ],
+)
+def test_figures_rounded_to_one_decimal_are_allowed(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def test_one_decimal_rounding_is_part_of_the_allow_list() -> None:
+    ctx = ledger_context()
+    figures = service.ground_truth_figures(
+        ctx, service.compute_financial_exposure(ctx.summary, ctx.findings)
+    )
+
+    assert {329.9, 329.93, 330.0, 15.5, 15.51} <= figures
+
+
+def test_a_two_decimal_figure_is_still_checked_to_the_cent() -> None:
+    ctx = ledger_context()
+    columns = list(ctx.summary.columns)
+    columns[2] = columns[2].model_copy(update={"mean": 1234.5678})
+    ctx = with_columns(ctx, columns)
+
+    reconcile(grounded_payload(summary_text="A mean of 1,234.6 per invoice."), ctx)
+    # 1,234.60 claims cent precision; the mean is 1,234.57.
+    with pytest.raises(AdvisorUnavailableError, match=r"1,234.60"):
+        reconcile(grounded_payload(summary_text="A mean of 1,234.60 per invoice."), ctx)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "HIGH findings make up 45.5% of the 11 anomalies.",  # 5 / 11
+        "HIGH findings make up 45.45% of the 11 anomalies.",
+        "Missing values are 27.27% of all findings.",  # 3 / 11
+        "Interquartile outliers account for 18.2% of findings.",  # 2 / 11
+        "The single formula injection is 9.1% of findings.",  # 1 / 11
+        "Low-severity items are 18.18% of the total.",  # LOW 2 / 11
+        "About 45% of the findings are HIGH.",  # whole-number share
+    ],
+)
+def test_derived_class_and_severity_shares_are_allowed(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def test_derived_shares_join_the_allow_list() -> None:
+    ctx = ledger_context()
+    figures = service.ground_truth_figures(
+        ctx, service.compute_financial_exposure(ctx.summary, ctx.findings)
+    )
+
+    assert {45.45, 45.5, 27.27, 27.3, 18.18, 18.2, 9.09, 9.1} <= figures
+
+
+def test_an_invented_share_is_rejected() -> None:
+    with pytest.raises(AdvisorUnavailableError, match=r"62.5"):
+        reconcile(
+            grounded_payload(summary_text="HIGH findings make up 62.5% of the anomalies."),
+            ledger_context(),
+        )
+
+
+def test_a_clean_audit_has_no_derived_shares_to_divide_by_zero() -> None:
+    ctx = context(summary([column("amount")]))
+
+    figures = service.ground_truth_figures(ctx, service.compute_financial_exposure(ctx.summary, []))
+
+    assert all(math.isfinite(figure) for figure in figures)
+
+
+def named_context(
+    filename: str, *, sheet_name: str | None = None, header: str = "amount"
+) -> ReportContext:
+    """A context whose own figures avoid 20, 25, 26, 202 and 447 (iqr is 33, not 20)."""
+    profile = column(header).model_copy(update={"iqr": 33.0})
+    audit_summary = summary([profile], by_type={"OUTLIER_IQR": 2}).model_copy(
+        update={"sheet_name": sheet_name}
+    )
+    return ReportContext(
+        job_id=JOB_ID,
+        filename=filename,
+        row_count=63,
+        column_count=1,
+        summary=audit_summary,
+        findings=[],
+    )
+
+
+def test_numbers_in_names_are_exempt_as_whole_tokens() -> None:
+    ctx = named_context(
+        "Q3_2026_Accounts_Payable_Ledger.xlsx", sheet_name="Ledger 4471", header="amount_2025"
+    )
+    text = "The Q3 2026 ledger (sheet Ledger 4471) shows outliers in its 2025 amounts."
+
+    report = reconcile(grounded_payload(summary_text=text), ctx)
+
+    assert report.executive_summary == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Payments to 20 vendors need review.",
+        "Another 26 invoices need review.",
+        "A further 202 rows need review.",
+    ],
+)
+def test_fragments_of_a_filename_number_are_not_exempt(text: str) -> None:
+    ctx = named_context("Q3_2026_Accounts_Payable_Ledger.xlsx")
+
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text=text), ctx)
+
+
+@pytest.mark.parametrize(
+    ("text", "ctx_kwargs"),
+    [
+        ("Sheet totals show 447 duplicates.", {"sheet_name": "Ledger 4471"}),
+        ("The 25 largest amounts were reviewed.", {"header": "amount_2025"}),
+    ],
+)
+def test_fragments_of_sheet_and_header_numbers_are_not_exempt(
+    text: str, ctx_kwargs: dict[str, Any]
+) -> None:
+    ctx = named_context("ledger.csv", **ctx_kwargs)
+
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text=text), ctx)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Calculated exposure reaches $143K on amount.",
+        "Calculated exposure reaches 143k on amount.",
+        "Calculated exposure reaches $0.14M on amount.",
+        "Row 55 carries a 98K spike.",
+    ],
+)
+def test_an_abbreviated_audit_figure_is_allowed(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ["$1.2M", "150K", "2.5B", "200k", "$0.15M", "$10M"],
+)
+def test_an_invented_magnitude_suffixed_figure_is_rejected(literal: str) -> None:
+    text = f"Exposure could reach {literal} if the pattern continues."
+
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text=text), ledger_context())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Clear the queue in 30-60 days.",  # both ends exempt timeframes
+        "Rows 55-56 hold the largest outliers.",  # both ends audit figures
+        "Apply a 2-3 person review.",  # small integers
+    ],
+)
+def test_a_range_of_allowed_figures_is_allowed(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Between 50-100 payments may be affected.",
+        "Expect 1000-2000 further duplicates.",
+        "Rows 55-57 hold the largest outliers.",
+    ],
+)
+def test_each_end_of_a_hyphenated_range_is_checked(text: str) -> None:
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text=text), ledger_context())
+
+
+def test_dates_and_identifiers_are_still_not_figures() -> None:
+    text = "Invoice INV-20419 posted on 2026-11-06 needs a 3-way match review."
+
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
