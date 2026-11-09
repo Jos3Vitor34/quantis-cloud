@@ -507,17 +507,27 @@ _NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?"
 # `-5,291.86` and `1,200,000` are read whole instead of as fragments (`291.86`, `000`) that the
 # 0..10 exemption would wave through. Figures are compared unsigned (the allow-list has both).
 PROSE_NUMERAL_PATTERN = re.compile(rf"(?<![A-Za-z0-9_.,-])-?{_NUMBER}(?![A-Za-z0-9_-]|[.,]\d)")
-# Two figures joined by a hyphen ("50-100", "30-60 days"): each end is checked as a figure. A
-# date (`2026-11-06`) has a third part, so it is still not a figure.
+# The left side of a hyphen compound: a range ("50-100", "$900,000-$45,000", "$777-45K") or a
+# number-word compound ("5,555-row", "$777-plus"). A date (`2026-11-06`) has a third part, so it
+# is still not a figure.
+PROSE_HYPHEN_LEFT_PATTERN = re.compile(
+    rf"(?<![A-Za-z0-9_.,-])({_NUMBER})(?=-[$€£A-Za-z\d])(?!-{_NUMBER}-\d)"
+)
+# The right side of a plain range ("50-100", "30-60 days"); a currency symbol or a magnitude
+# suffix on it is read by the other patterns.
 PROSE_RANGE_PATTERN = re.compile(
-    rf"(?<![A-Za-z0-9_.,-])({_NUMBER})-({_NUMBER})(?![A-Za-z0-9_-]|[.,]\d)"
+    rf"(?<![A-Za-z0-9_.,-]){_NUMBER}-({_NUMBER})(?![A-Za-z0-9_-]|[.,]\d)"
 )
-# A figure with a magnitude suffix ("$1.2M", "143K", "2.5B"): an audit figure must round to it at
-# the precision written (143,000 -> "143K" or "$0.14M", never "$0.15M").
+# A figure with a magnitude suffix ("$1.2M", "143K", "2.5B", "$1.2MM", "$3bn"): an audit figure
+# must round to it at the precision written (143,000 -> "143K" or "$0.14M", never "$0.15M").
 PROSE_MAGNITUDE_PATTERN = re.compile(
-    rf"(?<![A-Za-z0-9_.,])({_NUMBER})([KMB])(?![A-Za-z0-9_])", re.IGNORECASE
+    rf"(?<![A-Za-z0-9_.,])({_NUMBER})(MM|MN|BN|K|M|B)(?![A-Za-z0-9_])", re.IGNORECASE
 )
-MAGNITUDE_SCALES = {"K": 1e3, "M": 1e6, "B": 1e9}
+MAGNITUDE_SCALES = {"K": 1e3, "M": 1e6, "MM": 1e6, "MN": 1e6, "B": 1e9, "BN": 1e9}
+# An ISO currency code glued to a figure ("USD777,000", "777,000USD") is split off first, so the
+# figure is read like "$777,000".
+_GLUED_CURRENCY_BEFORE = re.compile(r"\b(USD|EUR|GBP|BRL|CAD|AUD|JPY|CHF)(?=\d)")
+_GLUED_CURRENCY_AFTER = re.compile(r"(?<=\d)(USD|EUR|GBP|BRL|CAD|AUD|JPY|CHF)\b")
 # Numbers inside the audit's own text (thresholds such as `Within [-5291.86, 10595.23]`) and inside
 # the filename, sheet name and headers (exempted as whole tokens: `Q3_2026_...` gives 3 and 2026).
 _SOURCE_NUMERAL_PATTERN = re.compile(_NUMBER)
@@ -537,14 +547,13 @@ PROSE_FIGURE_TOLERANCE = 0.01
 _FLOAT_SLACK = 1e-9
 
 
-def _add_figure(figures: set[float], value: float | None, *, one_decimal: bool = True) -> None:
+def _add_figure(figures: set[float], value: float | None) -> None:
     """The figure as the model may write it: to the cent, to one decimal, whole, and unsigned."""
     if value is None or not math.isfinite(value):
         return
     for candidate in (value, abs(value)):
         figures.add(round(candidate, 2))
-        if one_decimal:
-            figures.add(round(candidate, 1))
+        figures.add(round(candidate, 1))
         figures.add(float(round(candidate)))
 
 
@@ -603,16 +612,12 @@ def _ground_truth_values(context: ReportContext, exposure: FinancialExposure) ->
     return values
 
 
-def _figure_set(values: Iterable[float | None], *, one_decimal: bool) -> set[float]:
-    figures: set[float] = set()
-    for value in values:
-        _add_figure(figures, value, one_decimal=one_decimal)
-    return figures
-
-
 def ground_truth_figures(context: ReportContext, exposure: FinancialExposure) -> set[float]:
     """Every figure the prompt gave the model, as it may be written (to 2, 1 or 0 decimals)."""
-    return _figure_set(_ground_truth_values(context, exposure), one_decimal=True)
+    figures: set[float] = set()
+    for value in _ground_truth_values(context, exposure):
+        _add_figure(figures, value)
+    return figures
 
 
 class _ProseFigure(NamedTuple):
@@ -629,14 +634,15 @@ def _prose_figure(literal: str, scale: float | None = None, suffix: str = "") ->
 
 
 def _prose_figures(text: str) -> list[_ProseFigure]:
-    """Standalone figures, both ends of hyphenated ranges, and magnitude-suffixed figures.
+    """Standalone figures, both sides of hyphen compounds, and magnitude-suffixed figures.
 
-    The three patterns never read the same characters: a plain figure may not touch a hyphen or a
-    letter, which is exactly where a range or a suffix starts.
+    The patterns never read the same characters: a plain figure may not touch a hyphen or a
+    letter, which is exactly where a compound or a suffix starts.
     """
+    text = _GLUED_CURRENCY_AFTER.sub(r" \1", _GLUED_CURRENCY_BEFORE.sub(r"\1 ", text))
     figures = [_prose_figure(literal) for literal in PROSE_NUMERAL_PATTERN.findall(text)]
-    for low, high in PROSE_RANGE_PATTERN.findall(text):
-        figures += [_prose_figure(low), _prose_figure(high)]
+    figures += [_prose_figure(literal) for literal in PROSE_HYPHEN_LEFT_PATTERN.findall(text)]
+    figures += [_prose_figure(literal) for literal in PROSE_RANGE_PATTERN.findall(text)]
     for number, suffix in PROSE_MAGNITUDE_PATTERN.findall(text):
         figures.append(_prose_figure(number, MAGNITUDE_SCALES[suffix.upper()], suffix))
     return figures
@@ -649,47 +655,47 @@ def _validate_prose_numerals(
 
     Exempt: integers 0..10, 100, the common remediation timeframes, Benford's expected shares, and
     whole number tokens of the filename, the sheet name or a header (`2026` in
-    `Q3_2026_Accounts_Payable_Ledger.xlsx`, but not `20` or `202`). A figure matches when it is
-    within one cent of an allowed value; one written with two or more decimals must match to the
-    cent, not a one-decimal rounding. A magnitude-suffixed figure (`143K`) must equal an audit
-    figure rounded at its written precision. The two ends of a range are checked separately.
+    `Q3_2026_Accounts_Payable_Ledger.xlsx`, but not `20` or `202`). A figure is checked at the
+    precision it is written with: a whole number or one decimal must be an audit figure rounded
+    that way (either way at the half), and two or more decimals must be within one cent. A
+    magnitude-suffixed figure (`143K`, `$0.14M`) is checked the same way after scaling. Both sides
+    of a hyphen compound are checked.
     """
     summary = context.summary
     names = [context.filename, summary.sheet_name or "", *summary.sanitized_headers]
     name_figures = {
         value for name in names for _, value in _numerals(name, _SOURCE_NUMERAL_PATTERN)
     }
-    values: list[float | None] | None = None
-    figures: set[float] = set()
-    cent_figures: set[float] = set()
+    allowed: list[float] | None = None
     for text in texts:
         for figure in _prose_figures(text):
             if figure.scale is None and (
                 figure.value in EXEMPT_PROSE_FIGURES or figure.value in name_figures
             ):
                 continue
-            if values is None:
-                values = _ground_truth_values(context, exposure)
-                figures = _figure_set(values, one_decimal=True)
-                cent_figures = _figure_set(values, one_decimal=False)
-            if not _is_audit_figure(figure, figures, cent_figures):
+            if allowed is None:
+                allowed = [
+                    abs(value)
+                    for value in _ground_truth_values(context, exposure)
+                    if value is not None and math.isfinite(value)
+                ]
+            if not _is_audit_figure(figure, allowed):
                 raise AdvisorUnavailableError(
                     f"LLM prose contains unverified quantitative figure: {figure.literal!r}"
                 )
 
 
-def _is_audit_figure(figure: _ProseFigure, figures: set[float], cent_figures: set[float]) -> bool:
-    if figure.scale is not None:
-        scale = figure.scale
-        return any(
-            abs(round(abs(allowed) / scale, figure.decimals) - figure.value) <= _FLOAT_SLACK
-            for allowed in cent_figures
-        )
-    allowed_figures = cent_figures if figure.decimals >= 2 else figures
-    return any(
-        abs(figure.value - allowed) <= PROSE_FIGURE_TOLERANCE + _FLOAT_SLACK
-        for allowed in allowed_figures
-    )
+def _is_audit_figure(figure: _ProseFigure, allowed: list[float]) -> bool:
+    """`figure` is one of the unsigned audit figures `allowed`, at its written precision."""
+    half_step = 0.5 * 10.0**-figure.decimals
+    if figure.scale is None:
+        scale = 1.0
+        tolerance = PROSE_FIGURE_TOLERANCE if figure.decimals >= 2 else half_step
+    elif figure.value == 0:
+        return False  # "$0M" says nothing an audit figure could back
+    else:
+        scale, tolerance = figure.scale, half_step
+    return any(abs(value / scale - figure.value) <= tolerance + _FLOAT_SLACK for value in allowed)
 
 
 def reconcile_synthesis(

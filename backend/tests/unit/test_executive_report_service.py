@@ -1648,3 +1648,60 @@ def test_dates_and_identifiers_are_still_not_figures() -> None:
     report = reconcile(grounded_payload(summary_text=text), ledger_context())
 
     assert report.executive_summary == text
+
+
+# --- Phase 5 review: hyphen compounds, finance suffixes, currency codes, rounding boundaries -----
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Exposure ranges $900,000-$45,000 across the ledger.",
+        "Between $777-$45,000 was paid twice.",
+        "Duplicates total $777-45K in the quarter.",
+        "A 5,555-row cluster needs review.",
+        "The 5,555-invoice batch was posted twice.",
+        "Fees of $777-plus were charged.",
+        "Exposure could reach $1.2MM.",
+        "Exposure could reach $1.2bn.",
+        "Exposure could reach $3mn.",
+        "Exposure could reach USD777,000.",
+        "Exposure could reach 777,000USD.",
+        "Exposure could reach $0M.",
+    ],
+)
+def test_invented_figures_in_compounds_suffixes_and_currency_codes_are_rejected(
+    text: str,
+) -> None:
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text=text), ledger_context())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Outliers range $45,000-$98,000 on amount.",
+        "The 63-row ledger was fully reviewed.",
+        "Calculated exposure is USD143,000 on amount.",
+        "Calculated exposure is 143,000USD on amount.",
+        "Calculated exposure is $0.14mn on amount.",
+        "Calculated exposure is $0.14MM on amount.",
+        "Row 56 carries a $0.05M credit.",  # 45,000 at two decimals of a million
+    ],
+)
+def test_audit_figures_in_compounds_suffixes_and_currency_codes_are_allowed(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def test_one_decimal_figures_round_either_way_at_the_half() -> None:
+    ctx = ledger_context()
+    columns = list(ctx.summary.columns)
+    columns[2] = columns[2].model_copy(update={"mean": 1234.25})
+    ctx = with_columns(ctx, columns)
+
+    reconcile(grounded_payload(summary_text="A mean of 1,234.3 per invoice."), ctx)
+    reconcile(grounded_payload(summary_text="A mean of 1,234.2 per invoice."), ctx)
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text="A mean of 1,234.4 per invoice."), ctx)
