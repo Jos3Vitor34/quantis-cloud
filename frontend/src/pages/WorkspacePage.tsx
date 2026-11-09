@@ -15,8 +15,17 @@ import {
 } from "../components/auditLabels";
 import { BenfordChart } from "../components/BenfordChart";
 import { DemoSessionBanner } from "../components/DemoSessionBanner";
+import { ExecutiveReportPanel } from "../components/ExecutiveReportPanel";
+import type { ExecutiveReportLoader } from "../components/ExecutiveReportPanel";
 import { useAuth } from "../context/AuthContext";
-import { getAuditJobReport, getAuditJobStatus, listAuditJobs } from "../services/auditApi";
+import {
+  auditExportFilename,
+  downloadAuditExport,
+  getAuditJobReport,
+  getAuditJobStatus,
+  getExecutiveReport,
+  listAuditJobs,
+} from "../services/auditApi";
 import { describeError } from "../services/describeError";
 import type {
   AuditJobResponse,
@@ -224,6 +233,73 @@ function ColumnTable({ columns }: { columns: ColumnProfile[] }) {
   );
 }
 
+type ExportDownloader = (job: AuditJobResponse) => Promise<void>;
+
+/** "Download Highlighted Excel (.xlsx)" for a completed audit, with its busy and error states. */
+function ExportWorkbookButton({
+  job,
+  download,
+}: {
+  job: AuditJobResponse;
+  download: ExportDownloader;
+}) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  function start() {
+    if (pending) {
+      return;
+    }
+    setPending(true);
+    setError(null);
+    download(job).then(
+      () => {
+        if (mounted.current) {
+          setPending(false);
+        }
+      },
+      (failure: unknown) => {
+        if (mounted.current) {
+          setPending(false);
+          setError(describeError(failure));
+        }
+      },
+    );
+  }
+
+  return (
+    <div className="mt-4">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        <button
+          type="button"
+          aria-disabled={pending}
+          onClick={start}
+          className="rounded-md bg-pen px-5 py-2.5 text-sm font-medium text-white hover:bg-pen-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
+        >
+          {pending ? "Preparing the workbook…" : "Download Highlighted Excel (.xlsx)"}
+        </button>
+        <p className="max-w-[46ch] text-sm leading-snug text-ink/80">
+          A workpaper for offline review: KPI dashboard, the data grid with flagged cells
+          highlighted and annotated, and the findings log.
+        </p>
+      </div>
+      {error !== null && (
+        <p role="alert" className="mt-2 max-w-[60ch] font-medium text-error">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 interface ReportViewProps {
   job: AuditJobResponse;
   report: AuditReportResponse | null;
@@ -235,6 +311,8 @@ interface ReportViewProps {
   filters: AnomalyFilters;
   onFilterChange: (next: AnomalyFilters) => void;
   onPageChange: (offset: number) => void;
+  loadExecutiveReport: ExecutiveReportLoader;
+  downloadExport: ExportDownloader;
 }
 
 function ReportView({
@@ -247,6 +325,8 @@ function ReportView({
   filters,
   onFilterChange,
   onPageChange,
+  loadExecutiveReport,
+  downloadExport,
 }: ReportViewProps) {
   const headingId = useId();
   const summary = report?.metadata_summary ?? null;
@@ -261,9 +341,12 @@ function ReportView({
         </h2>
         {job.is_sample && <SampleBadge />}
       </div>
+      {job.status === "COMPLETED" && (
+        <ExportWorkbookButton key={job.id} job={job} download={downloadExport} />
+      )}
 
       {/* One live region for the whole lifecycle, so the change to complete or failed is read out. */}
-      <div role="status">
+      <div role="status" aria-label="Audit status">
         {ACTIVE_STATUSES.has(job.status) && (
           <div className="mt-4">
             <p className="font-medium">
@@ -329,6 +412,10 @@ function ReportView({
                 {summary.total_detected_anomalies > summary.persisted_anomaly_count &&
                   ` The report keeps the ${formatCount(summary.persisted_anomaly_count)} most severe of ${formatCount(summary.total_detected_anomalies)} findings.`}
               </p>
+
+              <div className="mt-10">
+                <ExecutiveReportPanel jobId={job.id} loadReport={loadExecutiveReport} />
+              </div>
 
               <h3 className="mt-10 font-display text-xl font-semibold">Benford&rsquo;s Law</h3>
               <p className="mt-1 max-w-[65ch] text-sm leading-relaxed">
@@ -561,6 +648,19 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
     [restartPolling],
   );
 
+  const loadExecutiveReport = useCallback<ExecutiveReportLoader>(
+    (jobId, { force }) => authorizedRequest((token) => getExecutiveReport(token, jobId, { force })),
+    [authorizedRequest],
+  );
+
+  const downloadExport = useCallback<ExportDownloader>(
+    (job) =>
+      authorizedRequest((token) =>
+        downloadAuditExport(token, job.id, auditExportFilename(job.filename)),
+      ),
+    [authorizedRequest],
+  );
+
   const handleUploaded = useCallback(
     (job: AuditJobResponse) => {
       setJobs((current) => [job, ...(current ?? []).filter((known) => known.id !== job.id)]);
@@ -594,6 +694,8 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
               setOffset(0);
             }}
             onPageChange={setOffset}
+            loadExecutiveReport={loadExecutiveReport}
+            downloadExport={downloadExport}
           />
         )}
       </div>

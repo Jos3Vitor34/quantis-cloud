@@ -11,6 +11,7 @@ import {
   anomaly,
   CONFORMING_AMOUNTS,
   DEVIATING_AMOUNTS,
+  executiveReport,
   job as fixtureJob,
   report as fixtureReport,
   summary,
@@ -89,7 +90,9 @@ function requestUrl(input: Parameters<typeof fetch>[0]): string {
 /**
  * Answers each request by "METHOD url" or by bare url (any method), ignoring the query string;
  * anything unexpected fails the request instead of hanging. The workspace lists audits as soon
- * as it opens, so `GET /api/v1/audits` answers with an empty list unless a test overrides it.
+ * as it opens, so `GET /api/v1/audits` answers with an empty list unless a test overrides it. A
+ * completed audit loads its executive report, so any `.../executive-report` path answers with
+ * the fixture report unless a test routes it.
  */
 function routeFetch(fetchMock: FetchMock, routes: Record<string, Handler>): void {
   const table: Record<string, Handler> = {
@@ -102,7 +105,10 @@ function routeFetch(fetchMock: FetchMock, routes: Record<string, Handler>): void
     const url = new URL(requestUrl(input));
     const path = `${url.origin}${url.pathname}`;
     const method = init?.method ?? "GET";
-    const handler = table[`${method} ${path}`] ?? table[path];
+    const handler =
+      table[`${method} ${path}`] ??
+      table[path] ??
+      (path.endsWith("/executive-report") ? () => jsonResponse(executiveReport()) : undefined);
     if (handler === undefined) {
       return Promise.reject(new Error(`unexpected request to ${method} ${url.href}`));
     }
@@ -604,7 +610,7 @@ describe("audit reports in the workspace", () => {
     });
     await openStandardWorkspace();
     const reportView = await findReport(running.filename);
-    const live = reportView.getByRole("status");
+    const live = reportView.getByRole("status", { name: "Audit status" });
 
     await advance(POLL_INTERVAL_MS);
 
@@ -612,7 +618,7 @@ describe("audit reports in the workspace", () => {
       expect(live).toHaveTextContent("The audit is complete. 3 findings.");
     });
     // The same live region, so screen readers hear the change.
-    expect(reportView.getByRole("status")).toBe(live);
+    expect(reportView.getByRole("status", { name: "Audit status" })).toBe(live);
   });
 
   it("keeps polling after a failed status check, backing off", async () => {
@@ -809,5 +815,233 @@ describe("audit reports in the workspace", () => {
     expect(await auditList().findByRole("alert")).toHaveTextContent(
       /^Your audits could not be loaded\./,
     );
+  });
+});
+
+// --- Feature 003 US1 + US2 (T024/T025): executive report and Excel export -----------------------
+
+const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const DOWNLOAD_NAME = /download highlighted excel \(\.xlsx\)/i;
+
+function executiveReportUrl(id: string): string {
+  return `${AUDITS_URL}/${id}/executive-report`;
+}
+
+function exportUrl(id: string): string {
+  return `${AUDITS_URL}/${id}/export`;
+}
+
+function workbook(filename: string): Response {
+  return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), {
+    status: 200,
+    headers: {
+      "Content-Type": XLSX_TYPE,
+      "Content-Disposition": `attachment; filename="${filename}"`,
+    },
+  });
+}
+
+describe("executive report and Excel export in the workspace", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  let downloads: HTMLAnchorElement[];
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    downloads = [];
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal(
+      "URL",
+      Object.assign(URL, {
+        createObjectURL: vi.fn(() => "blob:quantis/export"),
+        revokeObjectURL: vi.fn(),
+      }),
+    );
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push(this);
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function completedTravelRoutes(extra: Record<string, Handler> = {}): Record<string, Handler> {
+    return {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [TRAVEL], total: 1 }),
+      [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, FINDINGS),
+      [executiveReportUrl(TRAVEL.id)]: (_init, url) =>
+        jsonResponse(
+          executiveReport({
+            job_id: TRAVEL.id,
+            executive_summary:
+              url.searchParams.get("force") === "true"
+                ? "Regenerated: the travel claims hold one executable payload."
+                : "The travel claims hold one executable payload and two outlier claims.",
+          }),
+        ),
+      ...extra,
+    };
+  }
+
+  it("shows the executive report of a completed audit", async () => {
+    routeFetch(fetchMock, completedTravelRoutes());
+
+    await openDemoWorkspace();
+
+    const reportView = await findReport(TRAVEL.filename);
+    expect(
+      await reportView.findByText(
+        "The travel claims hold one executable payload and two outlier claims.",
+      ),
+    ).toBeVisible();
+    expect(reportView.getByRole("heading", { name: "Executive summary" })).toBeVisible();
+    const [request] = getCalls(fetchMock, executiveReportUrl(TRAVEL.id));
+    expect(request?.search).toBe("");
+  });
+
+  it("regenerates the executive report with force on request", async () => {
+    routeFetch(fetchMock, completedTravelRoutes());
+    await openDemoWorkspace();
+    const reportView = await findReport(TRAVEL.filename);
+
+    await userEvent.click(await reportView.findByRole("button", { name: "Regenerate report" }));
+
+    expect(
+      await reportView.findByText("Regenerated: the travel claims hold one executable payload."),
+    ).toBeVisible();
+    const calls = getCalls(fetchMock, executiveReportUrl(TRAVEL.id));
+    expect(calls.at(-1)?.search).toBe("?force=true");
+  });
+
+  it("downloads the highlighted workbook with the access token", async () => {
+    routeFetch(
+      fetchMock,
+      completedTravelRoutes({
+        [exportUrl(TRAVEL.id)]: () =>
+          workbook("FY2026_Travel_Expense_Reimbursements_audit_report.xlsx"),
+      }),
+    );
+    await openDemoWorkspace();
+    const reportView = await findReport(TRAVEL.filename);
+
+    await userEvent.click(await reportView.findByRole("button", { name: DOWNLOAD_NAME }));
+
+    await waitFor(() => {
+      expect(downloads).toHaveLength(1);
+    });
+    expect(downloads[0]?.download).toBe("FY2026_Travel_Expense_Reimbursements_audit_report.xlsx");
+    const exportCall = fetchMock.mock.calls.find(([target]) => requestUrl(target) === exportUrl(TRAVEL.id));
+    expect(new Headers(exportCall?.[1]?.headers).get("Authorization")).toBe("Bearer access-token");
+    expect(reportView.getByRole("button", { name: DOWNLOAD_NAME })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  });
+
+  it("shows that the workbook is being prepared and ignores repeated clicks", async () => {
+    let finish: (() => void) | undefined;
+    routeFetch(
+      fetchMock,
+      completedTravelRoutes({
+        [exportUrl(TRAVEL.id)]: () =>
+          new Promise<Response>((resolve) => {
+            finish = () => {
+              resolve(workbook("travel_audit_report.xlsx"));
+            };
+          }),
+      }),
+    );
+    await openDemoWorkspace();
+    const reportView = await findReport(TRAVEL.filename);
+    await userEvent.click(await reportView.findByRole("button", { name: DOWNLOAD_NAME }));
+
+    const busy = await reportView.findByRole("button", { name: /preparing the workbook/i });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(busy);
+    expect(getCalls(fetchMock, exportUrl(TRAVEL.id))).toHaveLength(1);
+
+    act(() => {
+      finish?.();
+    });
+
+    expect(await reportView.findByRole("button", { name: DOWNLOAD_NAME })).toBeVisible();
+    expect(downloads).toHaveLength(1);
+  });
+
+  it("explains why a download failed and lets the user try again", async () => {
+    let attempts = 0;
+    routeFetch(
+      fetchMock,
+      completedTravelRoutes({
+        [exportUrl(TRAVEL.id)]: () => {
+          attempts += 1;
+          return attempts === 1
+            ? errorResponse(
+                409,
+                "Audit job has not completed processing yet.",
+                "AUDIT_JOB_NOT_COMPLETED",
+              )
+            : workbook("travel_audit_report.xlsx");
+        },
+      }),
+    );
+    await openDemoWorkspace();
+    const reportView = await findReport(TRAVEL.filename);
+
+    await userEvent.click(await reportView.findByRole("button", { name: DOWNLOAD_NAME }));
+
+    expect(await reportView.findByRole("alert")).toHaveTextContent(
+      "The executive report and Excel export are available once the audit has completed.",
+    );
+    expect(downloads).toHaveLength(0);
+
+    await userEvent.click(reportView.getByRole("button", { name: DOWNLOAD_NAME }));
+
+    await waitFor(() => {
+      expect(downloads).toHaveLength(1);
+    });
+    expect(reportView.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("renews an expired access token once and retries the download", async () => {
+    routeFetch(fetchMock, {
+      ...completedTravelRoutes(),
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [fixtureJob()], total: 1 }),
+      [reportUrl(fixtureJob().id)]: reportHandler(fixtureJob(), FINDINGS),
+      [executiveReportUrl(fixtureJob().id)]: () => jsonResponse(executiveReport()),
+      [REFRESH_URL]: () => jsonResponse(session(false, "renewed-token")),
+      [exportUrl(fixtureJob().id)]: (init) =>
+        new Headers(init?.headers).get("Authorization") === "Bearer renewed-token"
+          ? workbook("ledger_audit_report.xlsx")
+          : errorResponse(401, "Access token has expired.", "AUTH_TOKEN_EXPIRED"),
+    });
+    await openStandardWorkspace();
+    const reportView = await findReport(fixtureJob().filename);
+
+    await userEvent.click(await reportView.findByRole("button", { name: DOWNLOAD_NAME }));
+
+    await waitFor(() => {
+      expect(downloads).toHaveLength(1);
+    });
+    expect(getCalls(fetchMock, exportUrl(fixtureJob().id))).toHaveLength(2);
+  });
+
+  it("offers no report or export while an audit is running", async () => {
+    const running = runningJob();
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [running], total: 1 }),
+      [jobUrl(running.id)]: () => jsonResponse(running),
+    });
+    await openStandardWorkspace();
+
+    const reportView = await findReport(running.filename);
+
+    expect(reportView.queryByRole("button", { name: DOWNLOAD_NAME })).not.toBeInTheDocument();
+    expect(reportView.queryByRole("heading", { name: "Executive summary" })).not.toBeInTheDocument();
+    expect(getCalls(fetchMock, executiveReportUrl(running.id))).toHaveLength(0);
   });
 });
