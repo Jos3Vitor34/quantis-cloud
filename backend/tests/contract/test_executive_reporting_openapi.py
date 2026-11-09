@@ -3,8 +3,8 @@
 The feature 003 contract copy is byte-identical to the canonical `specs/openapi.yaml`. Phase 3
 (US1, T010) covers `GET /api/v1/audits/{job_id}/executive-report`: live responses are validated
 against the spec, and the generated `/openapi.json` must declare the operation and its schemas
-exactly as the spec does. The export (US2) and internal task (US3) operations, and whole-API
-parity (T032), are added in later phases.
+exactly as the spec does. Phase 4 (US2, T018) adds `GET /api/v1/audits/{job_id}/export`. The
+internal task operation (US3) and whole-API parity (T032) are added in later phases.
 """
 
 import uuid
@@ -332,3 +332,133 @@ def test_the_internal_llm_schema_is_not_part_of_the_public_api(
     # LLMExecutiveSynthesis (with data-model.md's length bounds) is only Vertex AI's
     # response_schema; the public payload is ExecutiveReportResponse.
     assert "LLMExecutiveSynthesis" not in generated["components"]["schemas"]
+
+
+# --- Phase 4 / US2 (T018): GET /api/v1/audits/{job_id}/export ----------------------------------
+# ENV=local streams the workbook (200). The production 307 redirect to a GCS Signed URL needs
+# `StorageProvider.signed_download_url` (T029); its live check is T028. Here the generated
+# /openapi.json must still declare the 307 and its headers exactly as the spec does.
+
+EXPORT_PATH = "/api/v1/audits/{job_id}/export"
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def export_url(job_id: str | uuid.UUID) -> str:
+    return f"{AUDITS_PATH}/{job_id}/export"
+
+
+def assert_workbook_conforms(response: httpx.Response) -> None:
+    """A documented 200: the xlsx media type, the documented headers, and a zip body."""
+    documented = SPEC["paths"][EXPORT_PATH]["get"]["responses"]["200"]
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == XLSX_MEDIA_TYPE
+    assert set(documented["content"]) == {XLSX_MEDIA_TYPE}
+    for header in documented["headers"]:
+        assert header in response.headers, f"documented header {header} is missing"
+    assert response.content.startswith(b"PK\x03\x04")
+
+
+async def test_an_export_streams_the_workbook_as_an_attachment(client: httpx.AsyncClient) -> None:
+    headers, job_id = await completed_job(client)
+
+    response = await client.get(export_url(job_id), headers=headers)
+
+    assert_workbook_conforms(response)
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="ledger_audit_report.xlsx"'
+    )
+
+
+@pytest.mark.parametrize(
+    "sample_filename",
+    ["Q3_2026_Accounts_Payable_Ledger.xlsx", "FY2026_Travel_Expense_Reimbursements.csv"],
+)
+async def test_sample_audit_exports_conform_to_the_spec(
+    sample_filename: str, client: httpx.AsyncClient
+) -> None:
+    headers = await demo_headers(client)
+    items = (await client.get(AUDITS_PATH, headers=headers)).json()["items"]
+    sample_id = next(item["id"] for item in items if item["filename"] == sample_filename)
+
+    response = await client.get(export_url(sample_id), headers=headers)
+
+    assert_workbook_conforms(response)
+    stem = sample_filename.rsplit(".", 1)[0]
+    assert response.headers["content-disposition"] == (
+        f'attachment; filename="{stem}_audit_report.xlsx"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("job_id", "with_token", "status_code"),
+    [
+        pytest.param(UNKNOWN_JOB_ID, False, 401, id="no-token"),
+        pytest.param(UNKNOWN_JOB_ID, True, 404, id="unknown-job"),
+        pytest.param("not-a-uuid", True, 422, id="malformed-id"),
+    ],
+)
+async def test_export_errors_conform_to_error_response(
+    job_id: str, with_token: bool, status_code: int, client: httpx.AsyncClient
+) -> None:
+    headers = await demo_headers(client) if with_token else {}
+
+    response = await client.get(export_url(job_id), headers=headers)
+
+    assert response.status_code == status_code
+    assert_conforms(response, EXPORT_PATH, "get")
+
+
+async def test_a_missing_export_job_is_reported_as_audit_job_not_found(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get(export_url(UNKNOWN_JOB_ID), headers=await demo_headers(client))
+
+    assert response.json() == {
+        "detail": "Audit job not found.",
+        "error_code": "AUDIT_JOB_NOT_FOUND",
+    }
+
+
+@pytest.mark.parametrize("status", ["PENDING", "PROCESSING", "FAILED"])
+async def test_exporting_an_unfinished_job_conforms_to_error_response(
+    status: AuditJobStatus, client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    headers, job_id = await job_in_status(client, db_session, status)
+
+    response = await client.get(export_url(job_id), headers=headers)
+
+    assert response.status_code == 409
+    assert_conforms(response, EXPORT_PATH, "get")
+    assert response.json() == {
+        "detail": "Audit job has not completed processing yet.",
+        "error_code": "AUDIT_JOB_NOT_COMPLETED",
+    }
+
+
+def test_generated_openapi_declares_the_export_operation(generated: dict[str, Any]) -> None:
+    operation = operations(generated)[(EXPORT_PATH, "get")]
+    documented = SPEC["paths"][EXPORT_PATH]["get"]
+
+    for key in ("operationId", "tags", "security"):
+        assert operation.get(key) == documented.get(key), key
+
+
+def test_generated_export_operation_matches_the_spec(generated: dict[str, Any]) -> None:
+    actual = operations(generated)[(EXPORT_PATH, "get")]
+    documented = SPEC["paths"][EXPORT_PATH]["get"]
+    actual_schemas = generated["components"]["schemas"]
+    spec_schemas = SPEC["components"]["schemas"]
+
+    assert "requestBody" not in actual
+    assert normalize_schema(actual.get("parameters", []), actual_schemas) == normalize_schema(
+        documented["parameters"], spec_schemas
+    )
+    assert set(actual["responses"]) == set(documented["responses"])
+    for status_code, response in documented["responses"].items():
+        produced = actual["responses"][status_code]
+        assert normalize_schema(produced.get("content"), actual_schemas) == normalize_schema(
+            response.get("content"), spec_schemas
+        ), status_code
+        assert normalize_schema(produced.get("headers"), actual_schemas) == normalize_schema(
+            response.get("headers"), spec_schemas
+        ), status_code

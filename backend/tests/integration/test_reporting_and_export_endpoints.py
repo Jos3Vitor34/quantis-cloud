@@ -11,6 +11,8 @@ uploaded job is already audited when the upload response arrives.
 """
 
 import asyncio
+import csv
+import io
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -20,6 +22,7 @@ from typing import Any
 
 import httpx
 import pytest
+from openpyxl import Workbook, load_workbook
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,7 +31,7 @@ from app.core.security import create_access_token, decode_access_token
 from app.models import AuditJob, User
 from app.models.audit_job import AuditJobStatus
 from app.schemas.audit import AuditMetadataSummary, ExecutiveReportResponse
-from app.services import audit_service, executive_report_service
+from app.services import audit_service, excel_exporter, executive_report_service
 from tests.utils import build_app
 
 AUDITS_PATH = "/api/v1/audits"
@@ -791,3 +794,210 @@ async def test_a_report_is_generated_while_an_audit_holds_the_worker_slot(
         report = await generated_report(client, token, job_id)
 
     assert report["job_id"] == job_id
+
+
+# Phase 4 / US2 (T020): GET /api/v1/audits/{job_id}/export ---------------------------------------
+
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+EXPORT_SHEETS = ["Executive KPI Dashboard", "Highlighted Audited Data", "Anomaly Findings Log"]
+
+
+def export_path(job_id: str | uuid.UUID) -> str:
+    return f"{AUDITS_PATH}/{job_id}/export"
+
+
+async def exported(client: httpx.AsyncClient, token: str, job_id: str | uuid.UUID) -> Workbook:
+    response = await client.get(export_path(job_id), headers=bearer(token))
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == XLSX_MEDIA_TYPE
+    return load_workbook(io.BytesIO(response.content))
+
+
+def ledger_xlsx() -> bytes:
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    for row in csv.reader(io.StringIO(SAMPLE_LEDGER.read_text(encoding="utf-8"))):
+        sheet.append([cell or None for cell in row])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+async def test_a_csv_audit_exports_and_caches_the_highlighted_workbook(
+    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    workbook = await exported(client, token, job_id)
+
+    assert workbook.sheetnames == EXPORT_SHEETS
+    data = workbook["Highlighted Audited Data"]
+    assert data.max_row == 64  # header + 63 data rows
+    assert data["G62"].value == "'=CMD|' /C calc'!A0"
+    assert data["G62"].data_type == "s"
+    key = f"{job_id}.export.xlsx"
+    assert (await stored_job(db_session, job_id)).export_storage_key == key
+    assert (upload_dir / key).is_file()
+
+
+async def test_an_xlsx_audit_exports_the_highlighted_workbook(client: httpx.AsyncClient) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token, ledger_xlsx(), filename="ledger.xlsx")
+
+    response = await client.get(export_path(job_id), headers=bearer(token))
+
+    assert response.status_code == 200
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="ledger_audit_report.xlsx"'
+    )
+    workbook = load_workbook(io.BytesIO(response.content))
+    assert workbook.sheetnames == EXPORT_SHEETS
+    assert workbook["Highlighted Audited Data"].max_row == 64
+
+
+async def test_a_cached_export_is_served_without_building_it_again(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    first = await client.get(export_path(job_id), headers=bearer(token))
+
+    def no_build(*args: Any, **kwargs: Any) -> bytes:
+        raise AssertionError("the cached workbook must be reused")
+
+    monkeypatch.setattr(excel_exporter, "build_highlighted_audit_workbook", no_build)
+    second = await client.get(export_path(job_id), headers=bearer(token))
+
+    assert second.status_code == 200
+    assert second.content == first.content
+
+
+async def test_an_evicted_export_file_is_rebuilt(
+    client: httpx.AsyncClient, upload_dir: Path
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    await exported(client, token, job_id)
+    (upload_dir / f"{job_id}.export.xlsx").unlink()
+
+    workbook = await exported(client, token, job_id)
+
+    assert workbook.sheetnames == EXPORT_SHEETS
+    assert (upload_dir / f"{job_id}.export.xlsx").is_file()
+
+
+async def test_the_export_builds_inside_the_audit_worker_slot(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    entered: list[str] = []
+    real_slot = audit_service.worker_slot
+
+    @asynccontextmanager
+    async def recording_slot() -> AsyncIterator[None]:
+        entered.append("slot")
+        async with real_slot():
+            yield
+
+    monkeypatch.setattr(audit_service, "worker_slot", recording_slot)
+
+    await exported(client, token, job_id)
+
+    assert entered == ["slot"]
+
+
+async def test_the_dashboard_shows_the_cached_executive_report(client: httpx.AsyncClient) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    report = await generated_report(client, token, job_id)
+
+    dashboard = (await exported(client, token, job_id))["Executive KPI Dashboard"]
+
+    texts = [cell.value for row in dashboard.iter_rows() for cell in row]
+    assert report["executive_summary"] in texts
+
+
+async def test_a_regenerated_report_invalidates_the_cached_export(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    await exported(client, token, job_id)
+
+    await generated_report(client, token, job_id, force=True)
+
+    assert (await stored_job(db_session, job_id)).export_storage_key is None
+
+
+async def test_a_completed_job_without_its_source_file_still_exports(
+    client: httpx.AsyncClient, upload_dir: Path
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    (upload_dir / f"{job_id}.csv").unlink()
+
+    workbook = await exported(client, token, job_id)
+
+    data = workbook["Highlighted Audited Data"]
+    assert "no longer available" in str(data["A2"].value)
+    assert workbook["Anomaly Findings Log"].max_row == 13
+
+
+@pytest.mark.parametrize("sample_filename", sorted(SAMPLE_FILENAMES))
+async def test_a_demo_user_exports_both_samples_without_their_files_on_disk(
+    sample_filename: str, client: httpx.AsyncClient, upload_dir: Path
+) -> None:
+    token = await demo_token(client)
+    response = await client.get(AUDITS_PATH, headers=bearer(token))
+    sample = next(i for i in response.json()["items"] if i["filename"] == sample_filename)
+    assert not (upload_dir / f"{sample['id']}.{sample['file_format'].lower()}").is_file()
+
+    workbook = await exported(client, token, sample["id"])
+
+    assert workbook.sheetnames == EXPORT_SHEETS
+    assert workbook["Highlighted Audited Data"].max_row == sample["row_count"] + 1
+    assert workbook["Anomaly Findings Log"].max_row == sample["anomaly_count"] + 1
+
+
+async def test_a_user_cannot_export_another_users_audit(client: httpx.AsyncClient) -> None:
+    owner = await standard_token(client)
+    job_id = await upload(client, owner)
+
+    response = await client.get(export_path(job_id), headers=bearer(await standard_token(client)))
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+async def test_a_standard_user_cannot_export_a_sample(client: httpx.AsyncClient) -> None:
+    sample_id = (await sample_ids(client, await demo_token(client)))[0]
+
+    response = await client.get(
+        export_path(sample_id), headers=bearer(await standard_token(client))
+    )
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+async def test_a_demo_user_cannot_export_another_demo_sessions_audit(
+    client: httpx.AsyncClient,
+) -> None:
+    first = await demo_token(client)
+    job_id = await upload(client, first)
+
+    response = await client.get(export_path(job_id), headers=bearer(await demo_token(client)))
+
+    assert (response.status_code, response.json()) == (404, NOT_FOUND)
+
+
+@pytest.mark.parametrize("status", ["PENDING", "PROCESSING", "FAILED"])
+async def test_an_unfinished_job_cannot_be_exported(
+    status: AuditJobStatus, client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token, job_id = await job_in_status(client, db_session, status)
+
+    response = await client.get(export_path(job_id), headers=bearer(token))
+
+    assert (response.status_code, response.json()) == (409, NOT_COMPLETED)
