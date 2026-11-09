@@ -28,7 +28,7 @@ EMAIL = "analyst@quantis.io"
 @pytest.fixture(autouse=True)
 def configured_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv(
-        "DATABASE_URL", "postgresql+asyncpg://quantis:quantis@localhost:5432/quantis"
+        "DATABASE_URL", "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis"
     )
     monkeypatch.setenv("JWT_SECRET_KEY", JWT_SECRET)
     get_settings.cache_clear()

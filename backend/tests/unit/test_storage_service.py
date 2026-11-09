@@ -22,7 +22,7 @@ JOB_ID = uuid.UUID("6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f")
 
 def _settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
-        "DATABASE_URL": "postgresql+asyncpg://quantis:quantis@localhost:5432/quantis",
+        "DATABASE_URL": "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis",
         "JWT_SECRET_KEY": "x" * 48,
         **overrides,
     }

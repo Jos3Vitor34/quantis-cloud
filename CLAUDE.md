@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-09 (feature 003 through Phase 5, T001–T031 + T017a/T017b + T031a/T031b). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-09 (feature 003 complete: T001–T035 + T017a/T017b + T031a/T031b). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/003-executive-reporting-engine/tasks.md` (features 001 and 002 are complete; 003 is done through T031b; Phase 6 / Polish, T032–T035, is next). The 003 contract copy is byte-identical to the canonical spec; the 002 copy is now its exact 001 + 002 subset (checked by `test_audits_openapi.py`).
+- Active Tasks: `specs/003-executive-reporting-engine/tasks.md` (features 001, 002 and 003 are complete; every 003 task through T035 is ticked). The 003 contract copy is byte-identical to the canonical spec; the 002 copy is now its exact 001 + 002 subset (checked by `test_audits_openapi.py`).
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
 ## 3. Core Technical Invariants
@@ -59,7 +59,21 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-09)
 
-**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–5 implemented. Phases 1–3 were approved by `agy` (2026-11-06). Phase 4 (T018–T025) was approved by `agy` on 2026-11-09 (APPROVED, 0 blockers). That verdict ratified every Phase 4 commit and spec-silent choice. It also moved Cloud Run to 1 GiB, SC-003 to < 30 s, and added T031a/T031b (spec commit `3e63e38`). Phase 5 / US3 (T026–T031 + T031a/T031b) is implemented (`02a6484`..`9a85709`). It was reviewed by a reviewer subagent: nothing critical; the fixes are in `33dad7c` and `ede5e1d`. Next: `agy`'s sign-off on Phase 5 (open items in §8), then Phase 6 / Polish (T032–T035).**
+**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–5 implemented. Phases 1–3 were approved by `agy` (2026-11-06). Phase 4 (T018–T025) was approved by `agy` on 2026-11-09 (APPROVED, 0 blockers). That verdict ratified every Phase 4 commit and spec-silent choice. It also moved Cloud Run to 1 GiB, SC-003 to < 30 s, and added T031a/T031b (spec commit `3e63e38`). Phase 5 / US3 (T026–T031 + T031a/T031b) is implemented (`02a6484`..`9a85709`). It was reviewed by a reviewer subagent: nothing critical; the fixes are in `33dad7c` and `ede5e1d`. `agy` approved Phase 5 on 2026-11-09 (APPROVED, 0 blockers; spec commit `a4ca08f`). Phase 6 / Polish (T032–T035) is done: feature 003 is fully implemented. Next: `agy`'s sign-off on Phase 6. No reviewer subagent looked at Phase 6 (its only code change is three placeholder URLs in unit tests).**
+
+Phase 6 (T032–T035, verification only):
+- **T032**: the three contract modules pass (195 tests). An independent script also inlined every `$ref` and compared the whole generated document with `specs/openapi.yaml`: 13 operations on each side and 0 structural differences. The 003 copy is byte-identical to the canonical spec. Still not compared, as since T040: prose, `servers`, the top-level `tags` list and `info.contact`.
+- **T033**: `ruff check`, `ruff format --check` (80 files) and `mypy app tests` (76 files) are clean.
+- **T034**: eslint and tsc are clean; 206 vitest tests pass (12 files).
+- **T035**:
+  - 1575 backend tests pass (1 POSIX-only skip), in about 60 s.
+  - FR-008: the quickstart and the OpenAPI `servers` use `http://localhost:8000`; `conftest.py`, `test_migrations.py`, `.env.example` and Compose use `127.0.0.1`. Three DB-free unit tests (`test_database.py`, `test_security.py`, `test_storage_service.py`) still had a `localhost:5432` placeholder `DATABASE_URL` that is never connected to; they now use `127.0.0.1`. Left as they are, for `agy` (§8): the frontend's default `API_BASE_URL` and the default `CORS_ORIGINS`.
+  - Quickstart Scenarios 1–3 were run with curl against live uvicorn + Postgres: 58 of 58 checks passed.
+    - Scenario 1: the Q3 sample's report has 14 anomalies (1/6/1/6), 7 patterns, 6 actions and an exposure of 283,900.00 USD on `amount_usd`. Cached reads took at most 12 ms. `force=true` gave a newer `generated_at`. The 11th generation in the hour was 429 with `Retry-After`, and cached reads still answered 200.
+    - Scenario 2: the export was 200 in 0.15 s (11 ms cached) with the documented filename; 363 rows; row 123's memo is `'`-prefixed text; 0 formula cells; a 14-row log with an A2 freeze and `A1:G15` filtered.
+    - Scenario 3: a standard user gets 404 on `/executive-report` and `/export`, for a sample and for a demo user's upload. The worker endpoint answers 401 with no token, a forged token and a Quantis access token.
+  - Browser pass (first one for the 003 UI): the Playwright MCP still needs Chrome, so a script used the MCP's own `playwright-core` from the npx cache with `channel: "msedge"`. 19 of 20 checks passed: the report panel, a keyboard "Regenerate report", the 429 alert with the old report kept, the export download with the documented filename, and no horizontal scroll at 390px. The one failure is the known favicon 404 (§8).
+- Not verified in Phase 6: anything against real GCS, Cloud Tasks, OIDC or Vertex AI (same list as Phase 5).
 
 Phase 5 added:
 - **T026** (contract, `test_executive_reporting_openapi.py`):
@@ -422,7 +436,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 
 **Environment**
 - Python 3.12 `.venv` is in place. Windows Smart App Control blocks the `python.exe` launcher of any venv made by `uv venv` (os error 4551), so `.venv` was rebuilt on 2026-11-02 with `& "$env:APPDATA\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv --copies --without-pip .venv`, then `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`. Run tools as `..\.venv\Scripts\python.exe -m pytest|ruff|mypy` from `backend/`. Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
-- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` is at migration `0002`; demo rows from manual runs are harmless). Use `127.0.0.1`, not `localhost`, both for the database and for API calls (`http://127.0.0.1:8000`). Compose publishes Postgres on IPv4 loopback only, and Windows tries `::1` first: about 2 s per new connection for asyncpg/httpx, and about 210 ms for curl. *For `agy`*: `specs/002-spreadsheet-audit-engine/quickstart.md` (and 001's) still show `localhost` URLs. The upload limiter (20/h/IP) is in memory, so repeated manual runs need a uvicorn restart (or `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR`).
+- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` is at migration `0003_exec_report_export`; demo rows from manual runs are harmless). Use `127.0.0.1`, not `localhost`, both for the database and for API calls (`http://127.0.0.1:8000`). Compose publishes Postgres on IPv4 loopback only, and Windows tries `::1` first: about 2 s per new connection for asyncpg/httpx, and about 210 ms for curl. *For `agy`*: `specs/002-spreadsheet-audit-engine/quickstart.md` (and 001's) still show `localhost` URLs. The upload limiter (20/h/IP) is in memory, so repeated manual runs need a uvicorn restart (or `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR`).
 - Stop dev servers by PID (`Get-CimInstance Win32_Process | Where CommandLine -match 'uvicorn app.main|vite'` then `Stop-Process`). `Get-NetTCPConnection` returns nothing in this environment, so a port check can wrongly look free while a stale `uvicorn` keeps serving old code on :8000.
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
@@ -450,12 +464,12 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
     - A comma is a boundary, and a leading `-` belongs to the figure. Without that, `-48,000` was read as the exempt `000`, and `-5,291.86` as `291.86`.
     - Figures are compared unsigned, and the allow-list holds `abs()` values too.
   - Rulings 2 / 3a / 3b / 3c and the other ratifications are as written: `report_worker_slot()` (2 per loop) and `MAX_OUTPUT_TOKENS = 4096`.
+- *Feature 003 (Phase 6), for `agy`* (FR-008, found while verifying; not changed):
+  - The frontend's default `API_BASE_URL` is `http://localhost:8000` (`frontend/src/types/auth.ts`, pinned by `tests/types.test.ts`). FR-008 names test harnesses, `.env.example` service endpoints and host bindings, so the builder read this default as outside it. Edge reached the API through it without a visible delay.
+  - `CORS_ORIGINS` defaults to `http://localhost:5173` (`config.py`, `.env.example`). It is the browser's origin, not an address the backend connects to, and it must match the URL Vite prints.
 - *Feature 003 (Phase 5), for `agy`* (from the build and the Phase 5 review):
-  - **Deviation (T031b):** one-decimal rounding applies to literals written with at most one decimal; a literal with two or more decimals must match to the cent. This keeps the approved rejection of `1,234.60` for a mean of 1,234.5678. Please confirm.
-  - **Dispatch failure (spec-silent):** when Cloud Tasks refuses a task, `POST /audits` still answers 202, with the job FAILED ("The audit could not be queued for processing. Upload the spreadsheet again later.") and its upload deleted. A 503 would need a contract change.
-  - **Worker claim failure:** the endpoint answers an unstructured 500 (not in the spec's 200/401/422), so the queue retries. A 503 `ErrorResponse` would need an error code.
-  - **Misconfiguration fails per request, not at startup:** a blank `GCS_UPLOAD_BUCKET`, or a queue path without the handler URL, service account or audience, is a `ValueError` (500) on each request. A `Settings` validator for staging/production would refuse to start instead.
-  - **Real Cloud Tasks request untested:** only a fake client sees the dict request. A Linux-CI test with `pytest.importorskip("google.cloud.tasks_v2")` should build the real `CreateTaskRequest`.
+  - **Ratified by agy's Phase 5 verdict (2026-11-09, `a4ca08f`):** the T031b written-precision rule; a dispatch failure answering 202 with the job FAILED; a worker claim failure answering 500 so the queue retries; cloud settings validated per request; the plain-dict Cloud Tasks request.
+  - **Real Cloud Tasks request untested:** only a fake client sees the dict request. `agy` scheduled the live protobuf check for Linux CI; no task or workflow exists for it yet. It should build the real `CreateTaskRequest` behind `pytest.importorskip("google.cloud.tasks_v2")`.
   - **Certificate fetches:** Google's certificates are fetched on every task delivery. The `Request` is shared, but there is no certificate cache.
   - **Not set:** the Cloud Tasks dispatch deadline and task names (deduplication). Infrastructure must keep the queue's dispatch deadline and Cloud Run's request timeout above the worker-slot wait plus a 100k-row audit.
   - **Known numeral-guard false positives (all fall back safely):**

@@ -122,10 +122,10 @@ description: "Dependency-ordered TDD task list for Feature 003: Vertex AI Execut
 
 **Purpose**: Enforce Constitution Principles I, II, III, V, and VI quality gates across the full stack and verify end-to-end compliance with `quickstart.md`, `specs/domain.md`, and `specs/openapi.yaml`.
 
-- [ ] T032 [P] Verify 100% OpenAPI 3.1 schema parity across FastAPI generated `/openapi.json`, `specs/003-executive-reporting-engine/contracts/openapi.yaml` (byte-identical to `specs/openapi.yaml`), `specs/002-spreadsheet-audit-engine/contracts/openapi.yaml`, and `specs/001-auth-and-demo-session/contracts/openapi.yaml` across `backend/tests/contract/test_auth_openapi.py`, `backend/tests/contract/test_audits_openapi.py`, and `backend/tests/contract/test_executive_reporting_openapi.py`
-- [ ] T033 [P] Execute backend static analysis and formatting gates (`ruff check .`, `ruff format --check .`, `mypy app tests`) and resolve any findings across `backend/app/` and `backend/tests/`
-- [ ] T034 [P] Execute frontend static analysis and test gates (`npm run lint`, `npx tsc --noEmit`, `npx vitest run`) and resolve any findings across `frontend/src/` and `frontend/tests/`
-- [ ] T035 Execute full `pytest` suite (`unit`, `contract`, `integration`), verify loopback standard compliance (`http://localhost:8000` in prose/quickstart vs. `127.0.0.1` in tests/runtime configs per `FR-008`), and validate all end-to-end scenarios documented in `specs/003-executive-reporting-engine/quickstart.md`
+- [x] T032 [P] Verify 100% OpenAPI 3.1 schema parity across FastAPI generated `/openapi.json`, `specs/003-executive-reporting-engine/contracts/openapi.yaml` (byte-identical to `specs/openapi.yaml`), `specs/002-spreadsheet-audit-engine/contracts/openapi.yaml`, and `specs/001-auth-and-demo-session/contracts/openapi.yaml` across `backend/tests/contract/test_auth_openapi.py`, `backend/tests/contract/test_audits_openapi.py`, and `backend/tests/contract/test_executive_reporting_openapi.py`
+- [x] T033 [P] Execute backend static analysis and formatting gates (`ruff check .`, `ruff format --check .`, `mypy app tests`) and resolve any findings across `backend/app/` and `backend/tests/`
+- [x] T034 [P] Execute frontend static analysis and test gates (`npm run lint`, `npx tsc --noEmit`, `npx vitest run`) and resolve any findings across `frontend/src/` and `frontend/tests/`
+- [x] T035 Execute full `pytest` suite (`unit`, `contract`, `integration`), verify loopback standard compliance (`http://localhost:8000` in prose/quickstart vs. `127.0.0.1` in tests/runtime configs per `FR-008`), and validate all end-to-end scenarios documented in `specs/003-executive-reporting-engine/quickstart.md`
 
 ---
 
