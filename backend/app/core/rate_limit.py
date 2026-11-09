@@ -61,7 +61,9 @@ class SlidingWindowRateLimiter:
         self._expire(hits, now)
         if len(hits) >= self._limit:
             # Rejected attempts are not recorded, so hammering cannot extend the lockout.
-            return math.ceil(hits[0] + self._window - now)
+            # Subtract first: `hits[0] - now` is exact for close floats, while adding the window
+            # to a large clock reading first can round up past it (3601 s for a 3600 s window).
+            return math.ceil((hits[0] - now) + self._window)
         hits.append(now)
         return None
 

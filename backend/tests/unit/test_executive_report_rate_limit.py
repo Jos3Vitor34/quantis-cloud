@@ -101,3 +101,14 @@ def test_a_refunded_generation_can_be_spent_again() -> None:
     check_executive_report_rate_limit(request_from(app))
     with pytest.raises(AuthError):
         check_executive_report_rate_limit(request_from(app))
+
+
+def test_retry_after_never_exceeds_the_window_on_a_large_clock_value() -> None:
+    # At this monotonic reading `now + 3600 - now` rounds to 3600.0000000000005, which
+    # `math.ceil` turned into a 3601-second Retry-After.
+    limiter = SlidingWindowRateLimiter(
+        limit=1, window_seconds=3600, clock=lambda: 8385533.526050798
+    )
+    assert limiter.hit("client") is None
+
+    assert limiter.hit("client") == 3600
