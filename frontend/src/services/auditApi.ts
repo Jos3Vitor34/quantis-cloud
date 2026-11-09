@@ -1,16 +1,24 @@
-import { requestJson } from "./authApi";
+import { requestJson, requestResponse } from "./authApi";
 import type {
   AnomalySeverity,
   AnomalyType,
   AuditJobListResponse,
   AuditJobResponse,
   AuditReportResponse,
+  ExecutiveReportResponse,
 } from "../types/audit";
 import { API_BASE_URL } from "../types/auth";
 
 const AUDITS_URL = `${API_BASE_URL}/api/v1/audits`;
 // A 25 MB upload on a slow connection takes far longer than a JSON call.
 const UPLOAD_TIMEOUT_MS = 120_000;
+// A generation may wait for the worker slot and retry Vertex AI three times (15 s each).
+const EXECUTIVE_REPORT_TIMEOUT_MS = 120_000;
+// The first export of a large audit re-reads the spreadsheet and builds the workbook.
+const EXPORT_TIMEOUT_MS = 120_000;
+// Long enough for every browser to have started reading the blob before it is released.
+const OBJECT_URL_LIFETIME_MS = 10_000;
+const EXPORT_SUFFIX = "_audit_report.xlsx";
 
 /**
  * Uploads a .csv or .xlsx spreadsheet and queues its audit (202 with the PENDING job).
@@ -86,4 +94,72 @@ export function getAuditJobReport(
     `${jobUrl(jobId)}/report${search}`,
     authorized(accessToken),
   );
+}
+
+export interface ExecutiveReportOptions {
+  /** Regenerate even when a report is cached; counts toward the 10/hour generation limit. */
+  force?: boolean;
+}
+
+/**
+ * The executive report of a COMPLETED job: the cached one, or a new one generated on first
+ * request. 409 `AUDIT_JOB_NOT_COMPLETED` while the audit runs; 429 `AUDIT_REPORT_RATE_LIMITED`
+ * (with Retry-After) when a generation is refused.
+ */
+export function getExecutiveReport(
+  accessToken: string,
+  jobId: string,
+  { force = false }: ExecutiveReportOptions = {},
+): Promise<ExecutiveReportResponse> {
+  const search = force ? "?force=true" : "";
+  return requestJson<ExecutiveReportResponse>(
+    `${jobUrl(jobId)}/executive-report${search}`,
+    authorized(accessToken),
+    EXECUTIVE_REPORT_TIMEOUT_MS,
+  );
+}
+
+/** The export's name when the response does not carry one: `<stem>_audit_report.xlsx`. */
+export function auditExportFilename(filename: string): string {
+  const dot = filename.lastIndexOf(".");
+  const stem = (dot === -1 ? filename : filename.slice(0, dot)).trim();
+  return `${stem === "" ? "spreadsheet" : stem}${EXPORT_SUFFIX}`;
+}
+
+function attachmentFilename(response: Response): string | null {
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = /filename="([^"]+)"/.exec(disposition) ?? /filename=([^;]+)/.exec(disposition);
+  const name = match?.[1]?.trim() ?? "";
+  return name === "" ? null : name;
+}
+
+/**
+ * Downloads the highlighted Excel workbook of a COMPLETED job and hands it to the browser as a
+ * file. Locally the API streams it (200); in production it redirects (307) to a 15-minute
+ * signed storage URL, which fetch follows on its own. `fallbackFilename` names the file when
+ * the final response does not. Rejects with `ApiError` (409 `AUDIT_JOB_NOT_COMPLETED`, 404, ...)
+ * without downloading anything.
+ */
+export async function downloadAuditExport(
+  accessToken: string,
+  jobId: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const response = await requestResponse(
+    `${jobUrl(jobId)}/export`,
+    authorized(accessToken),
+    EXPORT_TIMEOUT_MS,
+  );
+  const blob = await response.blob();
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = attachmentFilename(response) ?? fallbackFilename;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => {
+    URL.revokeObjectURL(href);
+  }, OBJECT_URL_LIFETIME_MS);
 }

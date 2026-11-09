@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getAuditJobReport, getAuditJobStatus, listAuditJobs } from "../src/services/auditApi";
+import {
+  getAuditJobReport,
+  getAuditJobStatus,
+  getExecutiveReport,
+  listAuditJobs,
+} from "../src/services/auditApi";
 import { ApiError } from "../src/services/authApi";
 import { API_BASE_URL } from "../src/types/auth";
 
@@ -89,6 +94,98 @@ describe("audit query client", () => {
     await expect(failure).rejects.toMatchObject({
       status: 404,
       errorCode: "AUDIT_JOB_NOT_FOUND",
+    });
+  });
+
+  describe("getExecutiveReport", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("reads the cached or first report without a force flag", async () => {
+      await expect(getExecutiveReport("token-1", JOB_ID)).resolves.toEqual({ ok: true });
+
+      const { url, init } = lastCall();
+      expect(url).toBe(`${AUDITS_URL}/${JOB_ID}/executive-report`);
+      expect(init?.method ?? "GET").toBe("GET");
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer token-1");
+    });
+
+    it("sends force=true to regenerate", async () => {
+      await getExecutiveReport("token-1", JOB_ID, { force: true });
+
+      expect(lastCall().url).toBe(`${AUDITS_URL}/${JOB_ID}/executive-report?force=true`);
+    });
+
+    it("omits the flag when force is false", async () => {
+      await getExecutiveReport("token-1", JOB_ID, { force: false });
+
+      expect(lastCall().url).toBe(`${AUDITS_URL}/${JOB_ID}/executive-report`);
+    });
+
+    it("escapes the job id in the path", async () => {
+      await getExecutiveReport("token-1", "../me");
+
+      expect(lastCall().url).toBe(`${AUDITS_URL}/..%2Fme/executive-report`);
+    });
+
+    it("rejects a refused regeneration with the error code and Retry-After", async () => {
+      fetchMock.mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: "Too many executive report generations. Try again later.",
+            error_code: "AUDIT_REPORT_RATE_LIMITED",
+          }),
+          { status: 429, headers: { "Content-Type": "application/json", "Retry-After": "1800" } },
+        ),
+      );
+
+      const failure = getExecutiveReport("token-1", JOB_ID, { force: true });
+
+      await expect(failure).rejects.toMatchObject({
+        status: 429,
+        errorCode: "AUDIT_REPORT_RATE_LIMITED",
+        retryAfterSeconds: 1800,
+      });
+    });
+
+    it("rejects an unfinished job with AUDIT_JOB_NOT_COMPLETED", async () => {
+      fetchMock.mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            detail: "Audit job has not completed processing yet.",
+            error_code: "AUDIT_JOB_NOT_COMPLETED",
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+      await expect(getExecutiveReport("token-1", JOB_ID)).rejects.toMatchObject({
+        status: 409,
+        errorCode: "AUDIT_JOB_NOT_COMPLETED",
+      });
+    });
+
+    it("waits up to two minutes for a generation, which may retry Vertex AI", async () => {
+      vi.useFakeTimers();
+      let signal: AbortSignal | null | undefined;
+      fetchMock.mockImplementation(
+        (_url, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            signal = init?.signal;
+            signal?.addEventListener("abort", () => {
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          }),
+      );
+
+      const pending = getExecutiveReport("token-1", JOB_ID).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(signal?.aborted).toBe(true);
+      await expect(pending).resolves.toBeInstanceOf(ApiError);
     });
   });
 });

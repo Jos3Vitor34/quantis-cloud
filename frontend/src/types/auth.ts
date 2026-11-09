@@ -54,7 +54,9 @@ export type ErrorCode =
   | "AUDIT_FILE_TOO_LARGE"
   | "AUDIT_FILE_INVALID"
   | "AUDIT_JOB_NOT_FOUND"
+  | "AUDIT_JOB_NOT_COMPLETED"
   | "AUDIT_RATE_LIMITED"
+  | "AUDIT_REPORT_RATE_LIMITED"
   | "VALIDATION_ERROR";
 
 export interface ErrorResponse {

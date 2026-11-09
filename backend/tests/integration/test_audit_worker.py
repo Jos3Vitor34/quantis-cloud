@@ -68,9 +68,10 @@ async def anomaly_count(db_session: AsyncSession, job: AuditJob) -> int:
     return await db_session.scalar(query) or 0
 
 
-async def test_a_pending_job_is_completed_and_its_upload_removed(
+async def test_a_pending_job_is_completed_and_its_upload_kept_for_the_export(
     db_session: AsyncSession, upload_dir: Path
 ) -> None:
+    # Feature 003 (T008): GET /audits/{job_id}/export re-reads the source spreadsheet.
     job = await pending_job(db_session, upload_dir)
 
     await audit_service.process_audit_job(job.id)
@@ -79,6 +80,24 @@ async def test_a_pending_job_is_completed_and_its_upload_removed(
     assert job.status == "COMPLETED"
     assert (job.row_count, job.column_count, job.anomaly_count) == (2, 2, 1)
     assert await anomaly_count(db_session, job) == 1
+    assert stored_files(upload_dir) == [upload_dir / upload_key(job.id, "CSV")]
+    assert (upload_dir / upload_key(job.id, "CSV")).read_bytes() == VALID_CSV
+
+
+async def test_a_failed_completion_write_fails_the_job_and_removes_the_upload(
+    db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken_complete(*args: Any, **kwargs: Any) -> None:
+        raise ConnectionError("database unavailable")
+
+    monkeypatch.setattr(audit_service, "_complete", broken_complete)
+    job = await pending_job(db_session, upload_dir)
+
+    await audit_service.process_audit_job(job.id)
+
+    job = await reload(db_session, job)
+    assert job.status == "FAILED"
+    assert job.error_message == GENERIC_FAILURE
     assert stored_files(upload_dir) == []
 
 

@@ -26,7 +26,9 @@ const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
   AUDIT_FILE_TOO_LARGE: true,
   AUDIT_FILE_INVALID: true,
   AUDIT_JOB_NOT_FOUND: true,
+  AUDIT_JOB_NOT_COMPLETED: true,
   AUDIT_RATE_LIMITED: true,
+  AUDIT_REPORT_RATE_LIMITED: true,
   VALIDATION_ERROR: true,
 };
 
@@ -88,14 +90,15 @@ async function toApiError(response: Response): Promise<ApiError> {
 }
 
 /**
- * Sends a request and parses the JSON reply. HTTP errors, an unreachable server and no answer
- * within `timeoutMs` all reject with `ApiError`.
+ * Sends a request and returns the successful response unread. HTTP errors (parsed from the
+ * `ErrorResponse` envelope), an unreachable server and no answer within `timeoutMs` all
+ * reject with `ApiError`.
  */
-export async function requestJson<T>(
+export async function requestResponse(
   url: string,
   init: RequestInit,
   timeoutMs: number = REQUEST_TIMEOUT_MS,
-): Promise<T> {
+): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
@@ -111,6 +114,16 @@ export async function requestJson<T>(
   if (!response.ok) {
     throw await toApiError(response);
   }
+  return response;
+}
+
+/** Sends a request and parses the JSON reply; fails like `requestResponse`. */
+export async function requestJson<T>(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = REQUEST_TIMEOUT_MS,
+): Promise<T> {
+  const response = await requestResponse(url, init, timeoutMs);
   return (await response.json()) as T;
 }
 

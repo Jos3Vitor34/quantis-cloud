@@ -6,6 +6,7 @@ import type {
   AuditMetadataSummary,
   AuditReportResponse,
   BenfordColumnAnalysis,
+  ExecutiveReportResponse,
 } from "../src/types/audit";
 
 const BENFORD_EXPECTED = [0.301, 0.176, 0.125, 0.097, 0.079, 0.067, 0.058, 0.051, 0.046];
@@ -149,6 +150,63 @@ export function report(
     total_anomalies: anomalies.length,
     limit: 25,
     offset: 0,
+    ...overrides,
+  };
+}
+
+/** A reconciled executive report (Vertex AI) for the reference ledger. */
+export function executiveReport(
+  overrides: Partial<ExecutiveReportResponse> = {},
+): ExecutiveReportResponse {
+  return {
+    job_id: "0b9f8a5e-6c1d-4e2f-8a3b-9c4d5e6f7a8b",
+    executive_summary:
+      "The Q3 ledger carries a material formula injection payload and two extreme payments.",
+    total_calculated_financial_exposure: 143000,
+    exposure_currency: "USD",
+    exposure_column: "amount",
+    total_anomalies: 11,
+    severity_breakdown: { CRITICAL: 1, HIGH: 5, MEDIUM: 3, LOW: 2 },
+    key_patterns: [
+      {
+        anomaly_type: "FORMULA_INJECTION",
+        severity: "CRITICAL",
+        affected_columns: ["memo"],
+        anomaly_count: 1,
+        headline: "Executable payload in the memo column",
+        narrative: "One memo cell holds a DDE command that runs when the file is opened.",
+        financial_risk_impact: "Opening the file can run commands on a reviewer's machine.",
+      },
+      {
+        anomaly_type: "OUTLIER_IQR",
+        severity: "HIGH",
+        affected_columns: ["amount"],
+        anomaly_count: 2,
+        headline: "Two payments far outside the normal range",
+        narrative: "Rows 55 and 56 sit beyond the interquartile fences of the amount column.",
+        financial_risk_impact: "Possible overpayment of 143,000 USD.",
+      },
+    ],
+    priority_remediation_actions: [
+      {
+        priority: "IMMEDIATE",
+        control_area: "Spreadsheet Formula Sanitization",
+        action: "Quarantine the file and neutralize the flagged memo cell.",
+      },
+      {
+        priority: "SHORT_TERM",
+        control_area: "Transaction Review Thresholds",
+        action: "Review both outlier payments with their approvers.",
+      },
+      {
+        priority: "MEDIUM_TERM",
+        control_area: "Master Data Completeness Controls",
+        action: "Make the vendor name mandatory at data entry.",
+      },
+    ],
+    model_name: "gemini-2.5-flash",
+    is_fallback: false,
+    generated_at: "2026-11-06T12:00:00Z",
     ...overrides,
   };
 }

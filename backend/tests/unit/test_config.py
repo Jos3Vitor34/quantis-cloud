@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 
-LOCAL_DB_URL = "postgresql+asyncpg://quantis:quantis@localhost:5432/quantis"
+LOCAL_DB_URL = "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis"
 STRONG_SECRET = secrets.token_urlsafe(48)
 
 SETTINGS_ENV_VARS = (
@@ -34,6 +34,19 @@ SETTINGS_ENV_VARS = (
     "MAX_PERSISTED_ANOMALIES_PER_JOB",
     "AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR",
     "AUDIT_WORKER_CONCURRENCY",
+    "AUDIT_REPORT_RATE_LIMIT_PER_HOUR",
+    "VERTEX_AI_ENABLED",
+    "GCP_PROJECT_ID",
+    "GCP_LOCATION",
+    "VERTEX_MODEL_NAME",
+    "VERTEX_TIMEOUT_SECONDS",
+    "VERTEX_MAX_RETRIES",
+    "GCS_UPLOAD_BUCKET",
+    "GCS_SIGNED_URL_EXPIRE_SECONDS",
+    "CLOUD_TASKS_QUEUE_PATH",
+    "CLOUD_TASKS_HANDLER_URL",
+    "CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL",
+    "CLOUD_TASKS_OIDC_AUDIENCE",
 )
 
 
@@ -162,6 +175,95 @@ def test_env_example_matches_the_column_caps_and_worker_concurrency_defaults() -
     assert values["MAX_COLUMNS_STANDARD"] == "100"
     assert values["MAX_COLUMNS_DEMO"] == "50"
     assert values["AUDIT_WORKER_CONCURRENCY"] == "1"
+
+
+# --- Feature 003: executive reports, Vertex AI, GCS exports and Cloud Tasks (T002/T003) ------
+
+FEATURE_003_DEFAULTS: dict[str, object] = {
+    "AUDIT_REPORT_RATE_LIMIT_PER_HOUR": 10,
+    "VERTEX_AI_ENABLED": False,
+    "GCP_PROJECT_ID": "",
+    "GCP_LOCATION": "us-central1",
+    "VERTEX_MODEL_NAME": "gemini-2.5-flash",
+    "VERTEX_TIMEOUT_SECONDS": 15.0,
+    "VERTEX_MAX_RETRIES": 3,
+    "GCS_UPLOAD_BUCKET": "",
+    "GCS_SIGNED_URL_EXPIRE_SECONDS": 900,
+    "CLOUD_TASKS_QUEUE_PATH": "",
+    "CLOUD_TASKS_HANDLER_URL": "",
+    "CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL": "",
+    "CLOUD_TASKS_OIDC_AUDIENCE": "",
+}
+
+
+def test_feature_003_defaults_match_spec() -> None:
+    settings = make_settings()
+
+    actual = {name: getattr(settings, name) for name in FEATURE_003_DEFAULTS}
+
+    assert actual == FEATURE_003_DEFAULTS
+    assert type(settings.VERTEX_AI_ENABLED) is bool
+    assert type(settings.VERTEX_TIMEOUT_SECONDS) is float
+
+
+def test_feature_003_values_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VERTEX_AI_ENABLED", "true")
+    monkeypatch.setenv("GCP_PROJECT_ID", "quantis-prod")
+    monkeypatch.setenv("VERTEX_TIMEOUT_SECONDS", "7.5")
+    monkeypatch.setenv("CLOUD_TASKS_QUEUE_PATH", "projects/p/locations/us-central1/queues/q")
+
+    settings = make_settings()
+
+    assert settings.VERTEX_AI_ENABLED is True
+    assert settings.GCP_PROJECT_ID == "quantis-prod"
+    assert settings.VERTEX_TIMEOUT_SECONDS == 7.5
+    assert settings.CLOUD_TASKS_QUEUE_PATH == "projects/p/locations/us-central1/queues/q"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("AUDIT_REPORT_RATE_LIMIT_PER_HOUR", 0),
+        ("AUDIT_REPORT_RATE_LIMIT_PER_HOUR", -1),
+        ("VERTEX_TIMEOUT_SECONDS", 0),
+        ("VERTEX_TIMEOUT_SECONDS", -0.5),
+        ("VERTEX_MAX_RETRIES", 0),
+        ("VERTEX_MAX_RETRIES", 11),
+        ("GCS_SIGNED_URL_EXPIRE_SECONDS", 0),
+        ("GCS_SIGNED_URL_EXPIRE_SECONDS", 3601),
+    ],
+)
+def test_feature_003_numeric_settings_are_bounded(name: str, value: float) -> None:
+    with pytest.raises(ValidationError, match=name):
+        make_settings(**{name: value})
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("VERTEX_MAX_RETRIES", 1),
+        ("VERTEX_MAX_RETRIES", 10),
+        ("GCS_SIGNED_URL_EXPIRE_SECONDS", 1),
+        ("GCS_SIGNED_URL_EXPIRE_SECONDS", 3600),
+    ],
+)
+def test_feature_003_numeric_settings_accept_their_bounds(name: str, value: int) -> None:
+    assert getattr(make_settings(**{name: value}), name) == value
+
+
+def test_env_example_matches_the_feature_003_defaults() -> None:
+    values = env_example_values()
+
+    documented = {name: values.get(name) for name in FEATURE_003_DEFAULTS}
+
+    assert documented == {
+        name: str(value).lower() if isinstance(value, bool) else str(value)
+        for name, value in FEATURE_003_DEFAULTS.items()
+    }
+
+
+def test_env_example_database_url_uses_ipv4_loopback() -> None:
+    assert "@127.0.0.1:5432/" in env_example_values()["DATABASE_URL"]
 
 
 def test_values_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:

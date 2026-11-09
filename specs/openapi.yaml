@@ -6,7 +6,9 @@ info:
     Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing
     and AI financial reports. Feature 001 defines Authentication, Users & 1-Click
     Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the
-    Deterministic Statistical Auditing Engine.
+    Deterministic Statistical Auditing Engine. Feature 003 defines Vertex AI
+    Executive Financial Reporting, Highlighted Excel Export & Production Cloud
+    Task Integration.
   contact:
     name: José Vitor Ferreira (Jos3Vitor34)
 servers:
@@ -19,7 +21,9 @@ tags:
   - name: auth
     description: User registration, JWT authentication, refresh rotation, logout, and 1-Click Recruiter Demo sessions.
   - name: audits
-    description: Tiered spreadsheet ingestion, asynchronous statistical auditing, status polling, and tenant-isolated audit reports.
+    description: Tiered spreadsheet ingestion, asynchronous statistical auditing, status polling, tenant-isolated audit reports, Vertex AI executive synthesis, and highlighted Excel exports.
+  - name: tasks
+    description: Internal OIDC-authenticated Google Cloud Tasks worker endpoints for asynchronous audit job execution.
 
 paths:
   /api/v1/auth/register:
@@ -459,6 +463,194 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Query or path parameter validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/audits/{job_id}/executive-report:
+    get:
+      tags:
+        - audits
+      summary: Retrieve or synthesize the Vertex AI executive financial report for a completed audit job
+      description: >-
+        Returns the structured executive financial risk synthesis for a `COMPLETED`
+        `AuditJob` owned by the authenticated user (or one of the 2 preloaded sample
+        audits when `is_demo = true`). When `force=false` (default), returns the
+        cached report from PostgreSQL (`200 OK`) if already generated, or synthesizes,
+        reconciles 1:1 against `metadata_summary`, caches, and returns it on first
+        request. When `force=true`, bypasses cache and regenerates the report (rate-limited
+        to 10 requests per hour per client IP).
+      operationId: getExecutiveReport
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: force
+          in: query
+          required: false
+          schema:
+            type: boolean
+            default: false
+      responses:
+        "200":
+          description: Reconciled executive financial report for the completed audit job.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExecutiveReportResponse"
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Audit job not found or belongs to another tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Audit job has not completed processing yet (`PENDING`, `PROCESSING`, or `FAILED`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Query or path parameter validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Executive report generation rate limit exceeded (maximum 10 uncached or forced generations per hour per client IP).
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 3600
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/audits/{job_id}/export:
+    get:
+      tags:
+        - audits
+      summary: Download the multi-sheet highlighted Excel audit workbook (.xlsx)
+      description: >-
+        Generates (or retrieves from storage cache) a 3-sheet OpenPyXL `.xlsx`
+        workbook (`Executive KPI Dashboard`, `Highlighted Audited Data`, and
+        `Anomaly Findings Log`) with conditional severity cell/row fills, borders,
+        embedded audit comments across all 7 anomaly classes, and strict formula
+        injection neutralization (`'=cmd`). In `ENV=local`, streams the binary
+        `.xlsx` response directly (`200 OK`). In `ENV=production`, returns `307
+        Temporary Redirect` to a 15-minute (`900s`) GCS Signed URL v4.
+      operationId: exportAuditWorkbook
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Streamed multi-sheet highlighted Excel workbook (`ENV=local`).
+          headers:
+            Content-Disposition:
+              description: Attachment filename for the exported `.xlsx` workbook.
+              schema:
+                type: string
+                example: 'attachment; filename="Q3_2026_Accounts_Payable_Ledger_audit_report.xlsx"'
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        "307":
+          description: Temporary redirect to a time-limited (15-minute) GCS Signed URL v4 (`ENV=production`).
+          headers:
+            Location:
+              description: Time-limited (15-minute expiration) Google Cloud Storage Signed URL v4 (`GET`).
+              schema:
+                type: string
+                format: uri
+            X-Export-Expires-At:
+              description: ISO-8601 UTC expiration timestamp of the GCS Signed URL v4.
+              schema:
+                type: string
+                format: date-time
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Audit job not found or belongs to another tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Audit job has not completed processing yet (`PENDING`, `PROCESSING`, or `FAILED`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Path parameter validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/internal/tasks/audit-jobs/{job_id}:
+    post:
+      tags:
+        - tasks
+      summary: Execute an asynchronous audit job dispatched by Google Cloud Tasks
+      description: >-
+        Internal worker endpoint invoked by Google Cloud Tasks in `ENV=production`.
+        Verifies the GCP Service Account OIDC Bearer token in the `Authorization`
+        header (issuer, audience, and service account email) before running
+        `process_audit_job(job_id)` idempotently.
+      operationId: executeAuditJobTask
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Audit job task processed (or skipped idempotently if already claimed/completed).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          description: Missing, malformed, expired, or unauthorized OIDC Bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Path parameter validation error.
           content:
             application/json:
               schema:
@@ -998,6 +1190,135 @@ components:
         offset:
           type: integer
 
+    ExecutiveSeverityBreakdown:
+      type: object
+      required:
+        - CRITICAL
+        - HIGH
+        - MEDIUM
+        - LOW
+      additionalProperties: false
+      properties:
+        CRITICAL:
+          type: integer
+        HIGH:
+          type: integer
+        MEDIUM:
+          type: integer
+        LOW:
+          type: integer
+
+    ExecutiveKeyPattern:
+      type: object
+      required:
+        - anomaly_type
+        - severity
+        - affected_columns
+        - anomaly_count
+        - headline
+        - narrative
+        - financial_risk_impact
+      additionalProperties: false
+      properties:
+        anomaly_type:
+          type: string
+          enum:
+            - BENFORD_VIOLATION
+            - OUTLIER_IQR
+            - OUTLIER_MODIFIED_ZSCORE
+            - DUPLICATE_EXACT
+            - DUPLICATE_PARTIAL
+            - FORMULA_INJECTION
+            - MISSING_VALUE
+        severity:
+          type: string
+          enum:
+            - LOW
+            - MEDIUM
+            - HIGH
+            - CRITICAL
+        affected_columns:
+          type: array
+          items:
+            type: string
+        anomaly_count:
+          type: integer
+        headline:
+          type: string
+        narrative:
+          type: string
+        financial_risk_impact:
+          type: string
+
+    ExecutiveRemediationAction:
+      type: object
+      required:
+        - priority
+        - control_area
+        - action
+      additionalProperties: false
+      properties:
+        priority:
+          type: string
+          enum:
+            - IMMEDIATE
+            - SHORT_TERM
+            - MEDIUM_TERM
+        control_area:
+          type: string
+        action:
+          type: string
+
+    ExecutiveReportResponse:
+      type: object
+      required:
+        - job_id
+        - executive_summary
+        - total_calculated_financial_exposure
+        - exposure_currency
+        - exposure_column
+        - total_anomalies
+        - severity_breakdown
+        - key_patterns
+        - priority_remediation_actions
+        - model_name
+        - is_fallback
+        - generated_at
+      additionalProperties: false
+      properties:
+        job_id:
+          type: string
+          format: uuid
+        executive_summary:
+          type: string
+        total_calculated_financial_exposure:
+          type: number
+        exposure_currency:
+          type: string
+        exposure_column:
+          anyOf:
+            - type: string
+            - type: "null"
+        total_anomalies:
+          type: integer
+        severity_breakdown:
+          $ref: "#/components/schemas/ExecutiveSeverityBreakdown"
+        key_patterns:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutiveKeyPattern"
+        priority_remediation_actions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExecutiveRemediationAction"
+        model_name:
+          type: string
+        is_fallback:
+          type: boolean
+        generated_at:
+          type: string
+          format: date-time
+
     ErrorResponse:
       type: object
       required:
@@ -1024,6 +1345,8 @@ components:
             - AUDIT_FILE_TOO_LARGE
             - AUDIT_FILE_INVALID
             - AUDIT_JOB_NOT_FOUND
+            - AUDIT_JOB_NOT_COMPLETED
             - AUDIT_RATE_LIMITED
+            - AUDIT_REPORT_RATE_LIMITED
             - VALIDATION_ERROR
           example: AUTH_INVALID_CREDENTIALS

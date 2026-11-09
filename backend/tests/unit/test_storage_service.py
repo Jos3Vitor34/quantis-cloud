@@ -22,7 +22,7 @@ JOB_ID = uuid.UUID("6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f")
 
 def _settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
-        "DATABASE_URL": "postgresql+asyncpg://quantis:quantis@localhost:5432/quantis",
+        "DATABASE_URL": "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis",
         "JWT_SECRET_KEY": "x" * 48,
         **overrides,
     }
@@ -147,27 +147,13 @@ def test_local_env_uses_local_storage_under_the_configured_dir(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("env", ["staging", "production"])
-def test_deployed_envs_get_the_gcs_hook(env: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_deployed_envs_get_gcs_storage(env: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("K_SERVICE", raising=False)
 
-    provider = get_storage_provider(_settings(ENV=env))
+    provider = get_storage_provider(_settings(ENV=env, GCS_UPLOAD_BUCKET="quantis-uploads"))
 
     assert isinstance(provider, GCSStorageProvider)
     assert isinstance(provider, StorageProvider)
-
-
-@pytest.mark.parametrize("operation", ["save", "read", "delete"])
-async def test_gcs_hook_is_not_implemented_yet(operation: str) -> None:
-    provider = GCSStorageProvider()
-    key = upload_key(JOB_ID, "CSV")
-
-    with pytest.raises(NotImplementedError, match="GCS"):
-        if operation == "save":
-            await provider.save(key, b"x")
-        elif operation == "read":
-            await provider.read(key)
-        else:
-            await provider.delete(key)
 
 
 def test_local_provider_never_writes_outside_its_base_dir(tmp_path: Path) -> None:

@@ -52,6 +52,23 @@ class Settings(BaseSettings):
     # One 100k-row audit (~229 MiB peak) at a time keeps a 512 MiB Cloud Run instance safe.
     AUDIT_WORKER_CONCURRENCY: int = Field(default=1, gt=0)
 
+    # --- Feature 003: executive reports, Excel exports, GCS and Cloud Tasks ---
+    # Counts only uncached or force=true generations; cached reads are free.
+    AUDIT_REPORT_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
+    # Off: reports come from the deterministic fallback, with no Vertex AI call.
+    VERTEX_AI_ENABLED: bool = False
+    GCP_PROJECT_ID: str = ""
+    GCP_LOCATION: str = "us-central1"
+    VERTEX_MODEL_NAME: str = "gemini-2.5-flash"
+    VERTEX_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
+    VERTEX_MAX_RETRIES: int = Field(default=3, ge=1, le=10)
+    GCS_UPLOAD_BUCKET: str = ""
+    GCS_SIGNED_URL_EXPIRE_SECONDS: int = Field(default=900, gt=0, le=3600)
+    CLOUD_TASKS_QUEUE_PATH: str = ""
+    CLOUD_TASKS_HANDLER_URL: str = ""
+    CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL: str = ""
+    CLOUD_TASKS_OIDC_AUDIENCE: str = ""
+
     @model_validator(mode="after")
     def demo_caps_do_not_exceed_standard_caps(self) -> Self:
         # Demo is the restricted tier (domain.md); a larger demo cap is a misconfiguration.

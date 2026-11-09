@@ -13,6 +13,7 @@ DEMO_RATE_LIMIT_WINDOW_SECONDS = 3600
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600
 LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60
 AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS = 3600
+EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS = 3600
 # Bounds memory against rotating (spoofed) client IPs: each key is a 64-char digest plus a deque.
 DEFAULT_MAX_KEYS = 10_000
 UNKNOWN_CLIENT = "unknown"
@@ -60,9 +61,17 @@ class SlidingWindowRateLimiter:
         self._expire(hits, now)
         if len(hits) >= self._limit:
             # Rejected attempts are not recorded, so hammering cannot extend the lockout.
-            return math.ceil(hits[0] + self._window - now)
+            # Subtract first: `hits[0] - now` is exact for close floats, while adding the window
+            # to a large clock reading first can round up past it (3601 s for a 3600 s window).
+            return math.ceil((hits[0] - now) + self._window)
         hits.append(now)
         return None
+
+    def refund(self, key: str) -> None:
+        """Give back the newest recorded hit, e.g. for work that turned out to be unneeded."""
+        hits = self._hits.get(key)
+        if hits:
+            hits.pop()
 
     def _expire(self, hits: deque[float], now: float) -> None:
         while hits and hits[0] <= now - self._window:
@@ -94,12 +103,15 @@ def resolve_client_ip(request: Request) -> str:
     return request.client.host if request.client else UNKNOWN_CLIENT
 
 
+def _client_key(request: Request) -> str:
+    return hash_client_ip(resolve_client_ip(request), secret=get_settings().JWT_SECRET_KEY)
+
+
 def _enforce(
     request: Request, limiter: SlidingWindowRateLimiter, *, error_code: ErrorCode, detail: str
 ) -> None:
     """429 + `Retry-After` once the client's budget on `limiter` is spent."""
-    key = hash_client_ip(resolve_client_ip(request), secret=get_settings().JWT_SECRET_KEY)
-    retry_after = limiter.hit(key)
+    retry_after = limiter.hit(_client_key(request))
     if retry_after is not None:
         raise AuthError(
             error_code,
@@ -151,3 +163,22 @@ def enforce_audit_upload_rate_limit(request: Request) -> None:
         error_code=ErrorCode.AUDIT_RATE_LIMITED,
         detail="Too many spreadsheet uploads. Try again later.",
     )
+
+
+def check_executive_report_rate_limit(request: Request) -> None:
+    """Called by the executive report service only when it is about to generate a report (a
+    cache miss or `force=true`); cached reads never reach it, so they are not limited.
+
+    It runs after the tenant lookup and the completion guard, so 404s and 409s cost nothing.
+    """
+    _enforce(
+        request,
+        request.app.state.executive_report_rate_limiter,
+        error_code=ErrorCode.AUDIT_REPORT_RATE_LIMITED,
+        detail="Too many executive report generations. Try again later.",
+    )
+
+
+def refund_executive_report_rate_limit(request: Request) -> None:
+    """Give the generation back when another request cached the report while this one waited."""
+    request.app.state.executive_report_rate_limiter.refund(_client_key(request))

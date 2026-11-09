@@ -15,6 +15,7 @@ from app.core.exceptions import AuthError, ErrorCode
 from app.core.rate_limit import (
     AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
     DEMO_RATE_LIMIT_WINDOW_SECONDS,
+    EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
@@ -110,6 +111,11 @@ def create_app() -> FastAPI:
         limit=settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR,
         window_seconds=AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
     )
+    # Feature 003: Vertex AI generations (cache misses and force=true), not cached reads.
+    app.state.executive_report_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.AUDIT_REPORT_RATE_LIMIT_PER_HOUR,
+        window_seconds=EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
+    )
 
     # Added before CORS so CORS stays outermost and its headers reach the guard's 413 too.
     app.add_middleware(
@@ -125,8 +131,9 @@ def create_app() -> FastAPI:
         allow_origins=settings.CORS_ORIGINS,
         allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type"],
-        # Retry-After is not CORS-safelisted; the SPA needs it to read the demo 429.
-        expose_headers=["Retry-After"],
+        # Neither is CORS-safelisted: the SPA reads Retry-After on a 429 and names the
+        # downloaded Excel export from Content-Disposition.
+        expose_headers=["Retry-After", "Content-Disposition"],
         allow_credentials=False,
     )
 

@@ -65,6 +65,16 @@ class AuditJob(TimestampMixin, Base):
     metadata_summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
     error_message: Mapped[str | None] = mapped_column(Text, default=None)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Feature 003. The cached ExecutiveReportResponse, (re)written on generation; deferred on
+    # the list, status and report queries, which never show it.
+    executive_report: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True, default=None
+    )
+    executive_report_generated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    # Storage key of the cached highlighted workbook (`{job_id}.export.xlsx`).
+    export_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True, default=None)
 
 
 # Tenant-scoped listing (GET /api/v1/audits): newest first per user.

@@ -41,3 +41,48 @@ describe("describeError for rate-limited responses", () => {
     expect(describeError(rateLimited(null))).toBe("Too many attempts. Try again later.");
   });
 });
+
+describe("describeError for feature 003 error codes", () => {
+  it("explains that reports and exports need a completed audit", () => {
+    const error = new ApiError(
+      409,
+      "Audit job has not completed processing yet.",
+      "AUDIT_JOB_NOT_COMPLETED",
+    );
+
+    expect(describeError(error)).toBe(
+      "The executive report and Excel export are available once the audit has completed.",
+    );
+  });
+
+  it("names the executive report limit and the wait", () => {
+    const error = new ApiError(
+      429,
+      "Too many executive reports requested. Try again later.",
+      "AUDIT_REPORT_RATE_LIMITED",
+      1800,
+    );
+
+    expect(describeError(error)).toBe(
+      "You have generated too many executive reports. Try again in about 30 minutes.",
+    );
+  });
+
+  it("names the executive report limit without a Retry-After value", () => {
+    const error = new ApiError(
+      429,
+      "Too many executive reports requested. Try again later.",
+      "AUDIT_REPORT_RATE_LIMITED",
+    );
+
+    expect(describeError(error)).toBe(
+      "You have generated too many executive reports. Try again later.",
+    );
+  });
+
+  it("keeps the server message for other codes", () => {
+    const error = new ApiError(404, "Audit job not found.", "AUDIT_JOB_NOT_FOUND");
+
+    expect(describeError(error)).toBe("Audit job not found.");
+  });
+});

@@ -1,0 +1,760 @@
+"""T027: production cloud adapters (DB-free, no network).
+
+- `storage_service`: export keys, `signed_download_url` (None for local storage), and the GCS
+  provider (`save`, `read`, `delete`, 15-minute V4 GET signed URLs) against a fake bucket.
+- `task_dispatcher`: `LocalTaskDispatcher` (FastAPI `BackgroundTasks`) vs `CloudTasksDispatcher`
+  (an OIDC HTTP task), `get_task_dispatcher`, and `verify_cloud_tasks_oidc_token`.
+
+The GCS client and the Cloud Tasks client are injected fakes, and Google's ID token check is
+monkeypatched, so nothing here needs credentials or the network.
+"""
+
+import threading
+import uuid
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import BackgroundTasks
+from fastapi.security import HTTPAuthorizationCredentials
+from google.api_core.exceptions import NotFound, ServiceUnavailable
+from google.auth import exceptions as google_auth_exceptions
+from google.auth.credentials import Signing
+from google.oauth2 import id_token
+
+from app.core.config import Settings, get_settings
+from app.core.exceptions import AuthError
+from app.services import audit_service
+from app.services.storage_service import (
+    GCSStorageProvider,
+    LocalStorageProvider,
+    StorageProvider,
+    export_key,
+    get_storage_provider,
+    upload_key,
+)
+from app.services.task_dispatcher import (
+    CloudTasksDispatcher,
+    LocalTaskDispatcher,
+    TaskDispatcher,
+    get_task_dispatcher,
+    verify_cloud_tasks_oidc_token,
+)
+
+JOB_ID = uuid.UUID("6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f")
+BUCKET = "quantis-uploads-test"
+RUNNER_EMAIL = "quantis-api-runner@quantis-test.iam.gserviceaccount.com"
+INVOKER_EMAIL = "quantis-tasks-invoker@quantis-test.iam.gserviceaccount.com"
+QUEUE_PATH = "projects/quantis-test/locations/us-central1/queues/audit-jobs"
+HANDLER_URL = "https://quantis-api-abc123-uc.a.run.app"
+AUDIENCE = "https://quantis-api-abc123-uc.a.run.app"
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "DATABASE_URL": "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis",
+        "JWT_SECRET_KEY": "x" * 48,
+        **overrides,
+    }
+    return Settings(_env_file=None, **values)  # type: ignore[arg-type]
+
+
+@pytest.fixture(autouse=True)
+def not_on_cloud_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("K_SERVICE", raising=False)
+
+
+# --- Fakes ---------------------------------------------------------------------------------------
+
+
+class FakeBlob:
+    def __init__(self, bucket: "FakeBucket", name: str) -> None:
+        self.bucket = bucket
+        self.name = name
+
+    def upload_from_string(self, data: bytes, content_type: str | None = None) -> None:
+        self.bucket.threads.add(threading.get_ident())
+        self.bucket.objects[self.name] = data
+        self.bucket.content_types[self.name] = content_type
+
+    def download_as_bytes(self) -> bytes:
+        self.bucket.threads.add(threading.get_ident())
+        if self.name not in self.bucket.objects:
+            raise NotFound(f"No such object: {self.bucket.name}/{self.name}")  # type: ignore[no-untyped-call]
+        return self.bucket.objects[self.name]
+
+    def delete(self) -> None:
+        self.bucket.threads.add(threading.get_ident())
+        if self.name not in self.bucket.objects:
+            raise NotFound(f"No such object: {self.bucket.name}/{self.name}")  # type: ignore[no-untyped-call]
+        del self.bucket.objects[self.name]
+
+    def exists(self) -> bool:
+        self.bucket.threads.add(threading.get_ident())
+        return self.name in self.bucket.objects
+
+    def generate_signed_url(self, **kwargs: Any) -> str:
+        self.bucket.threads.add(threading.get_ident())
+        self.bucket.signed.append({"blob": self.name, **kwargs})
+        return f"https://storage.googleapis.com/{self.bucket.name}/{self.name}?X-Goog-Signature=f00"
+
+
+class FakeBucket:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.objects: dict[str, bytes] = {}
+        self.content_types: dict[str, str | None] = {}
+        self.signed: list[dict[str, Any]] = []
+        self.threads: set[int] = set()
+
+    def blob(self, name: str) -> FakeBlob:
+        return FakeBlob(self, name)
+
+
+class FakeStorageClient:
+    def __init__(self) -> None:
+        self.buckets: dict[str, FakeBucket] = {}
+
+    def bucket(self, name: str) -> FakeBucket:
+        return self.buckets.setdefault(name, FakeBucket(name))
+
+
+class MetadataServerCredentials:
+    """Like Cloud Run's Compute Engine credentials: no private key, so no local signing."""
+
+    def __init__(self) -> None:
+        self.token: str | None = None
+        self.valid = False
+        self.service_account_email = "default"
+        self.refreshes = 0
+
+    def refresh(self, request: object) -> None:
+        self.refreshes += 1
+        self.token = "ya29.metadata-server-token"
+        self.valid = True
+        self.service_account_email = RUNNER_EMAIL
+
+
+class KeyFileCredentials(Signing):
+    """A service account key: signs locally."""
+
+    def sign_bytes(self, message: bytes) -> bytes:
+        return b"signature"
+
+    @property
+    def signer_email(self) -> str:
+        return RUNNER_EMAIL
+
+    @property
+    def signer(self) -> Any:
+        return None
+
+
+def gcs(credentials: object | None = None) -> tuple[GCSStorageProvider, FakeBucket]:
+    client = FakeStorageClient()
+    provider = GCSStorageProvider(
+        BUCKET, client=client, credentials=credentials or MetadataServerCredentials()
+    )
+    return provider, client.bucket(BUCKET)
+
+
+# --- Storage keys and the local provider -------------------------------------------------------
+
+
+def test_the_export_key_is_derived_from_the_job_id_only() -> None:
+    assert export_key(JOB_ID) == f"{JOB_ID}.export.xlsx"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [f"{JOB_ID}.csv", f"{JOB_ID}.xlsx", f"{JOB_ID}.export.xlsx"],
+)
+def test_upload_and_export_keys_are_valid_storage_keys(key: str, tmp_path: Path) -> None:
+    assert LocalStorageProvider(tmp_path).path_for(key).name == key
+
+
+@pytest.mark.parametrize(
+    "key",
+    [f"{JOB_ID}.export.csv", f"{JOB_ID}.EXPORT.xlsx", f"../{JOB_ID}.export.xlsx", "export.xlsx"],
+)
+def test_other_export_like_keys_are_rejected(key: str, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="invalid storage key"):
+        LocalStorageProvider(tmp_path).path_for(key)
+
+
+async def test_local_storage_has_no_signed_download_urls(tmp_path: Path) -> None:
+    storage = LocalStorageProvider(tmp_path)
+    await storage.save(export_key(JOB_ID), b"PK\x03\x04")
+
+    signed = await storage.signed_download_url(
+        export_key(JOB_ID), download_filename="ledger_audit_report.xlsx", expires_seconds=900
+    )
+
+    assert signed is None
+
+
+def test_both_providers_satisfy_the_storage_protocol(tmp_path: Path) -> None:
+    provider, _ = gcs()
+
+    assert isinstance(LocalStorageProvider(tmp_path), StorageProvider)
+    assert isinstance(provider, StorageProvider)
+
+
+# --- GCSStorageProvider --------------------------------------------------------------------------
+
+
+async def test_gcs_save_then_read_round_trips_the_bytes() -> None:
+    provider, bucket = gcs()
+
+    await provider.save(upload_key(JOB_ID, "CSV"), b"id,amount\n1,2\n")
+
+    assert bucket.objects == {f"{JOB_ID}.csv": b"id,amount\n1,2\n"}
+    assert await provider.read(upload_key(JOB_ID, "CSV")) == b"id,amount\n1,2\n"
+
+
+@pytest.mark.parametrize(
+    ("key", "content_type"),
+    [
+        (f"{JOB_ID}.csv", "text/csv"),
+        (f"{JOB_ID}.xlsx", XLSX_MEDIA_TYPE),
+        (f"{JOB_ID}.export.xlsx", XLSX_MEDIA_TYPE),
+    ],
+)
+async def test_gcs_objects_are_saved_with_their_media_type(key: str, content_type: str) -> None:
+    provider, bucket = gcs()
+
+    await provider.save(key, b"data")
+
+    assert bucket.content_types[key] == content_type
+
+
+async def test_gcs_read_of_a_missing_object_raises_file_not_found() -> None:
+    provider, _ = gcs()
+
+    with pytest.raises(FileNotFoundError):
+        await provider.read(export_key(JOB_ID))
+
+
+async def test_gcs_delete_removes_the_object() -> None:
+    provider, bucket = gcs()
+    await provider.save(upload_key(JOB_ID, "XLSX"), b"PK")
+
+    await provider.delete(upload_key(JOB_ID, "XLSX"))
+
+    assert bucket.objects == {}
+
+
+async def test_gcs_delete_of_a_missing_object_is_a_no_op() -> None:
+    provider, _ = gcs()
+
+    await provider.delete(upload_key(JOB_ID, "XLSX"))
+
+
+@pytest.mark.parametrize("operation", ["save", "read", "delete", "sign"])
+async def test_gcs_rejects_keys_that_are_not_server_generated(operation: str) -> None:
+    provider, bucket = gcs()
+    key = "../../etc/passwd"
+
+    with pytest.raises(ValueError, match="invalid storage key"):
+        if operation == "save":
+            await provider.save(key, b"x")
+        elif operation == "read":
+            await provider.read(key)
+        elif operation == "delete":
+            await provider.delete(key)
+        else:
+            await provider.signed_download_url(key, download_filename="x.xlsx")
+    assert bucket.objects == {}
+
+
+async def test_gcs_calls_run_off_the_event_loop_thread() -> None:
+    provider, bucket = gcs()
+    loop_thread = threading.get_ident()
+
+    await provider.save(export_key(JOB_ID), b"PK")
+    await provider.read(export_key(JOB_ID))
+    await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+    await provider.delete(export_key(JOB_ID))
+
+    assert bucket.threads
+    assert loop_thread not in bucket.threads
+
+
+async def test_gcs_signs_a_fifteen_minute_v4_get_url_with_an_attachment_filename() -> None:
+    provider, bucket = gcs()
+    await provider.save(export_key(JOB_ID), b"PK")
+    before = datetime.now(UTC)
+
+    signed = await provider.signed_download_url(
+        export_key(JOB_ID), download_filename="ledger_audit_report.xlsx"
+    )
+
+    after = datetime.now(UTC)
+    assert signed is not None
+    url, expires_at = signed
+    assert url.startswith(f"https://storage.googleapis.com/{BUCKET}/{JOB_ID}.export.xlsx?")
+    [call] = bucket.signed
+    assert call["blob"] == f"{JOB_ID}.export.xlsx"
+    assert call["version"] == "v4"
+    assert call["method"] == "GET"
+    assert call["expiration"] == timedelta(seconds=900)
+    assert call["response_disposition"] == 'attachment; filename="ledger_audit_report.xlsx"'
+    assert expires_at.tzinfo is not None
+    assert expires_at.utcoffset() == timedelta(0)
+    assert before + timedelta(seconds=900) <= expires_at <= after + timedelta(seconds=900)
+
+
+async def test_gcs_signed_urls_honour_the_requested_lifetime() -> None:
+    provider, bucket = gcs()
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    signed = await provider.signed_download_url(
+        export_key(JOB_ID), download_filename="a.xlsx", expires_seconds=60
+    )
+
+    assert signed is not None
+    assert bucket.signed[0]["expiration"] == timedelta(seconds=60)
+    assert signed[1] - datetime.now(UTC) <= timedelta(seconds=60)
+
+
+async def test_gcs_does_not_sign_a_url_for_a_missing_object() -> None:
+    provider, bucket = gcs()
+
+    with pytest.raises(FileNotFoundError):
+        await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+    assert bucket.signed == []
+
+
+async def test_gcs_signing_never_downloads_the_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, _ = gcs()
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    def no_download(self: FakeBlob) -> bytes:
+        raise AssertionError("signing must not pull the workbook into memory")
+
+    monkeypatch.setattr(FakeBlob, "download_as_bytes", no_download)
+
+    assert await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+
+
+async def test_without_a_private_key_urls_are_signed_through_the_iam_api() -> None:
+    credentials = MetadataServerCredentials()
+    provider, bucket = gcs(credentials)
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+
+    [call] = bucket.signed
+    assert credentials.refreshes == 1
+    assert call["service_account_email"] == RUNNER_EMAIL
+    assert call["access_token"] == "ya29.metadata-server-token"
+
+
+async def test_valid_metadata_server_credentials_are_not_refreshed_again() -> None:
+    credentials = MetadataServerCredentials()
+    credentials.refresh(None)
+    provider, bucket = gcs(credentials)
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+
+    assert credentials.refreshes == 1
+    assert bucket.signed[0]["access_token"] == "ya29.metadata-server-token"
+
+
+async def test_key_file_credentials_sign_locally() -> None:
+    provider, bucket = gcs(KeyFileCredentials())
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+
+    [call] = bucket.signed
+    assert "access_token" not in call
+    assert "service_account_email" not in call
+
+
+def test_a_gcs_provider_needs_a_bucket_name() -> None:
+    with pytest.raises(ValueError, match="GCS_UPLOAD_BUCKET"):
+        GCSStorageProvider("", client=FakeStorageClient(), credentials=KeyFileCredentials())
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_deployed_envs_store_objects_in_the_configured_bucket(env: str) -> None:
+    settings = _settings(ENV=env, GCS_UPLOAD_BUCKET=BUCKET)
+
+    provider = get_storage_provider(settings)
+
+    assert isinstance(provider, GCSStorageProvider)
+    assert provider.bucket_name == BUCKET
+    # One provider (and one GCS client) per bucket, not one per request.
+    assert get_storage_provider(settings) is provider
+
+
+def test_the_gcs_client_is_created_lazily() -> None:
+    # Building the provider must not look up Application Default Credentials.
+    provider = get_storage_provider(_settings(ENV="production", GCS_UPLOAD_BUCKET="lazy-bucket"))
+
+    assert isinstance(provider, GCSStorageProvider)
+
+
+# --- TaskDispatcher ----------------------------------------------------------------------------
+
+
+class FakeTasksClient:
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self.threads: list[int] = []
+
+    def create_task(self, request: dict[str, Any]) -> object:
+        self.threads.append(threading.get_ident())
+        self.requests.append(request)
+        return object()
+
+
+def cloud_dispatcher(client: FakeTasksClient, handler_url: str = HANDLER_URL) -> Any:
+    return CloudTasksDispatcher(
+        queue_path=QUEUE_PATH,
+        handler_url=handler_url,
+        service_account_email=INVOKER_EMAIL,
+        audience=AUDIENCE,
+        client=client,
+    )
+
+
+async def test_the_local_dispatcher_runs_the_audit_as_a_background_task() -> None:
+    background_tasks = BackgroundTasks()
+
+    await LocalTaskDispatcher().dispatch_audit_job(JOB_ID, background_tasks)
+
+    [task] = background_tasks.tasks
+    assert task.func is audit_service.process_audit_job
+    assert task.args == (JOB_ID,)
+
+
+async def test_the_local_dispatcher_resolves_the_worker_at_dispatch_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def patched(job_id: uuid.UUID) -> None:
+        return None
+
+    monkeypatch.setattr(audit_service, "process_audit_job", patched)
+    background_tasks = BackgroundTasks()
+
+    await LocalTaskDispatcher().dispatch_audit_job(JOB_ID, background_tasks)
+
+    assert background_tasks.tasks[0].func is patched
+
+
+async def test_the_cloud_dispatcher_enqueues_an_oidc_http_task_for_the_worker_endpoint() -> None:
+    client = FakeTasksClient()
+    background_tasks = BackgroundTasks()
+
+    await cloud_dispatcher(client).dispatch_audit_job(JOB_ID, background_tasks)
+
+    assert client.requests == [
+        {
+            "parent": QUEUE_PATH,
+            "task": {
+                "http_request": {
+                    "http_method": "POST",
+                    "url": f"{HANDLER_URL}/api/v1/internal/tasks/audit-jobs/{JOB_ID}",
+                    "oidc_token": {
+                        "service_account_email": INVOKER_EMAIL,
+                        "audience": AUDIENCE,
+                    },
+                }
+            },
+        }
+    ]
+    assert background_tasks.tasks == []
+
+
+async def test_the_cloud_dispatcher_tolerates_a_trailing_slash_on_the_handler_url() -> None:
+    client = FakeTasksClient()
+
+    await cloud_dispatcher(client, f"{HANDLER_URL}/").dispatch_audit_job(JOB_ID, BackgroundTasks())
+
+    url = client.requests[0]["task"]["http_request"]["url"]
+    assert url == f"{HANDLER_URL}/api/v1/internal/tasks/audit-jobs/{JOB_ID}"
+
+
+async def test_the_cloud_dispatcher_calls_cloud_tasks_off_the_event_loop_thread() -> None:
+    client = FakeTasksClient()
+
+    await cloud_dispatcher(client).dispatch_audit_job(JOB_ID, BackgroundTasks())
+
+    assert client.threads and client.threads[0] != threading.get_ident()
+
+
+@pytest.mark.parametrize(
+    "missing", ["queue_path", "handler_url", "service_account_email", "audience"]
+)
+def test_the_cloud_dispatcher_needs_its_whole_configuration(missing: str) -> None:
+    values = {
+        "queue_path": QUEUE_PATH,
+        "handler_url": HANDLER_URL,
+        "service_account_email": INVOKER_EMAIL,
+        "audience": AUDIENCE,
+        missing: "",
+    }
+
+    with pytest.raises(ValueError, match=missing.upper()):
+        CloudTasksDispatcher(**values, client=FakeTasksClient())
+
+
+def cloud_settings(**overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "ENV": "production",
+        "CLOUD_TASKS_QUEUE_PATH": QUEUE_PATH,
+        "CLOUD_TASKS_HANDLER_URL": HANDLER_URL,
+        "CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL": INVOKER_EMAIL,
+        "CLOUD_TASKS_OIDC_AUDIENCE": AUDIENCE,
+        **overrides,
+    }
+    return _settings(**values)
+
+
+def test_local_env_dispatches_with_background_tasks() -> None:
+    dispatcher = get_task_dispatcher(cloud_settings(ENV="local"))
+
+    assert isinstance(dispatcher, LocalTaskDispatcher)
+    assert isinstance(dispatcher, TaskDispatcher)
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_deployed_envs_with_a_queue_dispatch_through_cloud_tasks(env: str) -> None:
+    settings = cloud_settings(ENV=env)
+
+    dispatcher = get_task_dispatcher(settings)
+
+    assert isinstance(dispatcher, CloudTasksDispatcher)
+    assert isinstance(dispatcher, TaskDispatcher)
+    # One dispatcher (and one Cloud Tasks client) per configuration, not one per request.
+    assert get_task_dispatcher(settings) is dispatcher
+
+
+def test_a_deployed_env_without_a_queue_falls_back_to_background_tasks() -> None:
+    dispatcher = get_task_dispatcher(cloud_settings(CLOUD_TASKS_QUEUE_PATH=""))
+
+    assert isinstance(dispatcher, LocalTaskDispatcher)
+
+
+def test_a_queue_without_the_rest_of_the_configuration_is_an_error() -> None:
+    with pytest.raises(ValueError, match="CLOUD_TASKS_HANDLER_URL"):
+        get_task_dispatcher(cloud_settings(CLOUD_TASKS_HANDLER_URL=""))
+
+
+# --- verify_cloud_tasks_oidc_token -----------------------------------------------------------
+
+
+VALID_CLAIMS: dict[str, Any] = {
+    "iss": "https://accounts.google.com",
+    "aud": AUDIENCE,
+    "email": INVOKER_EMAIL,
+    "email_verified": True,
+    "sub": "112233445566778899000",
+}
+
+
+@pytest.fixture
+def oidc_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("CLOUD_TASKS_OIDC_AUDIENCE", AUDIENCE)
+    monkeypatch.setenv("CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL", INVOKER_EMAIL)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+class FakeVerifier:
+    def __init__(self, claims: dict[str, Any] | None = None, error: Exception | None = None):
+        self.claims = claims if claims is not None else dict(VALID_CLAIMS)
+        self.error = error
+        self.calls: list[tuple[str, object, str | None]] = []
+        self.threads: list[int] = []
+
+    def __call__(self, token: str, request: object, audience: str | None = None) -> Any:
+        self.calls.append((token, request, audience))
+        self.threads.append(threading.get_ident())
+        if self.error is not None:
+            raise self.error
+        return self.claims
+
+
+def install(monkeypatch: pytest.MonkeyPatch, verifier: FakeVerifier) -> FakeVerifier:
+    monkeypatch.setattr(id_token, "verify_oauth2_token", verifier)
+    return verifier
+
+
+def bearer(token: str = "oidc.token.value") -> HTTPAuthorizationCredentials:  # noqa: S107
+    return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+
+
+def assert_rejected(excinfo: pytest.ExceptionInfo[AuthError]) -> None:
+    assert excinfo.value.status_code == 401
+    assert excinfo.value.error_code == "AUTH_TOKEN_INVALID"
+    assert excinfo.value.headers == {"WWW-Authenticate": "Bearer"}
+
+
+@pytest.mark.usefixtures("oidc_settings")
+async def test_a_valid_cloud_tasks_token_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    verifier = install(monkeypatch, FakeVerifier())
+
+    claims = await verify_cloud_tasks_oidc_token(bearer("good.oidc.token"))
+
+    assert claims["email"] == INVOKER_EMAIL
+    [(token, request, audience)] = verifier.calls
+    assert (token, audience) == ("good.oidc.token", AUDIENCE)
+    assert request is not None
+    # The check may fetch Google's certificates; it must not block the event loop.
+    assert verifier.threads[0] != threading.get_ident()
+
+
+@pytest.mark.usefixtures("oidc_settings")
+async def test_a_missing_bearer_token_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    verifier = install(monkeypatch, FakeVerifier())
+
+    with pytest.raises(AuthError) as excinfo:
+        await verify_cloud_tasks_oidc_token(None)
+
+    assert_rejected(excinfo)
+    assert verifier.calls == []
+
+
+@pytest.mark.usefixtures("oidc_settings")
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(ValueError("Token has wrong audience"), id="wrong-audience"),
+        pytest.param(ValueError("Token expired"), id="expired"),
+        pytest.param(ValueError("Wrong issuer"), id="wrong-issuer"),
+        pytest.param(
+            google_auth_exceptions.InvalidValue("bad signature"),  # type: ignore[no-untyped-call]
+            id="bad-signature",
+        ),
+        pytest.param(
+            google_auth_exceptions.TransportError(  # type: ignore[no-untyped-call]
+                "certificates unavailable"
+            ),
+            id="no-certs",
+        ),
+    ],
+)
+async def test_a_token_google_does_not_verify_is_rejected(
+    error: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(monkeypatch, FakeVerifier(error=error))
+
+    with pytest.raises(AuthError) as excinfo:
+        await verify_cloud_tasks_oidc_token(bearer())
+
+    assert_rejected(excinfo)
+
+
+@pytest.mark.usefixtures("oidc_settings")
+@pytest.mark.parametrize(
+    "claims",
+    [
+        pytest.param({**VALID_CLAIMS, "email": RUNNER_EMAIL}, id="another-service-account"),
+        pytest.param({**VALID_CLAIMS, "email": INVOKER_EMAIL.upper()}, id="email-case"),
+        pytest.param({k: v for k, v in VALID_CLAIMS.items() if k != "email"}, id="no-email"),
+        pytest.param({**VALID_CLAIMS, "email_verified": False}, id="unverified-email"),
+        pytest.param({**VALID_CLAIMS, "email_verified": "true"}, id="string-verified"),
+        pytest.param(
+            {k: v for k, v in VALID_CLAIMS.items() if k != "email_verified"}, id="no-verified"
+        ),
+    ],
+)
+async def test_a_token_for_another_identity_is_rejected(
+    claims: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install(monkeypatch, FakeVerifier(claims))
+
+    with pytest.raises(AuthError) as excinfo:
+        await verify_cloud_tasks_oidc_token(bearer())
+
+    assert_rejected(excinfo)
+
+
+@pytest.mark.parametrize(
+    ("audience", "email"),
+    [("", INVOKER_EMAIL), (AUDIENCE, ""), ("", "")],
+    ids=["no-audience", "no-service-account", "neither"],
+)
+async def test_without_the_oidc_configuration_every_token_is_rejected(
+    audience: str, email: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLOUD_TASKS_OIDC_AUDIENCE", audience)
+    monkeypatch.setenv("CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL", email)
+    get_settings.cache_clear()
+    # Google would accept the token; an unconfigured endpoint must still refuse it.
+    verifier = install(monkeypatch, FakeVerifier({**VALID_CLAIMS, "email": email}))
+
+    with pytest.raises(AuthError) as excinfo:
+        await verify_cloud_tasks_oidc_token(bearer())
+
+    assert_rejected(excinfo)
+    assert verifier.calls == []
+
+
+# --- Phase 5 review: GCS errors surface as OSError, signing identity, filename check -------------
+
+
+async def test_a_gcs_api_error_on_save_is_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, _ = gcs()
+
+    def unavailable(self: FakeBlob, data: bytes, content_type: str | None = None) -> None:
+        raise ServiceUnavailable("GCS is unavailable")  # type: ignore[no-untyped-call]
+
+    monkeypatch.setattr(FakeBlob, "upload_from_string", unavailable)
+
+    with pytest.raises(OSError, match="GCS is unavailable") as excinfo:
+        await provider.save(export_key(JOB_ID), b"PK")
+    assert not isinstance(excinfo.value, FileNotFoundError)
+
+
+async def test_a_refused_signature_is_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, _ = gcs()
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    def refused(self: FakeBlob, **kwargs: Any) -> str:
+        raise google_auth_exceptions.TransportError(  # type: ignore[no-untyped-call]
+            "403 iam.serviceAccounts.signBlob denied"
+        )
+
+    monkeypatch.setattr(FakeBlob, "generate_signed_url", refused)
+
+    with pytest.raises(OSError, match="signBlob") as excinfo:
+        await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+    assert not isinstance(excinfo.value, FileNotFoundError)
+
+
+class UserCredentials:
+    """`gcloud auth application-default login`: neither a key nor a service account."""
+
+    valid = True
+    token = "ya29.user-token"
+
+
+async def test_user_credentials_cannot_sign_and_say_why() -> None:
+    provider, bucket = gcs(UserCredentials())
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    with pytest.raises(OSError, match="service account"):
+        await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+    assert bucket.signed == []
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ['ledger".xlsx', "ledger\\.xlsx", "ledger\r\nX-Injected: 1.xlsx", "ledger\x00.xlsx", ""],
+)
+async def test_a_download_filename_that_would_break_the_header_is_refused(filename: str) -> None:
+    provider, bucket = gcs()
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    with pytest.raises(ValueError, match="download filename"):
+        await provider.signed_download_url(export_key(JOB_ID), download_filename=filename)
+    assert bucket.signed == []

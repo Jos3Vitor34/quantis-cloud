@@ -1,20 +1,41 @@
+import logging
 import uuid
+from datetime import UTC
 from typing import Annotated, Any
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+    status,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_upload_storage
+from app.api.deps import get_audit_task_dispatcher, get_current_user, get_upload_storage
 from app.api.v1.responses import rate_limited_response
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.rate_limit import enforce_audit_upload_rate_limit
 from app.models import AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
-from app.schemas.audit import AuditJobListResponse, AuditJobResponse, AuditReportResponse
+from app.schemas.audit import (
+    AuditJobListResponse,
+    AuditJobResponse,
+    AuditReportResponse,
+    ExecutiveReportResponse,
+)
 from app.schemas.auth import ErrorResponse
-from app.services import audit_service
+from app.services import audit_service, excel_exporter, executive_report_service
 from app.services.storage_service import StorageProvider
+from app.services.task_dispatcher import TaskDispatcher
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/audits", tags=["audits"])
 
@@ -55,6 +76,7 @@ async def create_audit_job(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     storage: Annotated[StorageProvider, Depends(get_upload_storage)],
+    dispatcher: Annotated[TaskDispatcher, Depends(get_audit_task_dispatcher)],
     # Comma-separated; stored on the job for the partial-duplicate detector (US2).
     key_columns: Annotated[str | None, Form(max_length=1000)] = None,
 ) -> AuditJob:
@@ -66,8 +88,14 @@ async def create_audit_job(
         settings=get_settings(),
         key_columns=key_columns,
     )
-    # Runs after the 202 is sent, with its own DB session; the job id is its whole payload.
-    background_tasks.add_task(audit_service.process_audit_job, job.id)
+    # A background task after the 202 (ENV=local) or a Cloud Tasks delivery to the internal
+    # worker endpoint; either way the job id is the whole payload.
+    try:
+        await dispatcher.dispatch_audit_job(job.id, background_tasks)
+    except Exception:
+        # The job is committed but nothing will run it: report it FAILED rather than PENDING.
+        logger.exception("Could not dispatch audit job %s", job.id)
+        return await audit_service.fail_undispatched_job(session, job, storage)
     return job
 
 
@@ -155,4 +183,104 @@ async def get_audit_job_report(
         severity=severity,
         limit=limit,
         offset=offset,
+    )
+
+
+NOT_COMPLETED_RESPONSE: dict[int | str, dict[str, Any]] = {
+    409: {
+        "model": ErrorResponse,
+        "description": "Audit job has not completed processing yet "
+        "(`PENDING`, `PROCESSING`, or `FAILED`).",
+    }
+}
+
+
+@router.get(
+    "/{job_id}/executive-report",
+    operation_id="getExecutiveReport",
+    summary="Retrieve or synthesize the Vertex AI executive financial report for a completed "
+    "audit job",
+    response_model=ExecutiveReportResponse,
+    responses={
+        **UNAUTHORIZED_RESPONSE,
+        **NOT_FOUND_RESPONSE,
+        **NOT_COMPLETED_RESPONSE,
+        **_validation_error_response("Query or path parameter validation error."),
+        # The generation limit, not a route dependency: cached reads must not spend it.
+        429: rate_limited_response(
+            "Executive report generation rate limit exceeded (maximum 10 uncached or forced "
+            "generations per hour per client IP)."
+        ),
+    },
+)
+async def get_executive_report(
+    job_id: uuid.UUID,
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    force: Annotated[bool, Query()] = False,
+) -> ExecutiveReportResponse:
+    return await executive_report_service.get_or_generate_executive_report(
+        session, request, user, job_id, force=force
+    )
+
+
+@router.get(
+    "/{job_id}/export",
+    operation_id="exportAuditWorkbook",
+    summary="Download the multi-sheet highlighted Excel audit workbook (.xlsx)",
+    response_class=Response,
+    response_model=None,
+    responses={
+        200: {
+            "description": "Streamed multi-sheet highlighted Excel workbook (`ENV=local`).",
+            "headers": {
+                "Content-Disposition": {
+                    "description": "Attachment filename for the exported `.xlsx` workbook.",
+                    "schema": {"type": "string"},
+                }
+            },
+            "content": {
+                excel_exporter.XLSX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}
+            },
+        },
+        # When the storage signs download URLs (GCS, ENV=staging/production).
+        307: {
+            "description": "Temporary redirect to a time-limited (15-minute) GCS Signed URL v4 "
+            "(`ENV=production`).",
+            "headers": {
+                "Location": {
+                    "description": "Time-limited (15-minute expiration) Google Cloud Storage "
+                    "Signed URL v4 (`GET`).",
+                    "schema": {"type": "string", "format": "uri"},
+                },
+                "X-Export-Expires-At": {
+                    "description": "ISO-8601 UTC expiration timestamp of the GCS Signed URL v4.",
+                    "schema": {"type": "string", "format": "date-time"},
+                },
+            },
+        },
+        **UNAUTHORIZED_RESPONSE,
+        **NOT_FOUND_RESPONSE,
+        **NOT_COMPLETED_RESPONSE,
+        **_validation_error_response("Path parameter validation error."),
+    },
+)
+async def export_audit_workbook(
+    job_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    storage: Annotated[StorageProvider, Depends(get_upload_storage)],
+) -> Response:
+    workbook = await excel_exporter.export_audit_workbook_for_user(session, user, job_id, storage)
+    if isinstance(workbook, excel_exporter.SignedWorkbookUrl):
+        expires_at = workbook.expires_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        return Response(
+            status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+            headers={"Location": workbook.url, "X-Export-Expires-At": expires_at},
+        )
+    return Response(
+        content=workbook.content,
+        media_type=excel_exporter.XLSX_MEDIA_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{workbook.filename}"'},
     )

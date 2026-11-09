@@ -2,7 +2,7 @@
 
 **Status**: Active | **Methodology**: Spec-Driven Development (SDD) & Strict Red-Green-Refactor TDD  
 **Constitution Version**: `1.0.0` ([`.specify/memory/constitution.md`](.specify/memory/constitution.md))  
-**Active Feature**: `002-spreadsheet-audit-engine` ([`specs/002-spreadsheet-audit-engine/`](specs/002-spreadsheet-audit-engine/), branch `feat/002-spreadsheet-ingestion`)
+**Active Feature**: `003-executive-reporting-engine` ([`specs/003-executive-reporting-engine/`](specs/003-executive-reporting-engine/), branch `feat/003-executive-reporting-export` — Complete & Signed Off)
 
 ---
 
@@ -96,19 +96,30 @@ quantis-cloud/
 │   │   │   └── requirements.md
 │   │   └── contracts/
 │   │       └── openapi.yaml   # Feature 001 OpenAPI 3.1 contract (subset of specs/openapi.yaml)
-│   └── 002-spreadsheet-audit-engine/
-│       ├── spec.md            # Feature 002 requirements, user stories, & clarifications
+│   ├── 002-spreadsheet-audit-engine/
+│   │   ├── spec.md            # Feature 002 requirements, user stories, & clarifications
+│   │   ├── plan.md            # Technical architecture, structure, & Constitution check
+│   │   ├── research.md        # Phase 0 statistical & ingestion security decisions
+│   │   ├── data-model.md      # ERD, AuditJob & Anomaly tables, & validation rules
+│   │   ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
+│   │   ├── tasks.md           # 47 dependency-ordered TDD implementation tasks (T001–T043 + T022a–b + T029a–b)
+│   │   ├── checklists/
+│   │   │   └── requirements.md
+│   │   └── contracts/
+│   │       └── openapi.yaml   # Feature 002 OpenAPI 3.1 contract (exact 001+002 subset of specs/openapi.yaml)
+│   └── 003-executive-reporting-engine/
+│       ├── spec.md            # Feature 003 requirements, user stories, & clarifications
 │       ├── plan.md            # Technical architecture, structure, & Constitution check
-│       ├── research.md        # Phase 0 statistical & ingestion security decisions
-│       ├── data-model.md      # ERD, AuditJob & Anomaly tables, & validation rules
+│       ├── research.md        # Phase 0 Vertex AI, OpenPyXL, Cloud Tasks & GCS decisions
+│       ├── data-model.md      # ERD, ExecutiveReport JSONB & export_storage_key extensions
 │       ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
-│       ├── tasks.md           # 47 dependency-ordered TDD implementation tasks (T001–T043 + T022a–b + T029a–b)
+│       ├── tasks.md           # 39 dependency-ordered TDD implementation tasks (T001–T035 + T017a–b + T031a–b)
 │       ├── checklists/
 │       │   └── requirements.md
 │       └── contracts/
-│           └── openapi.yaml   # Feature 002 OpenAPI 3.1 contract (mirrored in specs/openapi.yaml)
-├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Features 001 & 002 complete)
-├── frontend/                  # React + TypeScript + Vite + Tailwind (Features 001 & 002 complete)
+│           └── openapi.yaml   # Feature 003 OpenAPI 3.1 contract (byte-identical to specs/openapi.yaml)
+├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Features 001, 002 & 003 complete)
+├── frontend/                  # React + TypeScript + Vite + Tailwind (Features 001, 002 & 003 complete)
 ├── sample_data/               # Reference datasets with intentional anomalies for demo/tests
 ├── .env.example               # Environment variables template
 ├── .pre-commit-config.yaml    # Gitleaks & Ruff hooks
@@ -146,17 +157,18 @@ quantis-cloud/
     - **Decision on a gap in the spec**: `logout` of an already-revoked token returns `200` and keeps the original `revoked_at` (idempotent); only an unrecognized token is `401 AUTH_TOKEN_INVALID`. Failed refreshes never mutate the token row. `/refresh` and `/logout` are not rate limited (not in the spec).
     - Frontend (`T046`–`T047`): `refreshSession`/`logoutSession` in `authApi.ts`; `AuthContext` replaces `endSession` with `signOut()` and adds `authorizedRequest(call)`: on a `401` (except `AUTH_DEMO_SESSION_EXPIRED`, which ends the session) it renews once and retries once. Concurrent `401`s share one in-flight renewal (refresh tokens are single use); a refused renewal (`401`) ends the session, an unreachable server keeps it. `signOut()` waits for an in-flight renewal, calls `POST /logout` with the newest refresh token, then clears state even if the call fails. `WorkspacePage` shows "Signing out…"/"Ending demo session…" while pending.
 
-### Active & Pending Work (Feature `002-spreadsheet-audit-engine`)
+### Active & Pending Work (Feature `003-executive-reporting-engine`)
 - **Feature `001-auth-and-demo-session` (`T001`–`T051` + `T039a`–`T039b`)**: 100% Complete & Signed Off (53/53 tasks).
 - **Feature `002-spreadsheet-audit-engine` (`T001`–`T043` + `T022a`–`T022b` + `T029a`–`T029b`)**: 100% Complete & Signed Off (47/47 tasks).
-  - **Phase 1: Setup (`T001`–`T004` — Complete)**: Added `pandas`, `numpy`, `openpyxl`, `python-multipart`, `.env.example` audit defaults, `sample_data/demo_ledger_anomalies.csv`, and `/tmp/uploads` Docker configuration.
-  - **Phase 2: Foundational (`T005`–`T012` — Complete & Signed Off)**: Extended `Settings` (`backend/app/core/config.py`) with audit settings and demo-vs-standard cap validators, extended `ErrorCode` (`AUDIT_*`) and scoped `test_auth_openapi.py` to the `/api/v1/auth/*` slice, implemented `AuditJob` and `Anomaly` SQLAlchemy 2.0 models and Alembic migration `0002`, created 1:1 Pydantic v2 audit schemas (`backend/app/schemas/audit.py`), implemented `LocalStorageProvider` and `GCSStorageProvider` hook (`backend/app/services/storage_service.py`), and mirrored TypeScript interfaces in `frontend/src/types/audit.ts`.
-  - **Phase 3: User Story 1 — Tiered Spreadsheet Ingestion & Structural Validation (`T013`–`T022` + `T022a`–`T022b` — Complete & Signed Off)**: Implemented contract/unit/integration tests (`T013`–`T015`), `file_validator.py` (`T016`) with off-loop magic-byte/ZIP-bomb inspection and $O(N)$ case-preserving header deduplication, `UploadBodySizeGuard` (`upload_guard.py`) pre-auth streaming cap (`25 MB + 64 KiB`), `enforce_audit_upload_rate_limit` (`T017`, `20/hr/IP`), `create_audit_job` (`T018`) with orphan file cleanup on DB commit failure, `POST /api/v1/audits` (`T019`), `uploadAuditSpreadsheet` + `AuditUploadForm` (`T020`–`T022`), and Post-Phase 3 architectural sync (`T022a`–`T022b`).
-  - **Phase 4: User Story 2 — Deterministic Statistical Auditing Engine (`T023`–`T029` + `T029a`–`T029b` — Complete & Signed Off)**: Implemented `statistical_engine.py` (`T025`–`T027`: `ColumnProfile`, closed-form $df = 8$ Benford's Law, Tukey's IQR, MAD Modified Z-Score with $\text{MAD} = 0$ standard Z fallback, Exact & Partial Duplicates, and streamed `heapq.nsmallest` 1,000-row anomaly cap), `process_audit_job(job_id)` (`T028`), `BackgroundTasks` dispatch (`T029`), and the 6 Post-Phase 4 architectural rulings (`T029a`–`T029b`: tiered column caps `100`/`50`, temporal exclusion in inferred keys, Benford sequential/ID suppression, XLSX benign vs. dangerous formula handling, `AUDIT_WORKER_CONCURRENCY = 1`, and `csv.Sniffer` delimiter auto-detection).
-  - **Phase 5: User Story 3 — Fast Job Polling & Tenant-Isolated Audit Report Retrieval (`T030`–`T039` — Complete & Signed Off)**: Implemented contract/integration tests (`T030`–`T031`), idempotent demo sample seeding (`T032` in `demo_seed.py`), tenant-isolated service queries (`T033` with deferred JSONB columns on status/list queries and `COLLATE "C"` ordering), `GET /api/v1/audits*` endpoints (`T034`), frontend API client (`T035`), `BenfordChart` (`T036`), `AnomalyTable` (`T037`), `WorkspacePage` integration (`T038`), and `WorkspaceAuditFlow.test.tsx` (`T039`).
-  - **Phase 6: Polish & Cross-Cutting Concerns (`T040`–`T043` — Complete & Signed Off)**: Verified whole-API OpenAPI 3.1 parity (`test_audits_openapi.py` + `rate_limited_response` declaring `Retry-After` on all four `429` endpoints), resolved frontend polling timer nits (`checkNow` immediate check on "Check again" + `250ms` `act()` timer advancement in `WorkspaceAuditFlow.test.tsx`), standardized `127.0.0.1` Postgres loopback in `.env.example` and test harness (`~37s` suite execution), and passed all static analysis gates (`1,041` backend tests passing + `153` frontend tests passing) and live Quickstart Scenarios 1–3 (`p95 < 10ms` status polling).
+- **Feature `003-executive-reporting-engine` (`T001`–`T035` + `T017a`–`T017b` + `T031a`–`T031b`)**: 100% Complete & Signed Off (39/39 tasks).
+  - **Phase 1: Setup (`T001`–`T002` — Complete & Signed Off)**: Added `google-genai`, `google-cloud-storage`, `google-cloud-tasks`, `google-auth`, and `.env.example` Feature 003 defaults.
+  - **Phase 2: Foundational (`T003`–`T009` — Complete & Signed Off)**: Extended `Settings`, `ErrorCode` (`AUDIT_JOB_NOT_COMPLETED`, `AUDIT_REPORT_RATE_LIMITED`), `AuditJob` (`executive_report`, `executive_report_generated_at`, `export_storage_key`) + Alembic migration `0003`, Pydantic v2 `ExecutiveReportResponse` schemas, deferred JSONB loading + source file retention on `COMPLETED`, and TypeScript interfaces.
+  - **Phase 3: User Story 1 — Vertex AI Executive Financial Synthesis (`T010`–`T017` + `T017a`–`T017b` — Complete & Signed Off)**: Implemented deterministic `total_calculated_financial_exposure` across `MONETARY_TOKENS`, `VertexAIAdvisor` (`gemini-2.5-flash`, `temperature=0.0`, `MAX_OUTPUT_TOKENS = 4096`, `ThinkingConfig(thinking_budget=0)`), `build_deterministic_fallback_report`, mandatory post-LLM reconciliation + `_validate_prose_numerals` ground-truth allow-list, dedicated `report_worker_slot()` (`asyncio.Semaphore(2)`), `10/hr/IP` generation rate limiter with concurrent cache-hit token refund, `GET /api/v1/audits/{job_id}/executive-report`, and `ExecutiveReportPanel.tsx`.
+  - **Phase 4: User Story 2 — Highlighted Multi-Sheet Excel Audit Workbook Export (`T018`–`T025` — Complete & Signed Off)**: Implemented 3-sheet OpenPyXL write-only streaming exporter (`Executive KPI Dashboard`, `Highlighted Audited Data` with severity fills/borders/comments and 100% `'=cmd` formula injection neutralization, `Anomaly Findings Log`), `GET /api/v1/audits/{job_id}/export`, cache invalidation on report regeneration, and `ExportWorkbookButton` in `WorkspacePage.tsx`.
+  - **Phase 5: User Story 3 — Production Cloud Tasks OIDC & GCS Signed URLs v4 (`T026`–`T031` + `T031a`–`T031b` — Complete & Signed Off)**: Implemented `GCSStorageProvider` with 15-minute (`900s`) V4 Signed URLs (`307 Temporary Redirect` with `Location` and `X-Export-Expires-At`), `TaskDispatcher` (`LocalTaskDispatcher` + `CloudTasksDispatcher`), OIDC-verified worker route `POST /api/v1/internal/tasks/audit-jobs/{job_id}`, and `_validate_prose_numerals` written-precision/suffix/range hardening.
+  - **Phase 6: Polish & Cross-Cutting Concerns (`T032`–`T035` — Complete & Signed Off)**: Verified 100% structural OpenAPI 3.1 parity across all 13 operations (`195` contract tests), clean `ruff`/`mypy`/`eslint`/`tsc` gates, `1,575` backend tests passing + `206` frontend tests passing, `FR-008` loopback compliance, and 58/58 live Quickstart assertions + headless Edge browser verification.
 - **Next Active Phase**:
-  - Merge `feat/002-spreadsheet-ingestion` into `main` and begin Feature `003` specification (`AI Executive Advisor & Highlighted Excel Export` or Cloud Infrastructure/Webhook integration).
+  - Push `feat/003-executive-reporting-export`, merge the Pull Request into `main`, and begin Feature `004` specification (CI/CD GitHub Actions with Linux `google-cloud-tasks` protobuf verification, Cloud Run / Terraform deployment, or Outbound Webhook notifications).
 
 ---
 

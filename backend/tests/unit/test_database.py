@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from app.core import database
 from app.core.config import get_settings
 
-LOCAL_DB_URL = "postgresql+asyncpg://quantis:quantis@localhost:5432/quantis"
+LOCAL_DB_URL = "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis"
 
 
 @pytest.fixture(autouse=True)

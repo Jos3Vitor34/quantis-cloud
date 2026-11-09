@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-05 (feature 002 Phase 6 / Polish, T040–T043 + review fixes; feature 002 tasks complete). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-09 (feature 003 complete: T001–T035 + T017a/T017b + T031a/T031b). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/002-spreadsheet-audit-engine/tasks.md` (feature 001's `tasks.md` is complete)
+- Active Tasks: `specs/003-executive-reporting-engine/tasks.md` (features 001, 002 and 003 are complete; every 003 task through T035 is ticked). The 003 contract copy is byte-identical to the canonical spec; the 002 copy is now its exact 001 + 002 subset (checked by `test_audits_openapi.py`).
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
 ## 3. Core Technical Invariants
@@ -57,7 +57,189 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
   - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
   - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
-## 6. Current Project State (as of 2026-11-05)
+## 6. Current Project State (as of 2026-11-09)
+
+**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–5 implemented. Phases 1–3 were approved by `agy` (2026-11-06). Phase 4 (T018–T025) was approved by `agy` on 2026-11-09 (APPROVED, 0 blockers). That verdict ratified every Phase 4 commit and spec-silent choice. It also moved Cloud Run to 1 GiB, SC-003 to < 30 s, and added T031a/T031b (spec commit `3e63e38`). Phase 5 / US3 (T026–T031 + T031a/T031b) is implemented (`02a6484`..`9a85709`). It was reviewed by a reviewer subagent: nothing critical; the fixes are in `33dad7c` and `ede5e1d`. `agy` approved Phase 5 on 2026-11-09 (APPROVED, 0 blockers; spec commit `a4ca08f`). Phase 6 / Polish (T032–T035) is done: feature 003 is fully implemented. Next: `agy`'s sign-off on Phase 6. No reviewer subagent looked at Phase 6 (its only code change is three placeholder URLs in unit tests).**
+
+Phase 6 (T032–T035, verification only):
+- **T032**: the three contract modules pass (195 tests). An independent script also inlined every `$ref` and compared the whole generated document with `specs/openapi.yaml`: 13 operations on each side and 0 structural differences. The 003 copy is byte-identical to the canonical spec. Still not compared, as since T040: prose, `servers`, the top-level `tags` list and `info.contact`.
+- **T033**: `ruff check`, `ruff format --check` (80 files) and `mypy app tests` (76 files) are clean.
+- **T034**: eslint and tsc are clean; 206 vitest tests pass (12 files).
+- **T035**:
+  - 1575 backend tests pass (1 POSIX-only skip), in about 60 s.
+  - FR-008: the quickstart and the OpenAPI `servers` use `http://localhost:8000`; `conftest.py`, `test_migrations.py`, `.env.example` and Compose use `127.0.0.1`. Three DB-free unit tests (`test_database.py`, `test_security.py`, `test_storage_service.py`) still had a `localhost:5432` placeholder `DATABASE_URL` that is never connected to; they now use `127.0.0.1`. Left as they are, for `agy` (§8): the frontend's default `API_BASE_URL` and the default `CORS_ORIGINS`.
+  - Quickstart Scenarios 1–3 were run with curl against live uvicorn + Postgres: 58 of 58 checks passed.
+    - Scenario 1: the Q3 sample's report has 14 anomalies (1/6/1/6), 7 patterns, 6 actions and an exposure of 283,900.00 USD on `amount_usd`. Cached reads took at most 12 ms. `force=true` gave a newer `generated_at`. The 11th generation in the hour was 429 with `Retry-After`, and cached reads still answered 200.
+    - Scenario 2: the export was 200 in 0.15 s (11 ms cached) with the documented filename; 363 rows; row 123's memo is `'`-prefixed text; 0 formula cells; a 14-row log with an A2 freeze and `A1:G15` filtered.
+    - Scenario 3: a standard user gets 404 on `/executive-report` and `/export`, for a sample and for a demo user's upload. The worker endpoint answers 401 with no token, a forged token and a Quantis access token.
+  - Browser pass (first one for the 003 UI): the Playwright MCP still needs Chrome, so a script used the MCP's own `playwright-core` from the npx cache with `channel: "msedge"`. 19 of 20 checks passed: the report panel, a keyboard "Regenerate report", the 429 alert with the old report kept, the export download with the documented filename, and no horizontal scroll at 390px. The one failure is the known favicon 404 (§8).
+- Not verified in Phase 6: anything against real GCS, Cloud Tasks, OIDC or Vertex AI (same list as Phase 5).
+
+Phase 5 added:
+- **T026** (contract, `test_executive_reporting_openapi.py`):
+  - `executeAuditJobTask` live: 200 `MessageResponse` (an unknown job is skipped idempotently), 401 ×4 (no token, forged, `Basic`, a Quantis access token), 422.
+  - **Whole-API parity** (ahead of T032): the generated operations are exactly the canonical ones; every operation matches structurally; the component-schema set equals the spec's (plus `ErrorCode`); security schemes match.
+- **T027** `tests/unit/test_cloud_tasks_and_gcs.py` (DB-free; fake GCS bucket and Cloud Tasks client; `google.oauth2.id_token.verify_oauth2_token` monkeypatched).
+- **T028** (integration):
+  - `SigningStorage` (local files that sign) gives a 307 with `Location`, `X-Export-Expires-At` (Z suffix) and an empty body.
+  - A cached export is signed with zero reads and no rebuild; an evicted one is rebuilt before signing.
+  - The lifetime comes from `GCS_SIGNED_URL_EXPIRE_SECONDS`; samples redirect too; BOLA still answers 404 with no `Location`.
+  - `RecordingDispatcher`: an upload is dispatched and stays PENDING; a rejected upload is not dispatched.
+  - The OIDC worker turns a PENDING job COMPLETED (63 rows, 12 findings), and a redelivery is idempotent. Bad tokens get 401 and leave the job PENDING; so does a blank `CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL`.
+- **T029** `storage_service`:
+  - `StorageProvider.signed_download_url(key, *, download_filename, expires_seconds=900) -> (url, UTC expiry) | None`. `LocalStorageProvider` returns None, so the API streams the bytes.
+  - `GCSStorageProvider(bucket, client=None, credentials=None)`:
+    - every call runs in a worker thread, including the lazy ADC client creation;
+    - `save` stores the object with its media type;
+    - `read` turns NotFound into `FileNotFoundError`; `delete` of a missing object is a no-op;
+    - signing checks `blob.exists()` first and never downloads the object; the V4 GET URL carries `response_disposition='attachment; filename="..."'`.
+  - Credentials that cannot sign locally (Cloud Run metadata server) are refreshed, then sign through IAM signBlob (`service_account_email` + `access_token`).
+  - `get_storage_provider` caches one provider per `GCS_UPLOAD_BUCKET`; a blank bucket is a `ValueError` (per request, see §8).
+- **T030** `services/task_dispatcher.py`:
+  - `TaskDispatcher.dispatch_audit_job(job_id, background_tasks)`, with two implementations:
+    - `LocalTaskDispatcher`: `BackgroundTasks.add_task(audit_service.process_audit_job, …)`.
+    - `CloudTasksDispatcher`: `create_task` with an OIDC token, in a worker thread. The request is a plain dict and `google.cloud.tasks_v2` is imported lazily, because **Smart App Control blocks gRPC's `cygrpc` .pyd on this host**: `tasks_v2` cannot be imported locally at all.
+  - `get_task_dispatcher(settings)`: `ENV=local`, or no `CLOUD_TASKS_QUEUE_PATH`, means background tasks. Otherwise it returns one cached Cloud Tasks dispatcher; missing settings are a `ValueError`.
+  - `verify_cloud_tasks_oidc_token`:
+    - runs `verify_oauth2_token` in a thread against `CLOUD_TASKS_OIDC_AUDIENCE`;
+    - then requires `email == CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL` and `email_verified is True`;
+    - a blank audience or email setting refuses every token;
+    - any failure is 401 `AUTH_TOKEN_INVALID` with `WWW-Authenticate: Bearer`.
+- **T031**:
+  - `endpoints/tasks.py` serves `POST /api/v1/internal/tasks/audit-jobs/{job_id}` (`executeAuditJobTask`, tags `["tasks"]`), mounted in the router.
+  - `deps.get_audit_task_dispatcher`; `POST /audits` dispatches through it.
+  - `export_audit_workbook_for_user` returns `ExportedWorkbook | SignedWorkbookUrl`. The endpoint answers 307 with `Location` and `X-Export-Expires-At` (`astimezone(UTC).isoformat().replace("+00:00", "Z")`) and an empty body.
+- **T031a/T031b** (numeral guard, `executive_report_service`):
+  - Exempt: `BENFORD_EXPECTED_PCTS` and `EXEMPT_TIMEFRAME_FIGURES` (14/24/30/48/60/72/90), as exact values in `EXEMPT_PROSE_FIGURES`.
+  - The allow-list adds each severity's and class's share of `total_detected_anomalies` (%).
+  - Name exemptions are whole `_SOURCE_NUMERAL_PATTERN` tokens: `Q3_2026_…` exempts 3 and 2026, not 20, 26 or 202.
+  - Precision (after the review): figures are checked at their written precision against the unrounded audit figures.
+    - A whole number or one decimal must be within half a step, so it may round either way at the half.
+    - Two or more decimals must be within one cent, so `1,234.60` is still rejected for 1,234.5678. The builder kept agy's earlier rule here, deviating from "1-decimal rounding for all literals"; see §8.
+  - Magnitude suffixes `K/M/B/MM/mn/bn` are checked the same way after scaling; `$0M` is refused.
+  - Hyphen compounds: both sides of ranges, and number-word compounds (`5,555-row`), are checked. Dates (three parts) are still skipped.
+  - ISO codes glued to a figure (`USD777,000`) are split off first.
+  - `ground_truth_figures` still returns the rounded set (2, 1 and 0 decimals).
+- **Review fixes** (`33dad7c`):
+  - If dispatch fails (Cloud Tasks refuses the task), the job is marked FAILED with `DISPATCH_FAILURE_MESSAGE` and its upload is deleted. The 202 reports the FAILED job; there is no bare 500 and no job stuck PENDING.
+  - The worker endpoint calls `process_audit_job(job_id, raise_on_claim_error=True)`, so a failed claim (database down) is a 500 and Cloud Tasks retries.
+  - GCS API and signBlob errors surface as `OSError`, and a fresh build whose URL cannot be signed is delivered as bytes.
+  - User ADC credentials refuse to sign with a clear error; the download filename is checked before it is quoted.
+  - One shared google-auth `Request` is used for refreshes and certificate fetches.
+
+Phase 5 gates:
+- Backend: 1575 tests pass (1 POSIX-only skip); ruff, format and mypy are clean.
+- Frontend: unchanged; 206 tests pass, and eslint and tsc are clean.
+- Live uvicorn (quickstart Scenario 3, step 2): the worker endpoint answers 401 `AUTH_TOKEN_INVALID` both with no token and with a forged one. A demo sample export is still 200 in 0.13 s.
+- Not verified:
+  - no real GCS, Cloud Tasks or OIDC call was made;
+  - the real `tasks_v2.CreateTaskRequest` was never built (gRPC is blocked here);
+  - the reviewer did sign a real V4 URL offline with a throwaway service-account key, and it was valid (`X-Goog-Expires=900`, the disposition encoded).
+
+Phase 4 added:
+- **T018** (contract):
+  - live 200 xlsx attachments (an upload and both samples);
+  - 401, 404, 422, and 409 ×3;
+  - `exportAuditWorkbook` parity, including the 307 headers. The live 307 is T028.
+- **T019** `tests/unit/test_excel_exporter.py` (52, DB-free; the workbooks are built from spreadsheets audited by the real engine).
+- **T020** integration:
+  - caching under `{job_id}.export.xlsx`, and a rebuild when that file is evicted;
+  - the build runs in `worker_slot`;
+  - the dashboard quotes the cached report;
+  - the cache is invalidated by a new report, including one written during a build;
+  - an in-slot recheck, and a failed cache write;
+  - a source file that is gone;
+  - both samples exported without their files on disk;
+  - BOLA ×3 and 409 ×3.
+- **T021** `services/excel_exporter.py`:
+  - **`build_highlighted_audit_workbook(source, ExportContext)`**: openpyxl write-only; clean rows stream as plain values, and parsed rows are freed as they are written.
+    - *Executive KPI Dashboard*: a `#0F172A` banner, the metadata, tables for severity (with fills), class and Benford, then the executive summary, exposure, report source, remediation actions and key patterns.
+    - *Highlighted Audited Data*: the source is re-read with the engine's `_load_csv`/`_load_xlsx` within the standard caps, so `row_index` is worksheet row `row_index + 1`. Headers are `#1E293B`, bold white.
+      - Cell findings: the fill and border of their highest severity, and one comment listing every finding on the cell, by severity.
+      - Row findings (duplicates): tint the whole row, noted on its first cell.
+      - Column findings (Benford): a medium border and a comment on the header.
+    - *Anomaly Findings Log*: `FINDINGS_HEADERS`, the severity filled, an A2 freeze and an auto-filter.
+  - **No formula cell is ever written.** Text that `is_formula_injection` flags is written `'`-prefixed with `data_type="s"`, in every sheet. Excel error literals stay text. XML-illegal control characters are dropped.
+  - **`sanitize_export_filename`**: an NFKD ASCII stem limited to `[A-Za-z0-9._-]`, at most 120 characters, with a `spreadsheet` fallback, plus `_audit_report.xlsx`.
+  - **`export_audit_workbook_for_user`**:
+    1. 404, then 409.
+    2. The cached `export_storage_key`.
+    3. Else the job's data is read, and the connection released.
+    4. In `audit_service.worker_slot()`: re-check the cache, then the source (storage, or `demo_seed.SAMPLE_AUDITS` for samples), then the build in `to_thread`.
+    5. Save the workbook. Record the key only if `executive_report_generated_at` is unchanged since step 3.
+- **T022** `GET /audits/{job_id}/export` (`exportAuditWorkbook`): `response_class=Response`. A 200 with `Content-Disposition`. The 307 is declared only. CORS now exposes `Content-Disposition`.
+- **`executive_report_service` changes:**
+  - `metadata_summary_of` and `cached_report` are now public, and shared with the exporter.
+  - Writing a report clears `export_storage_key`.
+  - Generation uses `report_worker_slot()`.
+- **T023**:
+  - `authApi.requestResponse` (the error handling, without JSON parsing).
+  - `auditApi.downloadAuditExport(token, jobId, fallbackFilename)`: a 120 s timeout, follows redirects, saves the blob via an `<a download>`, and revokes the object URL after 10 s.
+  - `auditExportFilename`.
+- **T024** `WorkspacePage.tsx`, for COMPLETED jobs:
+  - `ExportWorkbookButton`: keyed per job, shows "Preparing the workbook…" with `aria-disabled`, ignores repeat clicks, shows an error alert, and has a mounted guard.
+  - `ExecutiveReportPanel` is wired through `authorizedRequest`.
+  - The lifecycle live region is now named "Audit status".
+- **T025**: 7 new tests in `WorkspaceAuditFlow` (`routeFetch` answers any `.../executive-report` with the fixture), plus `tests/auditExport.test.ts` (11).
+- Unrelated fix (`dfe807d`): `SlidingWindowRateLimiter.hit` returned `window + 1` for about 0.1% of monotonic clock readings (float rounding), which made a rate-limit unit test flaky.
+- Environment: Smart App Control now blocks mypy's compiled `.pyd`. The venv's mypy 2.4.1 was reinstalled from source: `uv pip install --python .venv\Scripts\python.exe --reinstall-package mypy --no-binary mypy "mypy==2.4.1"`.
+
+Phase 4 gates:
+- Backend: 1389 tests pass (1 POSIX-only skip); ruff, format and mypy are clean.
+- Frontend: 206 tests pass; eslint and tsc are clean; no `act()` warnings. The `act()` warning the kickoff mentioned did not reproduce, before or after this work.
+- Quickstart Scenario 2 was run with curl against live uvicorn:
+  - the Q3 sample export returned 200 in 0.15 s (0.01 s cached), with the documented filename;
+  - row 123's `=HYPERLINK(...)` is `'`-prefixed text with `data_type "s"`;
+  - 0 formula cells, 12 comments, a 14-row log, an A2 freeze, and `A1:G15` filtered.
+- No browser pass: the Playwright MCP needs Chrome, and installing `playwright-core` was denied in this session.
+
+
+Phase 3 added:
+- **T010** `tests/contract/test_executive_reporting_openapi.py` (23): live 200 (own job, `force=true`, both samples), 401, 404, 409 ×3, 422 (malformed id, `force=maybe`/`2`), 429 + `Retry-After` against the 003 contract; generated `getExecutiveReport` parity, the four `Executive*` schemas, the 003 copy byte-identical to the canonical spec, no `LLMExecutiveSynthesis` in `/openapi.json`.
+- **T012** `tests/integration/test_reporting_and_export_endpoints.py`: caching, `force=true`, the generation budget (`limited_client`: 2/h; misses and forced calls count; cached reads, 404s and 409s do not; per IP; independent of the upload limiter), demo samples (one shared cache across demo sessions), BOLA, 409 ×3, expired demo, fallback, clean CSV. No test asserts an exposure amount. The 409 detail is "Audit job has not completed processing yet."
+- **agy's exposure ruling** (2026-11-06, `18b5750`, option b): the first NUMERIC column left to right whose `_header_tokens` hit `MONETARY_TOKENS` and miss `MONETARY_EXCLUSION_TOKENS` (so `invoice_amount`, `amount_due` qualify). Exposure = Σ `abs(details["value"])` (else the parsed `observed_value`) over that column's OUTLIER_IQR/OUTLIER_MODIFIED_ZSCORE findings, once per row, `round(…, 2)`. Duplicates add nothing on their own. `exposure_column` is kept on clean audits. Currency comes from the tokens `eur/gbp/brl/usd` or the symbols `€ £ r$`, else USD.
+- **T011** `tests/unit/test_executive_report_service.py` (108, DB-free). **T013** `check_executive_report_rate_limit(request)` + `app.state.executive_report_rate_limiter` (unit tests in `tests/unit/test_executive_report_rate_limit.py`).
+- **T014** `services/executive_report_service.py`:
+  - `ReportFinding`/`ReportContext` (plain data for the worker thread), `FinancialExposure`, `select_exposure_column`, `infer_currency`, `compute_financial_exposure`. It imports the engine's private `_header_tokens`/`_parse_number` (agy: do not modify `statistical_engine.py`).
+  - `LLMExecutiveSynthesis` (+ `LLMSeverityBreakdown`, `LLMKeyPattern`, `LLMRemediationAction`) carries data-model §2.2's bounds, plus `total_anomalies`/`severity_breakdown` so they can be overwritten. The SDK keeps the bounds when it converts the schema (checked offline with `_transformers.t_schema`). No live Vertex AI call has been made.
+  - `VertexAIAdvisor.synthesize`: `genai.Client(vertexai=True, project, location, http_options=HttpOptions(timeout=15000))` (milliseconds); `temperature=0.0`, `top_p=0.95`, `max_output_tokens=2048`, JSON mime type, `response_schema=LLMExecutiveSynthesis`, `system_instruction=EXECUTIVE_ADVISOR_SYSTEM_PROMPT` (plan.md, verbatim).
+  - Retries: up to `VERTEX_MAX_RETRIES` attempts on APIError 429/503/504 and `httpx.TimeoutException`, sleeping 0.5 s, 1.0 s, … + jitter < 0.25 s. Other errors, a client that cannot be built (no ADC), and malformed or out-of-bounds output go straight to the fallback (no retry). The SDK itself does not retry (`retry_options=None`). `enabled` = `VERTEX_AI_ENABLED` and a non-blank `GCP_PROJECT_ID`.
+  - The user prompt is JSON: audit facts, deterministic figures, column profiles, Benford results and the top 20 findings (`PROMPT_FINDINGS_LIMIT`), introduced as untrusted data.
+  - `reconcile_synthesis` overwrites `total_anomalies`, the breakdown and every pattern's `anomaly_count`, drops patterns of absent classes and columns not in `sanitized_headers`, and caps the list at 10.
+  - `build_deterministic_fallback_report`: one pattern per class present (severity = highest persisted, else a per-class default; columns = persisted, or `key_columns_used` for DUPLICATE_PARTIAL), ordered by severity; one action per control area, ordered IMMEDIATE → MEDIUM_TERM. Clean audits get an attestation and one MEDIUM_TERM action. The fallback fits `LLMExecutiveSynthesis`'s bounds.
+  - `get_or_generate_executive_report`: 404 → 409 → cache hit (`model_validate(job.executive_report)`) → rate limit → findings in `REPORT_ORDER` → `report_worker_slot()` (T017b; was `worker_slot()`) + `asyncio.to_thread(generate_executive_report)` → `model_dump(mode="json")` and `generated_at` written to the job (clearing `export_storage_key`), committed on the request session.
+- **T015** `GET /audits/{job_id}/executive-report` (`getExecutiveReport`, `force: bool = False`); the limit is enforced in the service, not as a route dependency.
+- **T016** `getExecutiveReport(token, jobId, { force })`: `?force=true` only when forced; 120 s timeout (slot wait + up to 3 × 15 s Vertex attempts).
+- **T017** `components/ExecutiveReportPanel.tsx`:
+  - Props: `jobId` and a stable `loadReport(jobId, { force })` (for `authorizedRequest`, wired in T024).
+  - Loads on mount (`force=false`). States: loading, a failed first load ("Try again"), and "Regenerate report" (`aria-disabled`, `aria-busy`, refusals in an alert, the old report kept). Late replies for a previous job are dropped.
+  - The exposure is a serif figure over a double rule (a ledger's carried total), formatted with `Intl` currency, or the bare code if Intl rejects it.
+  - Also shows the four severity counts, risk patterns (ruled list), the remediation plan (`<ol>`, priority in words) and a model or rules-engine credit with the UTC time.
+  - 15 tests in `tests/ExecutiveReportPanel.test.tsx`; the `executiveReport()` fixture is in `tests/auditFixtures.ts`.
+
+Phase 3 review (reviewer subagent, `40c1edc..02ecf52`): no critical findings. Fixed:
+- **Important 1** (`6990331`): a request commits (releasing its connection) before waiting for `worker_slot()`, and a non-forced request re-reads the cache inside the slot. When a concurrent request cached the report meanwhile (another tab, StrictMode's double effect, two demo sessions on one sample), that report is returned and the token refunded (`SlidingWindowRateLimiter.refund`, `refund_executive_report_rate_limit`). The connection is also released during generation; the result is stored with an UPDATE. Mutation-tested (refund, in-slot recheck, release).
+- **Important 2, structured part**: each pattern takes its class's highest persisted severity (else `_ClassGuide.default_severity`), only the model's first pattern per class is kept, and classes the model left out get their deterministic pattern. The credit in the panel now says the narrative is the model's and the counts, severities and exposure are computed. Numbers inside the prose are still unchecked (§8, for `agy`).
+- **Important 3**: FORMULA_INJECTION payloads are withheld from the prompt (`[formula payload withheld: N characters]`); other observed values are cut to `PROMPT_OBSERVED_VALUE_LIMIT` = 64 characters.
+- **Important 4**: models with "flash" in the name get `ThinkingConfig(thinking_budget=0)` (thinking tokens count toward `max_output_tokens`); an invalid output logs `finish_reason`. Unverified without a live call.
+- **Minor 5–7**: the fallback no longer raises `IndexError` for a summary without class counts; any unexpected error on the Vertex path falls back instead of a 500; a cached payload that no longer validates is a cache miss.
+- **Minor 8–10** (`747de17`): regenerations are tracked per job; a reply never replaces a newer report of the same load (`keepNewest`); one `role="status"` region is mounted from the start and announces loading, "Regenerating the report…" and "Report regenerated."; `aria-busy` was removed. Both guards mutation-tested.
+
+Phase 3 gates (after the review fixes): 1274 backend tests pass (1 POSIX-only skip), ruff/format/mypy clean; 188 frontend tests, eslint/tsc clean. Prettier is not configured (30 existing files differ), so it is not a gate.
+
+Flaky test (pre-existing, environmental): the FAILED-job tests in `test_audit_endpoints.py` that assert an empty upload dir fail about 1 in 6 module runs. An upper-case `<UUID>.CSV.tmp` / `.XLSX.tmp` appears beside the deleted upload. The app never writes `*.tmp` (it writes `.<random>.part` and renames it), so another process creates it, most likely antivirus scanning `%TEMP%`. The test has not been changed.
+
+Phases 1–2 added:
+- **T001**: `google-genai`, `google-cloud-storage`, `google-cloud-tasks`, `google-auth` (+ `uv.lock`). Only `google.cloud.storage` lacks type information (mypy override); import its names directly (`from google.cloud.storage import Client`). Side effects: `websockets` 17.3 → 16.1.1 (capped by `google-genai`), and `cryptography` is now installed, which makes PyJWT's key annotations concrete (`test_security.py` forges its alg=none token with `key=""`).
+- **T002/T003**: the 13 feature 003 settings in `Settings` and `.env.example` (`VERTEX_MAX_RETRIES` 1–10, `GCS_SIGNED_URL_EXPIRE_SECONDS` 1–3600); `test_config.py` pins defaults, bounds and `.env.example` parity.
+- **T004**: `AUDIT_JOB_NOT_COMPLETED`, `AUDIT_REPORT_RATE_LIMITED` in `ErrorCode` (canonical order). `test_audits_openapi.py` now validates against the 002 contract copy and checks it is the exact 001 + 002 subset of the canonical spec; the generated `/openapi.json` must declare every 002 operation and only canonical ones. Whole-API parity returns with T032.
+- **T005/T006**: `AuditJob.executive_report` (JSONB, `none_as_null`), `executive_report_generated_at`, `export_storage_key` (VARCHAR(512)); migration `0003_exec_report_export` (revises `0002`; data-model.md's `0002_audit_jobs_anomalies` id does not exist). The dev DB is at `0003_exec_report_export`.
+- **T007**: `ExecutiveSeverityBreakdown`, `ExecutiveKeyPattern`, `ExecutiveRemediationAction`, `ExecutiveReportResponse` in `schemas/audit.py` (no `Field` bounds; data-model.md lists min/max lengths the spec does not declare).
+- **T008**: `executive_report` is deferred on list/status/report queries; `get_audit_job_for_user(..., with_report=False)`. `process_audit_job` keeps the upload of a COMPLETED job and deletes it only when the job does not complete.
+- **T009**: frontend `Executive*` types, the two error codes in `ErrorCode`/`KNOWN_ERROR_CODES`, and `describeError` wording for both (the rate limit keeps the Retry-After wait).
+- Unrelated fix: the 001 refresh-race tests issued tokens at the fixed `NOW` (2026-10-30), which expired on 2026-11-06 12:00 UTC; they now issue on the real clock.
+
+Gates: 1087 backend tests pass (1 POSIX-only skip), ruff/format/mypy clean; 164 frontend tests, eslint/tsc clean. No reviewer subagent has looked at Phases 1–2.
 
 **Feature 002 (`specs/002-spreadsheet-audit-engine/`, branch `feat/002-spreadsheet-ingestion`): all tasks done, T001–T043. Phase 6 / Polish is T040–T043 plus `agy`'s two Phase 5 nits (`60aa3a2`, `02e7d7d`, `bf026a9`, review fixes `8cb4e79`). `agy` approved Phase 5 (0 blockers) on 2026-11-05. Next: `agy`'s sign-off on Phase 6. The four post-T029b items `agy` filed as "Phase 6 hardening" (§8) have no task in `tasks.md` and were not implemented; they need tasks from `agy`.**
 
@@ -254,7 +436,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 
 **Environment**
 - Python 3.12 `.venv` is in place. Windows Smart App Control blocks the `python.exe` launcher of any venv made by `uv venv` (os error 4551), so `.venv` was rebuilt on 2026-11-02 with `& "$env:APPDATA\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv --copies --without-pip .venv`, then `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`. Run tools as `..\.venv\Scripts\python.exe -m pytest|ruff|mypy` from `backend/`. Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
-- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` is at migration `0002`; demo rows from manual runs are harmless). Use `127.0.0.1`, not `localhost`, both for the database and for API calls (`http://127.0.0.1:8000`). Compose publishes Postgres on IPv4 loopback only, and Windows tries `::1` first: about 2 s per new connection for asyncpg/httpx, and about 210 ms for curl. *For `agy`*: `specs/002-spreadsheet-audit-engine/quickstart.md` (and 001's) still show `localhost` URLs. The upload limiter (20/h/IP) is in memory, so repeated manual runs need a uvicorn restart (or `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR`).
+- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` is at migration `0003_exec_report_export`; demo rows from manual runs are harmless). Use `127.0.0.1`, not `localhost`, both for the database and for API calls (`http://127.0.0.1:8000`). Compose publishes Postgres on IPv4 loopback only, and Windows tries `::1` first: about 2 s per new connection for asyncpg/httpx, and about 210 ms for curl. *For `agy`*: `specs/002-spreadsheet-audit-engine/quickstart.md` (and 001's) still show `localhost` URLs. The upload limiter (20/h/IP) is in memory, so repeated manual runs need a uvicorn restart (or `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR`).
 - Stop dev servers by PID (`Get-CimInstance Win32_Process | Where CommandLine -match 'uvicorn app.main|vite'` then `Stop-Process`). `Get-NetTCPConnection` returns nothing in this environment, so a port check can wrongly look free while a stale `uvicorn` keeps serving old code on :8000.
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
@@ -276,6 +458,49 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
+- *Feature 003, `agy`'s post-Phase 3 rulings (2026-11-06)*: implemented in `T017a`/`T017b` (`f40e218`, `4012e45`, review fix `f1616ef`).
+  - Ruling 1 (`_validate_prose_numerals` / `ground_truth_figures`) follows the ruled allow-list and exemptions, with these deviations:
+    - The prose pattern is `(?<![A-Za-z0-9_.,-])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_-]|[.,]\d)`. The ruled `(?![A-Za-z0-9_.-])` skipped sentence-final figures ("... 99.") or cut "143,000.00." to `143`.
+    - A comma is a boundary, and a leading `-` belongs to the figure. Without that, `-48,000` was read as the exempt `000`, and `-5,291.86` as `291.86`.
+    - Figures are compared unsigned, and the allow-list holds `abs()` values too.
+  - Rulings 2 / 3a / 3b / 3c and the other ratifications are as written: `report_worker_slot()` (2 per loop) and `MAX_OUTPUT_TOKENS = 4096`.
+- *Feature 003 (Phase 6), for `agy`* (FR-008, found while verifying; not changed):
+  - The frontend's default `API_BASE_URL` is `http://localhost:8000` (`frontend/src/types/auth.ts`, pinned by `tests/types.test.ts`). FR-008 names test harnesses, `.env.example` service endpoints and host bindings, so the builder read this default as outside it. Edge reached the API through it without a visible delay.
+  - `CORS_ORIGINS` defaults to `http://localhost:5173` (`config.py`, `.env.example`). It is the browser's origin, not an address the backend connects to, and it must match the URL Vite prints.
+- *Feature 003 (Phase 5), for `agy`* (from the build and the Phase 5 review):
+  - **Ratified by agy's Phase 5 verdict (2026-11-09, `a4ca08f`):** the T031b written-precision rule; a dispatch failure answering 202 with the job FAILED; a worker claim failure answering 500 so the queue retries; cloud settings validated per request; the plain-dict Cloud Tasks request.
+  - **Real Cloud Tasks request untested:** only a fake client sees the dict request. `agy` scheduled the live protobuf check for Linux CI; no task or workflow exists for it yet. It should build the real `CreateTaskRequest` behind `pytest.importorskip("google.cloud.tasks_v2")`.
+  - **Certificate fetches:** Google's certificates are fetched on every task delivery. The `Request` is shared, but there is no certificate cache.
+  - **Not set:** the Cloud Tasks dispatch deadline and task names (deduplication). Infrastructure must keep the queue's dispatch deadline and Cloud Run's request timeout above the worker-slot wait plus a 100k-row audit.
+  - **Known numeral-guard false positives (all fall back safely):**
+    - `fiscal 2025-2026` (2025 is checked);
+    - `Tier 1B` (read as 1 billion);
+    - `15m` minutes (suffixes are case-insensitive);
+    - `45 thousand`, `1.2 million`;
+    - `30.103%`;
+    - `45/180 days`.
+    - Glued forms such as `777x` are still never read.
+  - **Dotted name tokens:** a name like `Q3.2026` gives the single token `3.2026`, so 2026 is not exempt there.
+- *Feature 003 (Phase 4), for `agy`* (from the build and the Phase 4 review):
+  - **Resolved by agy's Phase 4 verdict (2026-11-09):** the numeral-guard false positives and loopholes listed here became T031a/T031b (implemented, see Phase 5). SC-003 is now < 30 s on a 1 GiB Cloud Run instance (measured 26.3 s XLSX / 13.1 s CSV for 100k x 25; peak ~384 MiB plus ~100 MiB of openpyxl `/tmp` spooling).
+  - **Still open:** the numeral guard has never seen real model output. Before enabling `VERTEX_AI_ENABLED`, measure the fallback rate on both samples.
+  - **Production 307 (T029/T031; now built, CORS ruled in plan.md).** `downloadAuditExport` lets `fetch` follow the redirect:
+    - Browsers differ on dropping `Authorization` across origins.
+    - The redirected request carries `Origin: null`.
+    - The GCS bucket would need CORS for it, with `Content-Disposition` exposed.
+    - A JSON `{url, expires_at}` reply, or navigating to the signed URL, avoids all of this; it would be a contract change.
+  - **Export decisions made by the builder:**
+    - **A completed job whose source file is gone still exports.** Sheet 2 holds the headers and a notice; the dashboard and the log are complete. No spec response covers this. It is common today: jobs completed before T008, and the never-swept tmpfs.
+    - **A newly written executive report clears `export_storage_key`**, because the dashboard quotes the report. A build that raced a regeneration is not cached.
+    - **Plain CSV decimals become numbers.** Integers with at most 11 digits, no leading zeros. Grouped and currency text stays text.
+    - **A benign XLSX formula without a cached value** is written as `'`-prefixed text, so the export never contains a live formula.
+    - **Non-ASCII filenames** collapse to an ASCII stem (`relatório` → `relatorio`); there is no RFC 5987 `filename*`.
+    - **`storage_service.export_key` and the key pattern were added in T021.** They overlap T029.
+  - **Exports pile up beside the uploads.** `{job_id}.export.xlsx` files accumulate next to the never-swept uploads (see the stranded-upload item below).
+  - **The user's request named the route `/api/v1/audits/{audit_id}/export/excel`.** The canonical spec's `/api/v1/audits/{job_id}/export` was built.
+- *Feature 003 (Phases 1–2), for `agy`*:
+  - Completed uploads are now kept for the export (T008), and nothing deletes them: in `ENV=local` they accumulate in the 256 MiB Compose tmpfs (the spec's 30-day lifecycle is a GCS bucket rule only). The stranded-upload sweep item below now also covers completed jobs.
+  - data-model.md lists `export_storage_key` pattern `^[0-9a-f-]{36}\.export\.xlsx$` as a constraint, but neither tasks.md nor the migration spec adds a CHECK, so none exists.
 - *Feature 002 (from the Phase 2 review)*:
   - Staging/production: `GCSStorageProvider` raises `NotImplementedError`, so a valid upload there is an unstructured 500 (and the worker marks such a job FAILED with the internal-error message). This is the boundary `agy` ratified. Per the post-Phase 3 sync, the cloud storage milestone will map it to 503, which `openapi.yaml` does not list yet.
 - *Feature 002, Phase 4 open items*. `agy`'s rulings (T029a/T029b) resolved C1 (column caps), I1 (concurrency 1), I4 (temporal key exclusion), M1 (Benford ID/sequence suppression), M2 (benign XLSX formulas), M3 (FR-009 now says "by type and severity") and M5 (delimiter sniffing). Still open:

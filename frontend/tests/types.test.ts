@@ -58,7 +58,9 @@ describe("auth types mirror specs/openapi.yaml", () => {
       | "AUDIT_FILE_TOO_LARGE"
       | "AUDIT_FILE_INVALID"
       | "AUDIT_JOB_NOT_FOUND"
+      | "AUDIT_JOB_NOT_COMPLETED"
       | "AUDIT_RATE_LIMITED"
+      | "AUDIT_REPORT_RATE_LIMITED"
       | "VALIDATION_ERROR"
     >();
     expectTypeOf<ErrorResponse>().toEqualTypeOf<{ detail: string; error_code: ErrorCode }>();

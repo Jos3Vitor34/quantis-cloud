@@ -44,11 +44,33 @@ INTERNAL_FAILURE_MESSAGE = (
 )
 MISSING_UPLOAD_MESSAGE = "The uploaded file is no longer available. Upload it again."
 INTERRUPTED_MESSAGE = "The audit was interrupted. Upload the spreadsheet again."
+DISPATCH_FAILURE_MESSAGE = (
+    "The audit could not be queued for processing. Upload the spreadsheet again later."
+)
 
 # asyncio primitives bind to one event loop, so keep one semaphore per running loop.
 _worker_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary()
 )
+
+
+async def fail_undispatched_job(
+    session: AsyncSession, job: AuditJob, storage: StorageProvider
+) -> AuditJob:
+    """The job could not be handed to the worker (e.g. Cloud Tasks refused the task).
+
+    Nothing would ever run it, so it is FAILED at once with a user-safe message instead of
+    staying PENDING forever, and its upload is removed.
+    """
+    job.status = "FAILED"
+    job.error_message = DISPATCH_FAILURE_MESSAGE
+    job.completed_at = utcnow()
+    await session.commit()
+    try:
+        await storage.delete(upload_key(job.id, cast(AuditFileFormat, job.file_format)))
+    except Exception:
+        logger.exception("Could not delete the upload of undispatched audit job %s", job.id)
+    return job
 
 
 def parse_key_columns(raw: str | None) -> list[str] | None:
@@ -119,8 +141,13 @@ REPORT_ORDER = (
 )
 
 
-# Large JSONB that AuditJobResponse never shows; only the report reads metadata_summary.
-_NOT_IN_JOB_RESPONSE = (defer(AuditJob.metadata_summary), defer(AuditJob.key_columns))
+# Large JSONB that AuditJobResponse never shows; only the report reads metadata_summary, and
+# only the executive report endpoint (feature 003) reads executive_report.
+_NOT_IN_JOB_RESPONSE = (
+    defer(AuditJob.metadata_summary),
+    defer(AuditJob.key_columns),
+    defer(AuditJob.executive_report),
+)
 
 
 def _visible_to(user: User) -> ColumnElement[bool]:
@@ -143,18 +170,26 @@ async def list_user_audit_jobs(session: AsyncSession, user: User) -> list[AuditJ
 
 
 async def get_audit_job_for_user(
-    session: AsyncSession, user: User, job_id: uuid.UUID, *, with_summary: bool = False
+    session: AsyncSession,
+    user: User,
+    job_id: uuid.UUID,
+    *,
+    with_summary: bool = False,
+    with_report: bool = False,
 ) -> AuditJob:
     """The job, or 404 `AUDIT_JOB_NOT_FOUND` whether it is missing or someone else's.
 
-    `metadata_summary` is loaded only `with_summary`; reading it otherwise would need a lazy
-    load, which an AsyncSession refuses.
+    `metadata_summary` (and `key_columns`) are loaded only `with_summary`, and
+    `executive_report` only `with_report`; reading them otherwise would need a lazy load, which
+    an AsyncSession refuses.
     """
     if user.is_demo:
         await demo_seed.ensure_demo_sample_audits(session)
     query = select(AuditJob).where(AuditJob.id == job_id, _visible_to(user))
     if not with_summary:
-        query = query.options(*_NOT_IN_JOB_RESPONSE)
+        query = query.options(defer(AuditJob.metadata_summary), defer(AuditJob.key_columns))
+    if not with_report:
+        query = query.options(defer(AuditJob.executive_report))
     job = await session.scalar(query)
     if job is None:
         raise AuthError(
@@ -230,14 +265,21 @@ class _ClaimedJob:
         return upload_key(self.id, self.file_format)
 
 
-async def process_audit_job(job_id: uuid.UUID) -> None:
-    """Audit one PENDING job and record COMPLETED or FAILED; the upload is then removed.
+async def process_audit_job(job_id: uuid.UUID, *, raise_on_claim_error: bool = False) -> None:
+    """Audit one PENDING job and record COMPLETED or FAILED.
+
+    A COMPLETED job keeps its upload, which the feature 003 export reads again; a FAILED or
+    cancelled one has it removed.
 
     Idempotent: only a PENDING job is claimed, so a repeated or concurrent delivery of the same
     id does nothing. The worker slot is taken before the claim, so a queued job stays PENDING,
     and no database connection is held while the file is read or the engine runs. It never
     raises for a failed audit (the reason goes on the job); a cancelled audit is marked FAILED
     and the cancellation is re-raised.
+
+    A claim that fails (e.g. the database is unreachable) leaves the job PENDING. It is only
+    logged by default (a background task has nobody to tell); with `raise_on_claim_error` it is
+    re-raised, so the Cloud Tasks worker endpoint answers 5xx and the queue retries the delivery.
     """
     settings = get_settings()
     storage = get_storage_provider(settings)
@@ -248,10 +290,13 @@ async def process_audit_job(job_id: uuid.UUID) -> None:
         except Exception:
             # Nothing was changed; the job stays PENDING and its upload is kept.
             logger.exception("Could not claim audit job %s", job_id)
+            if raise_on_claim_error:
+                raise
             return
         if job is None:
             logger.info("Audit job %s is not pending; skipped", job_id)
             return
+        completed = False
         try:
             content = await storage.read(job.upload_key)
             # The engine is CPU-bound pure Python/numpy; keep it off the event loop.
@@ -269,6 +314,7 @@ async def process_audit_job(job_id: uuid.UUID) -> None:
             )
             del content
             await _complete(sessions, job.id, outcome)
+            completed = True
         except statistical_engine.SpreadsheetAuditError as exc:
             await _fail(sessions, job.id, str(exc))
         except FileNotFoundError:
@@ -281,10 +327,11 @@ async def process_audit_job(job_id: uuid.UUID) -> None:
             logger.exception("Audit job %s failed unexpectedly", job_id)
             await _fail(sessions, job.id, INTERNAL_FAILURE_MESSAGE)
         finally:
-            try:
-                await storage.delete(job.upload_key)
-            except Exception:
-                logger.exception("Could not delete the upload of audit job %s", job_id)
+            if not completed:
+                try:
+                    await storage.delete(job.upload_key)
+                except Exception:
+                    logger.exception("Could not delete the upload of audit job %s", job_id)
 
 
 async def _claim(
