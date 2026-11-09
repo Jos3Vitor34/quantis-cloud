@@ -8,7 +8,8 @@ info:
     Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the
     Deterministic Statistical Auditing Engine. Feature 003 defines Vertex AI
     Executive Financial Reporting, Highlighted Excel Export & Production Cloud
-    Task Integration.
+    Task Integration. Feature 004 defines Automated Quality & Cloud Delivery,
+    Service Health Readiness & Intelligent Financial Transaction Batch Anomaly Detection.
   contact:
     name: José Vitor Ferreira (Jos3Vitor34)
 servers:
@@ -18,14 +19,35 @@ servers:
     description: Production GCP Cloud Run (us-central1)
 
 tags:
+  - name: system
+    description: Service health, readiness, and post-deployment smoke verification endpoints.
   - name: auth
     description: User registration, JWT authentication, refresh rotation, logout, and 1-Click Recruiter Demo sessions.
   - name: audits
     description: Tiered spreadsheet ingestion, asynchronous statistical auditing, status polling, tenant-isolated audit reports, Vertex AI executive synthesis, and highlighted Excel exports.
+  - name: batches
+    description: Intelligent financial transaction batch risk scoring, anomaly detection, and tenant-isolated batch evaluation retrieval.
   - name: tasks
-    description: Internal OIDC-authenticated Google Cloud Tasks worker endpoints for asynchronous audit job execution.
+    description: Internal OIDC-authenticated Google Cloud Tasks worker endpoints for asynchronous audit job and transaction batch execution.
 
 paths:
+  /api/v1/health:
+    get:
+      tags:
+        - system
+      summary: Verify service readiness and deployment health
+      description: >-
+        Lightweight unauthenticated readiness and post-deployment smoke verification
+        endpoint returning service status, active environment, and API version.
+      operationId: getServiceHealth
+      responses:
+        "200":
+          description: Service is healthy and ready to accept traffic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
   /api/v1/auth/register:
     post:
       tags:
@@ -639,6 +661,180 @@ paths:
       responses:
         "200":
           description: Audit job task processed (or skipped idempotently if already claimed/completed).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          description: Missing, malformed, expired, or unauthorized OIDC Bearer token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Path parameter validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/batches:
+    post:
+      tags:
+        - batches
+      summary: Submit a financial transaction batch for automated risk scoring and anomaly detection
+      description: >-
+        Evaluates a batch of 1 to 1,000 financial transactions using the deterministic
+        statistical/rule-based pre-scorer and Vertex AI intelligent risk enrichment
+        (with bounded exponential backoff retries and deterministic fallback degradation),
+        clamping the batch risk score to `[0.0, 100.0]` and entry confidence scores to
+        `[0.0, 1.0]`. Persists the `TransactionBatchEvaluation` and `FlaggedTransactionAnomaly`
+        records per tenant. When `sync=true` (default), returns `201 Created` with the
+        completed evaluation; when `sync=false`, enqueues asynchronous evaluation via
+        Cloud Tasks (or local BackgroundTasks) and returns `202 Accepted`. Rate-limited
+        to 10 requests per hour per client IP.
+      operationId: createTransactionBatchEvaluation
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TransactionBatchCreateRequest"
+      responses:
+        "201":
+          description: Transaction batch evaluated synchronously and persisted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionBatchEvaluationResponse"
+        "202":
+          description: Transaction batch accepted and queued for asynchronous evaluation (`sync=false`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionBatchEvaluationResponse"
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Request validation error (empty batch, >1,000 transactions, or malformed transaction fields).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Batch evaluation rate limit exceeded (maximum 10 submissions per hour per client IP).
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 3600
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    get:
+      tags:
+        - batches
+      summary: List financial transaction batch evaluations visible to the current user
+      description: >-
+        Returns the authenticated user's persisted transaction batch evaluations ordered
+        newest first. For 1-Click Recruiter Demo users (`is_demo = true`), also includes
+        the preloaded read-only sample batch evaluations (`is_sample = true`).
+      operationId: listTransactionBatchEvaluations
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: List of tenant-scoped (and demo sample) transaction batch evaluations.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionBatchEvaluationListResponse"
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/batches/{batch_id}:
+    get:
+      tags:
+        - batches
+      summary: Retrieve a specific financial transaction batch evaluation and its flagged anomalies
+      description: >-
+        Returns the persisted `TransactionBatchEvaluation` and its ordered list of
+        `FlaggedTransactionAnomaly` entries (including severity levels, clamped
+        confidence scores in `[0.0, 1.0]`, and plain-English explanatory audit flags).
+        Enforces strict tenant isolation (`404 BATCH_EVALUATION_NOT_FOUND` on unknown
+        or cross-tenant batch IDs).
+      operationId: getTransactionBatchEvaluation
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: batch_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Transaction batch evaluation and flagged anomalies.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionBatchEvaluationResponse"
+        "401":
+          description: Missing, malformed, or expired access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Transaction batch evaluation not found or belongs to another tenant.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Path parameter validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/internal/tasks/batch-evaluations/{batch_id}:
+    post:
+      tags:
+        - tasks
+      summary: Execute an asynchronous transaction batch evaluation dispatched by Google Cloud Tasks
+      description: >-
+        Internal worker endpoint invoked by Google Cloud Tasks in `ENV=production`
+        when a transaction batch is submitted with `sync=false`. Verifies the GCP
+        Service Account OIDC Bearer token in the `Authorization` header before
+        executing `process_batch_evaluation(batch_id)` idempotently.
+      operationId: executeBatchEvaluationTask
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: batch_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Batch evaluation task processed (or skipped idempotently if already claimed/completed).
           content:
             application/json:
               schema:
@@ -1319,6 +1515,388 @@ components:
           type: string
           format: date-time
 
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - service
+        - environment
+        - version
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+          default: ok
+          description: Readiness health indicator.
+        service:
+          type: string
+          default: quantis-api
+          description: Service identifier.
+        environment:
+          type: string
+          enum:
+            - local
+            - staging
+            - production
+          description: Active runtime environment.
+        version:
+          type: string
+          default: 0.1.0
+          description: Deployed application version.
+
+    TransactionItemInput:
+      type: object
+      required:
+        - transaction_id
+        - timestamp
+        - amount
+        - counterparty
+      additionalProperties: false
+      properties:
+        transaction_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Caller-assigned transaction identifier (trimmed and formula-neutralized).
+          example: TXN-2026-0042
+        timestamp:
+          type: string
+          minLength: 4
+          maxLength: 64
+          description: Transaction date or ISO-8601 timestamp string.
+          example: "2026-10-15T14:22:00Z"
+        amount:
+          type: number
+          description: Monetary transaction amount (positive or negative finite number).
+          example: 48500.0
+        counterparty:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Counterparty, vendor, or merchant name (trimmed and formula-neutralized).
+          example: Apex Global Consulting LLC
+        category:
+          anyOf:
+            - type: string
+              maxLength: 128
+            - type: "null"
+          description: Optional general ledger or expense category.
+          example: Professional Services
+        description:
+          anyOf:
+            - type: string
+              maxLength: 500
+            - type: "null"
+          description: Optional transaction memo or description.
+          example: Urgent wire override for Q4 advisory retainer
+
+    TransactionBatchCreateRequest:
+      type: object
+      required:
+        - batch_name
+        - transactions
+      additionalProperties: false
+      properties:
+        batch_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Display name for the submitted financial transaction batch.
+          example: Q4_2026_Wire_Disbursements_Batch
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 8
+          pattern: '^[A-Z]{3,8}$'
+          default: USD
+          description: ISO 4217 uppercase currency code for the batch.
+          example: USD
+        sync:
+          type: boolean
+          default: true
+          description: >-
+            When `true` (default), evaluates the batch immediately and returns `201 Created`.
+            When `false`, persists the batch as `QUEUED`, dispatches background evaluation
+            via Cloud Tasks (or local BackgroundTasks), and returns `202 Accepted`.
+        transactions:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            $ref: "#/components/schemas/TransactionItemInput"
+          description: List of 1 to 1,000 financial transactions to evaluate for anomalies.
+
+    FlaggedTransactionAnomalyResponse:
+      type: object
+      required:
+        - id
+        - batch_evaluation_id
+        - transaction_id
+        - row_index
+        - anomaly_category
+        - severity
+        - confidence_score
+        - amount
+        - counterparty
+        - transaction_timestamp
+        - audit_flags
+        - explanation
+        - created_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        batch_evaluation_id:
+          type: string
+          format: uuid
+        transaction_id:
+          type: string
+        row_index:
+          type: integer
+        anomaly_category:
+          type: string
+          enum:
+            - AMOUNT_OUTLIER
+            - DUPLICATE_TRANSACTION
+            - ROUND_NUMBER_SPIKE
+            - THRESHOLD_SPLITTING
+            - SUSPICIOUS_DESCRIPTION_OR_INJECTION
+        severity:
+          type: string
+          enum:
+            - LOW
+            - MEDIUM
+            - HIGH
+            - CRITICAL
+        confidence_score:
+          type: number
+          minimum: 0.0
+          maximum: 1.0
+          description: Clamped quantitative confidence score in `[0.0, 1.0]`.
+        amount:
+          type: number
+        counterparty:
+          type: string
+        transaction_timestamp:
+          type: string
+        audit_flags:
+          type: array
+          items:
+            type: string
+        explanation:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    TransactionBatchEvaluationSummaryResponse:
+      type: object
+      required:
+        - id
+        - user_id
+        - is_sample
+        - batch_name
+        - status
+        - evaluation_mode
+        - is_fallback
+        - model_name
+        - currency
+        - total_transactions
+        - total_monetary_volume
+        - total_anomalous_exposure
+        - batch_risk_score
+        - risk_tier
+        - anomaly_count
+        - summary_narrative
+        - error_message
+        - created_at
+        - updated_at
+        - completed_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+        is_sample:
+          type: boolean
+        batch_name:
+          type: string
+        status:
+          type: string
+          enum:
+            - QUEUED
+            - RUNNING
+            - COMPLETED
+            - FAILED
+        evaluation_mode:
+          type: string
+          enum:
+            - INTELLIGENT
+            - DETERMINISTIC_FALLBACK
+        is_fallback:
+          type: boolean
+        model_name:
+          type: string
+        currency:
+          type: string
+        total_transactions:
+          type: integer
+        total_monetary_volume:
+          type: number
+        total_anomalous_exposure:
+          type: number
+        batch_risk_score:
+          type: number
+          minimum: 0.0
+          maximum: 100.0
+          description: Clamped overall batch risk score in `[0.0, 100.0]`.
+        risk_tier:
+          type: string
+          enum:
+            - LOW
+            - MODERATE
+            - ELEVATED
+            - CRITICAL
+        anomaly_count:
+          type: integer
+        summary_narrative:
+          type: string
+        error_message:
+          anyOf:
+            - type: string
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        completed_at:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: "null"
+
+    TransactionBatchEvaluationResponse:
+      type: object
+      required:
+        - id
+        - user_id
+        - is_sample
+        - batch_name
+        - status
+        - evaluation_mode
+        - is_fallback
+        - model_name
+        - currency
+        - total_transactions
+        - total_monetary_volume
+        - total_anomalous_exposure
+        - batch_risk_score
+        - risk_tier
+        - anomaly_count
+        - summary_narrative
+        - error_message
+        - created_at
+        - updated_at
+        - completed_at
+        - anomalies
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+        is_sample:
+          type: boolean
+        batch_name:
+          type: string
+        status:
+          type: string
+          enum:
+            - QUEUED
+            - RUNNING
+            - COMPLETED
+            - FAILED
+        evaluation_mode:
+          type: string
+          enum:
+            - INTELLIGENT
+            - DETERMINISTIC_FALLBACK
+        is_fallback:
+          type: boolean
+        model_name:
+          type: string
+        currency:
+          type: string
+        total_transactions:
+          type: integer
+        total_monetary_volume:
+          type: number
+        total_anomalous_exposure:
+          type: number
+        batch_risk_score:
+          type: number
+          minimum: 0.0
+          maximum: 100.0
+          description: Clamped overall batch risk score in `[0.0, 100.0]`.
+        risk_tier:
+          type: string
+          enum:
+            - LOW
+            - MODERATE
+            - ELEVATED
+            - CRITICAL
+        anomaly_count:
+          type: integer
+        summary_narrative:
+          type: string
+        error_message:
+          anyOf:
+            - type: string
+            - type: "null"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        completed_at:
+          anyOf:
+            - type: string
+              format: date-time
+            - type: "null"
+        anomalies:
+          type: array
+          items:
+            $ref: "#/components/schemas/FlaggedTransactionAnomalyResponse"
+
+    TransactionBatchEvaluationListResponse:
+      type: object
+      required:
+        - items
+        - total
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TransactionBatchEvaluationSummaryResponse"
+        total:
+          type: integer
+
     ErrorResponse:
       type: object
       required:
@@ -1348,5 +1926,7 @@ components:
             - AUDIT_JOB_NOT_COMPLETED
             - AUDIT_RATE_LIMITED
             - AUDIT_REPORT_RATE_LIMITED
+            - BATCH_EVALUATION_NOT_FOUND
+            - BATCH_EVALUATION_RATE_LIMITED
             - VALIDATION_ERROR
           example: AUTH_INVALID_CREDENTIALS
