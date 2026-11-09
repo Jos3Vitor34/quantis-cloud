@@ -31,7 +31,12 @@ from app.core.security import create_access_token, decode_access_token
 from app.models import AuditJob, User
 from app.models.audit_job import AuditJobStatus
 from app.schemas.audit import AuditMetadataSummary, ExecutiveReportResponse
-from app.services import audit_service, excel_exporter, executive_report_service
+from app.services import (
+    audit_service,
+    excel_exporter,
+    executive_report_service,
+    storage_service,
+)
 from tests.utils import build_app
 
 AUDITS_PATH = "/api/v1/audits"
@@ -1001,3 +1006,88 @@ async def test_an_unfinished_job_cannot_be_exported(
     response = await client.get(export_path(job_id), headers=bearer(token))
 
     assert (response.status_code, response.json()) == (409, NOT_COMPLETED)
+
+
+# Phase 4 review fixes: export cache under concurrency and storage failures ----------------------
+
+
+async def test_a_report_regenerated_during_the_build_keeps_the_export_uncached(
+    client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    real_slot = audit_service.worker_slot
+
+    @asynccontextmanager
+    async def slot_after_a_regeneration() -> AsyncIterator[None]:
+        # Another request writes a new report (and clears the cache) while this build waits.
+        await db_session.execute(
+            update(AuditJob)
+            .where(AuditJob.id == uuid.UUID(job_id))
+            .values(executive_report_generated_at=datetime.now(UTC), export_storage_key=None)
+        )
+        await db_session.commit()
+        async with real_slot():
+            yield
+
+    monkeypatch.setattr(audit_service, "worker_slot", slot_after_a_regeneration)
+
+    workbook = await exported(client, token, job_id)
+
+    assert workbook.sheetnames == EXPORT_SHEETS
+    # The workbook quotes the older report, so it must not become the cached export.
+    assert (await stored_job(db_session, job_id)).export_storage_key is None
+
+
+async def test_an_export_cached_while_waiting_for_the_slot_is_served_without_a_build(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    upload_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    key = f"{job_id}.export.xlsx"
+    built_elsewhere = ledger_xlsx()
+    real_slot = audit_service.worker_slot
+
+    @asynccontextmanager
+    async def slot_after_another_export() -> AsyncIterator[None]:
+        (upload_dir / key).write_bytes(built_elsewhere)
+        await db_session.execute(
+            update(AuditJob).where(AuditJob.id == uuid.UUID(job_id)).values(export_storage_key=key)
+        )
+        await db_session.commit()
+        async with real_slot():
+            yield
+
+    def no_build(*args: Any, **kwargs: Any) -> bytes:
+        raise AssertionError("the workbook cached meanwhile must be reused")
+
+    monkeypatch.setattr(audit_service, "worker_slot", slot_after_another_export)
+    monkeypatch.setattr(excel_exporter, "build_highlighted_audit_workbook", no_build)
+
+    response = await client.get(export_path(job_id), headers=bearer(token))
+
+    assert response.status_code == 200
+    assert response.content == built_elsewhere
+
+
+async def test_a_failed_cache_write_still_delivers_the_workbook(
+    client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    real_save = storage_service.LocalStorageProvider.save
+
+    async def full_disk(self: storage_service.LocalStorageProvider, key: str, data: bytes) -> None:
+        if key.endswith(".export.xlsx"):
+            raise OSError(28, "No space left on device")
+        await real_save(self, key, data)
+
+    monkeypatch.setattr(storage_service.LocalStorageProvider, "save", full_disk)
+
+    workbook = await exported(client, token, job_id)
+
+    assert workbook.sheetnames == EXPORT_SHEETS
+    assert (await stored_job(db_session, job_id)).export_storage_key is None

@@ -36,14 +36,15 @@ from typing import Any, NamedTuple, cast
 from fastapi import status
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from openpyxl.cell.cell import ERROR_CODES, ILLEGAL_CHARACTERS_RE
 from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet._write_only import WriteOnlyWorksheet
-from sqlalchemy import select, update
+from sqlalchemy import CursorResult, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.exceptions import AuthError, ErrorCode
 from app.models import Anomaly, AuditJob, User
 from app.models.anomaly import AnomalySeverity
@@ -107,12 +108,12 @@ WHITE = "FFFFFF"
 
 # Excel holds at most 32,767 characters per cell; one is kept free for the `'` prefix.
 _MAX_CELL_CHARS = 32_766
-# Plain CSV decimals become numbers; leading zeros (codes such as 007) and grouped or currency
-# text stay text, as do integers past float precision.
-_PLAIN_NUMBER = re.compile(r"-?(?:0|[1-9]\d{0,14})(?:\.\d{1,15})?")
-# The source passed the audit, so its tier's caps already hold; these only bound the re-read.
-_REREAD_MAX_ROWS = 1_048_575
-_REREAD_MAX_COLUMNS = 16_384
+# Plain CSV decimals become numbers. Leading zeros (codes such as 007), grouped or currency text,
+# and integers over 11 digits (account numbers, which Excel's General format would show as
+# 1.23457E+11) stay text.
+_PLAIN_NUMBER = re.compile(r"-?(?:0|[1-9]\d{0,10})(?:\.\d{1,15})?")
+# Text that openpyxl would otherwise store as an Excel error value.
+_ERROR_LITERALS = frozenset(ERROR_CODES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +129,10 @@ class ExportContext:
     summary: AuditMetadataSummary
     findings: Sequence[ReportFinding]
     executive_report: ExecutiveReportResponse
+    # The standard tier's caps (the demo caps never exceed them). The audit already enforced the
+    # job's own caps; re-reading within them keeps the engine's trimming of padded XLSX rows.
+    max_rows: int = 100_000
+    max_columns: int = 100
 
 
 # --- Styles ------------------------------------------------------------------------------------
@@ -364,14 +369,14 @@ def _write_dashboard(sheet: WriteOnlyWorksheet, context: ExportContext) -> None:
 # --- Sheet 2: Highlighted Audited Data ---------------------------------------------------------
 
 
-def _load_source(source: bytes | None, file_format: AuditFileFormat) -> Any:
+def _load_source(source: bytes | None, context: ExportContext) -> Any:
     """The source table as the audit engine read it, or None when it cannot be rebuilt."""
     if source is None:
         return None
-    loader = _load_csv if file_format == "CSV" else _load_xlsx
+    loader = _load_csv if context.file_format == "CSV" else _load_xlsx
     try:
         return loader(
-            source, max_rows=_REREAD_MAX_ROWS, max_columns=_REREAD_MAX_COLUMNS, is_demo=False
+            source, max_rows=context.max_rows, max_columns=context.max_columns, is_demo=False
         )
     except SpreadsheetAuditError:
         logger.warning("The source spreadsheet could not be re-read for the export")
@@ -403,7 +408,7 @@ def _place(findings: Iterable[ReportFinding], headers: Sequence[str]) -> _Placem
 
 
 def _write_data(sheet: WriteOnlyWorksheet, source: bytes | None, context: ExportContext) -> None:
-    table = _load_source(source, context.file_format)
+    table = _load_source(source, context)
     headers = list(context.summary.sanitized_headers)
     if table is not None and len(headers) != len(table.raw_headers):
         headers = sanitize_headers(table.raw_headers)
@@ -433,9 +438,17 @@ def _write_data(sheet: WriteOnlyWorksheet, source: bytes | None, context: Export
 
     from_csv = context.file_format == "CSV"
     flagged_rows = set(placement.rows) | {row for row, _ in placement.cells}
-    for row_index, row in enumerate(table.rows, start=1):
+    # Rows are released as they are written, so the parsed table shrinks while the sheet grows.
+    rows = table.rows
+    rows.reverse()
+    row_index = 0
+    while rows:
+        row = rows.pop()
+        row_index += 1
         values = [_grid_value(cell, from_csv=from_csv) for cell in row]
-        if row_index not in flagged_rows:
+        if row_index not in flagged_rows and not any(
+            isinstance(value, str) and value in _ERROR_LITERALS for value in values
+        ):
             sheet.append(values)  # clean rows stream without cell objects
             continue
         row_findings = placement.rows.get(row_index, [])
@@ -580,6 +593,7 @@ async def export_audit_workbook_for_user(
             compute_financial_exposure(summary, findings),
             generated_at=_utcnow(),
         )
+    settings = get_settings()
     context = ExportContext(
         job_id=job_id,
         filename=job.filename,
@@ -591,18 +605,46 @@ async def export_audit_workbook_for_user(
         summary=summary,
         findings=findings,
         executive_report=report,
+        max_rows=settings.MAX_ROWS_STANDARD,
+        max_columns=settings.MAX_COLUMNS_STANDARD,
     )
     is_sample = job.is_sample
+    # The report the workbook quotes; a newer one makes the build stale (see the UPDATE below).
+    report_generated_at = job.executive_report_generated_at
     await session.commit()  # nothing pending; this returns the connection to the pool
 
     async with audit_service.worker_slot():
+        # Another request (a second tab, another demo session) may have cached it meanwhile.
+        cached_key = await session.scalar(
+            select(AuditJob.export_storage_key).where(AuditJob.id == job_id)
+        )
+        await session.commit()
+        if cached_key is not None:
+            try:
+                return ExportedWorkbook(await storage.read(cached_key), filename)
+            except FileNotFoundError:
+                pass
         source = await _source_bytes(job_id, context.file_format, is_sample, storage)
         content = await asyncio.to_thread(build_highlighted_audit_workbook, source, context)
+        del source
 
     key = export_key(job_id)
-    await storage.save(key, content)
-    await session.execute(
-        update(AuditJob).where(AuditJob.id == job_id).values(export_storage_key=key)
+    try:
+        await storage.save(key, content)
+    except OSError:
+        # e.g. a full upload tmpfs: the workbook is built, so deliver it uncached.
+        logger.warning("Could not cache the export of job %s", job_id, exc_info=True)
+        return ExportedWorkbook(content, filename)
+    # Cached only if no new executive report was written during the build.
+    result = await session.execute(
+        update(AuditJob)
+        .where(
+            AuditJob.id == job_id,
+            AuditJob.executive_report_generated_at.is_not_distinct_from(report_generated_at),
+        )
+        .values(export_storage_key=key)
     )
     await session.commit()
+    if cast(CursorResult[Any], result).rowcount == 0:
+        logger.info("The report of job %s changed during the export; not caching it", job_id)
     return ExportedWorkbook(content, filename)

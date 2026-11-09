@@ -1357,3 +1357,42 @@ def test_the_report_slot_does_not_wait_for_the_audit_worker() -> None:
             return True
 
     assert asyncio.run(scenario())
+
+
+# --- Phase 4 review: signed, comma-grouped figures -----------------------------------------------
+
+
+def threshold_context() -> ReportContext:
+    return context(
+        summary([column("amount")], by_type={"OUTLIER_IQR": 1}),
+        [
+            ReportFinding(
+                anomaly_type="OUTLIER_IQR",
+                severity="HIGH",
+                row_index=214,
+                column_name="amount",
+                observed_value="-45,000.00",
+                expected_or_threshold="Within [-5291.86125, 10595.228749999998]",
+                details={"value": -45000.0},
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["A debit of -5,291.86 sits below the lower fence.", "A -45,000.00 credit was posted."],
+)
+def test_a_signed_grouped_audit_figure_is_read_whole_and_allowed(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), threshold_context())
+
+    assert report.executive_summary == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["A refund of -48,000 was posted.", "Refunds of 1,200,000 were posted."],
+)
+def test_an_invented_grouped_figure_is_not_split_into_exempt_fragments(text: str) -> None:
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text=text), threshold_context())

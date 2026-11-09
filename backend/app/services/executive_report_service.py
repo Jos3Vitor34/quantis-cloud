@@ -502,9 +502,11 @@ def _unique(items: Iterable[str]) -> list[str]:
 # A standalone number: not glued to a word, identifier or version string (`V2049`, `INV-20419`,
 # `3.1.4`). The ruled pattern ends with `(?![A-Za-z0-9_.-])`; here a `.` may follow when no digit
 # does, so a figure that ends a sentence ("... of 143,000.00.") is read whole instead of being
-# skipped or cut to `143`.
+# skipped or cut to `143`. A comma is a boundary too, and a leading `-` belongs to the figure, so
+# `-5,291.86` and `1,200,000` are read whole instead of as fragments (`291.86`, `000`) that the
+# 0..10 exemption would wave through. Figures are compared unsigned (the allow-list has both).
 PROSE_NUMERAL_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_.-])\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_-]|\.\d)"
+    r"(?<![A-Za-z0-9_.,-])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_-]|[.,]\d)"
 )
 # Numbers inside the audit's own text (thresholds such as `Within [-5291.86, 10595.23]`).
 _SOURCE_NUMERAL_PATTERN = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
@@ -590,10 +592,11 @@ def _validate_prose_numerals(
     names = [context.filename, summary.sheet_name or "", *summary.sanitized_headers]
     figures: set[float] | None = None
     for text in texts:
-        for literal, value in _numerals(text, PROSE_NUMERAL_PATTERN):
+        for literal, signed in _numerals(text, PROSE_NUMERAL_PATTERN):
+            value = abs(signed)
             if value in EXEMPT_PROSE_FIGURES:
                 continue
-            digits = literal.replace(",", "")
+            digits = literal.replace(",", "").removeprefix("-")
             if any(literal in name or digits in name for name in names):
                 continue
             if figures is None:

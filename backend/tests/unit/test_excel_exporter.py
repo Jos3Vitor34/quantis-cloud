@@ -22,6 +22,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.models.audit_job import AuditFileFormat
+from app.services import excel_exporter, statistical_engine
 from app.services.excel_exporter import (
     COMMENT_AUTHOR,
     DASHBOARD_SHEET,
@@ -615,3 +616,42 @@ def test_a_long_filename_stem_is_shortened() -> None:
 
     assert name.endswith("_audit_report.xlsx")
     assert len(name) <= 150
+
+
+# --- Phase 4 review fixes ----------------------------------------------------------------------
+
+
+def test_excel_error_literals_stay_text_on_clean_rows() -> None:
+    content = b"vendor,ratio\nAcme,#N/A\nBeta,#DIV/0!\nGamma,0.5\n"
+
+    sheet = export(content)[DATA_SHEET]
+
+    assert (sheet["B2"].value, sheet["B2"].data_type) == ("#N/A", "s")
+    assert (sheet["B3"].value, sheet["B3"].data_type) == ("#DIV/0!", "s")
+
+
+def test_long_csv_integers_stay_text_so_excel_shows_every_digit() -> None:
+    content = b"vendor,account\nAcme,123456789012\nBeta,12345678901\nGamma,42\n"
+
+    sheet = export(content)[DATA_SHEET]
+
+    assert sheet["B2"].value == "123456789012"
+    assert sheet["B3"].value == 12345678901
+
+
+def test_the_source_is_re_read_within_the_tier_caps(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The audit already enforced these caps; reading with Excel's own limits instead would turn
+    # off the engine's trimming of padded XLSX rows.
+    seen: dict[str, Any] = {}
+    real_loader = statistical_engine._load_csv
+
+    def recording_loader(content: bytes, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        return real_loader(content, **kwargs)
+
+    monkeypatch.setattr(excel_exporter, "_load_csv", recording_loader)
+    context = dataclasses.replace(export_context(SMALL_CSV), max_rows=500, max_columns=12)
+
+    workbook_of(SMALL_CSV, context)
+
+    assert (seen["max_rows"], seen["max_columns"]) == (500, 12)
