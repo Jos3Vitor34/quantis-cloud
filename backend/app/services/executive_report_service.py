@@ -11,15 +11,23 @@ Financial exposure follows agy's ruling of 2026-11-06: the first NUMERIC column 
 whose header tokens include a monetary word and no excluded word is the `exposure_column`; the
 exposure is the sum of `abs(value)` over its OUTLIER_IQR / OUTLIER_MODIFIED_ZSCORE findings,
 counted once per row. Duplicate findings carry no amount and add nothing on their own.
+
+agy's post-Phase 3 rulings: every numeral in the model's prose must match a figure the audit
+supplied (`_validate_prose_numerals`, else the fallback), and generation runs in its own I/O slot
+(`report_worker_slot`, 2 per event loop), not in the audit worker's CPU slot.
 """
 
 import asyncio
 import json
 import logging
+import math
 import random
+import re
 import time
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+import weakref
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, cast
@@ -246,7 +254,7 @@ PROMPT_FINDINGS_LIMIT = 20
 PROMPT_OBSERVED_VALUE_LIMIT = 64
 TEMPERATURE = 0.0
 TOP_P = 0.95
-MAX_OUTPUT_TOKENS = 2048
+MAX_OUTPUT_TOKENS = 4096
 # 429 ResourceExhausted, 503 ServiceUnavailable and 504 DeadlineExceeded; a client-side timeout
 # (httpx.TimeoutException) is retried as well. Anything else goes straight to the fallback.
 TRANSIENT_STATUS_CODES = frozenset({429, 503, 504})
@@ -489,6 +497,115 @@ def _unique(items: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(items))
 
 
+# --- Ground-truth check of the model's numerals (agy, post-Phase 3 Ruling 1) --------------------
+
+# A standalone number: not glued to a word, identifier or version string (`V2049`, `INV-20419`,
+# `3.1.4`). The ruled pattern ends with `(?![A-Za-z0-9_.-])`; here a `.` may follow when no digit
+# does, so a figure that ends a sentence ("... of 143,000.00.") is read whole instead of being
+# skipped or cut to `143`.
+PROSE_NUMERAL_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_.-])\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_-]|\.\d)"
+)
+# Numbers inside the audit's own text (thresholds such as `Within [-5291.86, 10595.23]`).
+_SOURCE_NUMERAL_PATTERN = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
+# Ordinary phrasing ("3-way match", "7 anomaly classes", "100%") is not a figure.
+EXEMPT_PROSE_FIGURES = frozenset({float(n) for n in range(11)} | {100.0})
+# The chi-square critical value for df = 8 at alpha = 0.05, as the model may quote it.
+BENFORD_CRITICAL_VALUES = (15.51, 15.507)
+PROSE_FIGURE_TOLERANCE = 0.01
+_FLOAT_SLACK = 1e-9
+
+
+def _add_figure(figures: set[float], value: float | None) -> None:
+    """The figure as the model may write it: to the cent, rounded to a whole, and unsigned."""
+    if value is None or not math.isfinite(value):
+        return
+    for candidate in (value, abs(value)):
+        figures.add(round(candidate, 2))
+        figures.add(float(round(candidate)))
+
+
+def _numerals(text: str, pattern: re.Pattern[str]) -> list[tuple[str, float]]:
+    return [(match, float(match.replace(",", ""))) for match in pattern.findall(text)]
+
+
+def ground_truth_figures(context: ReportContext, exposure: FinancialExposure) -> set[float]:
+    """Every figure the prompt gave the model (agy's ruled allow-list)."""
+    summary = context.summary
+    values: list[float | None] = [
+        context.row_count,
+        context.column_count,
+        summary.total_detected_anomalies,
+        summary.persisted_anomaly_count,
+        *_severity_counts(summary).values(),
+        *summary.anomaly_counts_by_type.values(),
+        sum(1 for count in summary.anomaly_counts_by_type.values() if count > 0),
+        exposure.amount,
+        *BENFORD_CRITICAL_VALUES,
+    ]
+    for profile in summary.columns:
+        values += [
+            profile.non_null_count,
+            profile.missing_count,
+            profile.unique_count,
+            round(profile.missing_ratio * 100, 2),
+            profile.mean,
+            profile.median,
+            profile.std_dev,
+            profile.min_value,
+            profile.max_value,
+            profile.iqr,
+            profile.mad,
+        ]
+    for analysis in summary.benford_analyses:
+        values += [
+            analysis.sample_size,
+            analysis.chi_square,
+            analysis.p_value,
+            analysis.critical_value,
+        ]
+    for finding in context.findings[:PROMPT_FINDINGS_LIMIT]:
+        values += [finding.row_index, _finding_amount(finding)]
+        texts = [finding.expected_or_threshold]
+        if finding.anomaly_type != "FORMULA_INJECTION":  # withheld from the prompt
+            texts.append(finding.observed_value)
+        for text in texts:
+            values += [value for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)]
+    figures: set[float] = set()
+    for value in values:
+        _add_figure(figures, value)
+    return figures
+
+
+def _validate_prose_numerals(
+    texts: Iterable[str], context: ReportContext, exposure: FinancialExposure
+) -> None:
+    """Raise `AdvisorUnavailableError` for any numeral in `texts` that is not an audit figure.
+
+    Exempt: integers 0..10, 100, and numbers that appear inside the filename, the sheet name or a
+    header (`2026` in `Q3_2026_Accounts_Payable_Ledger.xlsx`). A figure matches when it is within
+    one cent of an allowed value.
+    """
+    summary = context.summary
+    names = [context.filename, summary.sheet_name or "", *summary.sanitized_headers]
+    figures: set[float] | None = None
+    for text in texts:
+        for literal, value in _numerals(text, PROSE_NUMERAL_PATTERN):
+            if value in EXEMPT_PROSE_FIGURES:
+                continue
+            digits = literal.replace(",", "")
+            if any(literal in name or digits in name for name in names):
+                continue
+            if figures is None:
+                figures = ground_truth_figures(context, exposure)
+            if not any(
+                abs(value - figure) <= PROSE_FIGURE_TOLERANCE + _FLOAT_SLACK for figure in figures
+            ):
+                raise AdvisorUnavailableError(
+                    f"LLM prose contains unverified quantitative figure: {literal!r}"
+                )
+
+
 def reconcile_synthesis(
     synthesis: LLMExecutiveSynthesis,
     context: ReportContext,
@@ -501,7 +618,8 @@ def reconcile_synthesis(
 
     One pattern per class the audit found: the model's first pattern for it, with the class total
     as its count, the class's highest persisted severity, and only columns the dataset has. A
-    class the model left out gets its deterministic pattern. The prose itself is not checked.
+    class the model left out gets its deterministic pattern. Every numeral in the kept prose must
+    be an audit figure (`_validate_prose_numerals`), else `AdvisorUnavailableError` is raised.
     """
     summary = context.summary
     counts = summary.anomaly_counts_by_type
@@ -521,6 +639,23 @@ def reconcile_synthesis(
             narrative=pattern.narrative,
             financial_risk_impact=pattern.financial_risk_impact,
         )
+    _validate_prose_numerals(
+        [
+            synthesis.executive_summary,
+            *(
+                text
+                for pattern in chosen.values()
+                for text in (pattern.headline, pattern.narrative, pattern.financial_risk_impact)
+            ),
+            *(
+                text
+                for action in synthesis.priority_remediation_actions
+                for text in (action.control_area, action.action)
+            ),
+        ],
+        context,
+        exposure,
+    )
     patterns = [
         chosen.get(anomaly_type, reference) for anomaly_type, reference in deterministic.items()
     ]
@@ -859,6 +994,24 @@ def generate_executive_report(
 
 # --- Endpoint service --------------------------------------------------------------------------
 
+# agy's post-Phase 3 Ruling 2: generation waits on Vertex AI (I/O), so it has its own slots and
+# does not queue behind a CPU-bound audit or workbook export (`audit_service.worker_slot`).
+REPORT_WORKER_CONCURRENCY = 2
+_report_worker_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+@asynccontextmanager
+async def report_worker_slot() -> AsyncIterator[None]:
+    """Hold one of `REPORT_WORKER_CONCURRENCY` report-generation slots on this event loop."""
+    loop = asyncio.get_running_loop()
+    slots = _report_worker_slots.get(loop)
+    if slots is None:
+        slots = _report_worker_slots[loop] = asyncio.Semaphore(REPORT_WORKER_CONCURRENCY)
+    async with slots:
+        yield
+
 
 def _summary_of(context_summary: dict[str, Any] | None, anomaly_count: int) -> AuditMetadataSummary:
     if context_summary is not None:
@@ -899,7 +1052,7 @@ async def get_or_generate_executive_report(
     """The cached report, or a new one (cache miss or `force`), cached on the job.
 
     Order (research.md section 2): tenant lookup (404), completion guard (409), cache hit,
-    generation rate limit (429), then generation off the event loop inside a worker slot.
+    generation rate limit (429), then generation off the event loop inside a report slot.
 
     The session's connection is released before waiting for the slot and while the report is
     generated (up to a minute with Vertex AI retries). Inside the slot a non-forced request
@@ -923,7 +1076,7 @@ async def get_or_generate_executive_report(
     filename, row_count, column_count = job.filename, job.row_count or 0, job.column_count or 0
     await session.commit()  # nothing pending; this returns the connection to the pool
 
-    async with audit_service.worker_slot():
+    async with report_worker_slot():
         if not force:
             current = await session.scalar(
                 select(AuditJob.executive_report).where(AuditJob.id == job_id)
