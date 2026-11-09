@@ -1,4 +1,5 @@
 import uuid
+from datetime import UTC
 from typing import Annotated, Any
 
 from fastapi import (
@@ -15,7 +16,7 @@ from fastapi import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_upload_storage
+from app.api.deps import get_audit_task_dispatcher, get_current_user, get_upload_storage
 from app.api.v1.responses import rate_limited_response
 from app.core.config import get_settings
 from app.core.database import get_db_session
@@ -31,6 +32,7 @@ from app.schemas.audit import (
 from app.schemas.auth import ErrorResponse
 from app.services import audit_service, excel_exporter, executive_report_service
 from app.services.storage_service import StorageProvider
+from app.services.task_dispatcher import TaskDispatcher
 
 router = APIRouter(prefix="/audits", tags=["audits"])
 
@@ -71,6 +73,7 @@ async def create_audit_job(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     storage: Annotated[StorageProvider, Depends(get_upload_storage)],
+    dispatcher: Annotated[TaskDispatcher, Depends(get_audit_task_dispatcher)],
     # Comma-separated; stored on the job for the partial-duplicate detector (US2).
     key_columns: Annotated[str | None, Form(max_length=1000)] = None,
 ) -> AuditJob:
@@ -82,8 +85,9 @@ async def create_audit_job(
         settings=get_settings(),
         key_columns=key_columns,
     )
-    # Runs after the 202 is sent, with its own DB session; the job id is its whole payload.
-    background_tasks.add_task(audit_service.process_audit_job, job.id)
+    # A background task after the 202 (ENV=local) or a Cloud Tasks delivery to the internal
+    # worker endpoint; either way the job id is the whole payload.
+    await dispatcher.dispatch_audit_job(job.id, background_tasks)
     return job
 
 
@@ -232,7 +236,7 @@ async def get_executive_report(
                 excel_exporter.XLSX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}
             },
         },
-        # Production only (GCS Signed URL v4); served once the GCS storage provider exists.
+        # When the storage signs download URLs (GCS, ENV=staging/production).
         307: {
             "description": "Temporary redirect to a time-limited (15-minute) GCS Signed URL v4 "
             "(`ENV=production`).",
@@ -261,6 +265,12 @@ async def export_audit_workbook(
     storage: Annotated[StorageProvider, Depends(get_upload_storage)],
 ) -> Response:
     workbook = await excel_exporter.export_audit_workbook_for_user(session, user, job_id, storage)
+    if isinstance(workbook, excel_exporter.SignedWorkbookUrl):
+        expires_at = workbook.expires_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+        return Response(
+            status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+            headers={"Location": workbook.url, "X-Export-Expires-At": expires_at},
+        )
     return Response(
         content=workbook.content,
         media_type=excel_exporter.XLSX_MEDIA_TYPE,

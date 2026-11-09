@@ -12,6 +12,7 @@ from app.core.security import TokenExpiredError, TokenInvalidError, decode_acces
 from app.models import User
 from app.schemas.auth import ErrorCode
 from app.services.storage_service import StorageProvider, get_storage_provider
+from app.services.task_dispatcher import TaskDispatcher, get_task_dispatcher
 
 # auto_error=False so a missing header becomes our ErrorResponse, not FastAPI's default 403.
 bearer_scheme = HTTPBearer(auto_error=False, bearerFormat="JWT", scheme_name="BearerAuth")
@@ -52,5 +53,6 @@ def get_upload_storage() -> StorageProvider:
     return get_storage_provider(get_settings())
 
 
-def get_audit_task_dispatcher() -> object:
-    raise NotImplementedError  # Red-phase stub (T031)
+def get_audit_task_dispatcher() -> TaskDispatcher:
+    """How uploads reach the audit worker: background tasks locally, Cloud Tasks when deployed."""
+    return get_task_dispatcher(get_settings())

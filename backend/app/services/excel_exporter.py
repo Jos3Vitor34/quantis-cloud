@@ -524,8 +524,46 @@ def sanitize_export_filename(filename: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class ExportedWorkbook:
+    """The workbook's bytes, streamed by the API (`ENV=local`: 200)."""
+
     content: bytes
     filename: str
+
+
+@dataclass(frozen=True, slots=True)
+class SignedWorkbookUrl:
+    """A time-limited URL to the stored workbook (`ENV=production`: 307 to GCS)."""
+
+    url: str
+    expires_at: datetime
+
+
+ExportResult = ExportedWorkbook | SignedWorkbookUrl
+
+
+async def _signed(storage: StorageProvider, key: str, filename: str) -> SignedWorkbookUrl | None:
+    """A signed URL for the stored workbook, or None when storage serves no URLs.
+
+    Raises `FileNotFoundError` when the object is gone.
+    """
+    signed = await storage.signed_download_url(
+        key,
+        download_filename=filename,
+        expires_seconds=get_settings().GCS_SIGNED_URL_EXPIRE_SECONDS,
+    )
+    return None if signed is None else SignedWorkbookUrl(*signed)
+
+
+async def _stored_export(storage: StorageProvider, key: str, filename: str) -> ExportResult | None:
+    """The cached workbook: signed when storage signs (its bytes are never read), else read.
+
+    None when the object is gone (an evicted tmpfs file or a bucket lifecycle deletion).
+    """
+    try:
+        signed = await _signed(storage, key, filename)
+        return signed or ExportedWorkbook(await storage.read(key), filename)
+    except FileNotFoundError:
+        return None
 
 
 async def _source_bytes(
@@ -549,8 +587,11 @@ def _utcnow() -> datetime:
 
 async def export_audit_workbook_for_user(
     session: AsyncSession, user: User, job_id: uuid.UUID, storage: StorageProvider
-) -> ExportedWorkbook:
+) -> ExportResult:
     """The cached workbook, or a new one built and cached under `export_key(job_id)`.
+
+    When the storage signs download URLs (GCS), the result is a signed URL to the stored workbook
+    instead of its bytes; a cached workbook is then never read back into memory.
 
     The session's connection is released before the build waits for the audit worker slot, and
     the source is read inside the slot, so at most `AUDIT_WORKER_CONCURRENCY` spreadsheets are
@@ -567,10 +608,10 @@ async def export_audit_workbook_for_user(
         )
     filename = sanitize_export_filename(job.filename)
     if job.export_storage_key is not None:
-        try:
-            return ExportedWorkbook(await storage.read(job.export_storage_key), filename)
-        except FileNotFoundError:
-            logger.info("Cached export of job %s is gone; rebuilding it", job_id)
+        stored = await _stored_export(storage, job.export_storage_key, filename)
+        if stored is not None:
+            return stored
+        logger.info("Cached export of job %s is gone; rebuilding it", job_id)
 
     summary = metadata_summary_of(job.metadata_summary, job.anomaly_count)
     anomalies = await session.scalars(
@@ -620,10 +661,9 @@ async def export_audit_workbook_for_user(
         )
         await session.commit()
         if cached_key is not None:
-            try:
-                return ExportedWorkbook(await storage.read(cached_key), filename)
-            except FileNotFoundError:
-                pass
+            stored = await _stored_export(storage, cached_key, filename)
+            if stored is not None:
+                return stored
         source = await _source_bytes(job_id, context.file_format, is_sample, storage)
         content = await asyncio.to_thread(build_highlighted_audit_workbook, source, context)
         del source
@@ -647,4 +687,9 @@ async def export_audit_workbook_for_user(
     await session.commit()
     if cast(CursorResult[Any], result).rowcount == 0:
         logger.info("The report of job %s changed during the export; not caching it", job_id)
-    return ExportedWorkbook(content, filename)
+    try:
+        # The object just saved holds exactly this build, recorded on the job or not.
+        signed = await _signed(storage, key, filename)
+    except FileNotFoundError:
+        signed = None
+    return signed or ExportedWorkbook(content, filename)
