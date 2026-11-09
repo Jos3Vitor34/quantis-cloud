@@ -235,6 +235,16 @@ async def test_cors_exposes_retry_after_to_browsers(
     assert "retry-after" in exposed
 
 
+async def test_cors_exposes_the_export_filename_to_browsers(
+    probe_app: FastAPI, client: httpx.AsyncClient
+) -> None:
+    # The SPA names the downloaded workbook from Content-Disposition (feature 003, T023).
+    response = await client.get("/_probe/denied", headers={"Origin": "http://localhost:5173"})
+
+    exposed = response.headers["access-control-expose-headers"].lower()
+    assert "content-disposition" in exposed
+
+
 async def test_shutdown_disposes_the_database_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.main import create_app
 

@@ -131,8 +131,9 @@ def create_app() -> FastAPI:
         allow_origins=settings.CORS_ORIGINS,
         allow_methods=["GET", "POST"],
         allow_headers=["Authorization", "Content-Type"],
-        # Retry-After is not CORS-safelisted; the SPA needs it to read the demo 429.
-        expose_headers=["Retry-After"],
+        # Neither is CORS-safelisted: the SPA reads Retry-After on a 429 and names the
+        # downloaded Excel export from Content-Disposition.
+        expose_headers=["Retry-After", "Content-Disposition"],
         allow_credentials=False,
     )
 
