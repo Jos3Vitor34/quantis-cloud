@@ -17,11 +17,16 @@ from app.core.config import Settings
 from app.models.audit_job import AuditFileFormat
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-_KEY_PATTERN = re.compile(rf"{_UUID}\.(csv|xlsx)")
+_KEY_PATTERN = re.compile(rf"{_UUID}\.(csv|xlsx|export\.xlsx)")
 
 
 def upload_key(job_id: uuid.UUID, file_format: AuditFileFormat) -> str:
     return f"{job_id}.{file_format.lower()}"
+
+
+def export_key(job_id: uuid.UUID) -> str:
+    """Where the job's highlighted Excel workbook is cached (feature 003)."""
+    return f"{job_id}.export.xlsx"
 
 
 def _check_key(key: str) -> str:

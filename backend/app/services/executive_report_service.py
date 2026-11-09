@@ -1013,7 +1013,9 @@ async def report_worker_slot() -> AsyncIterator[None]:
         yield
 
 
-def _summary_of(context_summary: dict[str, Any] | None, anomaly_count: int) -> AuditMetadataSummary:
+def metadata_summary_of(
+    context_summary: dict[str, Any] | None, anomaly_count: int
+) -> AuditMetadataSummary:
     if context_summary is not None:
         return AuditMetadataSummary.model_validate(context_summary)
     # A COMPLETED job always has a summary; an empty one keeps a hand-made row reportable.
@@ -1030,7 +1032,7 @@ def _summary_of(context_summary: dict[str, Any] | None, anomaly_count: int) -> A
     )
 
 
-def _cached_report(payload: dict[str, Any] | None) -> ExecutiveReportResponse | None:
+def cached_report(payload: dict[str, Any] | None) -> ExecutiveReportResponse | None:
     """The cached report, or None when there is none or it no longer fits the schema."""
     if payload is None:
         return None
@@ -1068,11 +1070,11 @@ async def get_or_generate_executive_report(
             JOB_NOT_COMPLETED_DETAIL,
             status_code=status.HTTP_409_CONFLICT,
         )
-    if not force and (cached := _cached_report(job.executive_report)) is not None:
+    if not force and (cached := cached_report(job.executive_report)) is not None:
         return cached
 
     check_executive_report_rate_limit(request)
-    summary = _summary_of(job.metadata_summary, job.anomaly_count)
+    summary = metadata_summary_of(job.metadata_summary, job.anomaly_count)
     filename, row_count, column_count = job.filename, job.row_count or 0, job.column_count or 0
     await session.commit()  # nothing pending; this returns the connection to the pool
 
@@ -1081,7 +1083,7 @@ async def get_or_generate_executive_report(
             current = await session.scalar(
                 select(AuditJob.executive_report).where(AuditJob.id == job_id)
             )
-            if (cached := _cached_report(current)) is not None:
+            if (cached := cached_report(current)) is not None:
                 await session.commit()
                 refund_executive_report_rate_limit(request)
                 return cached
@@ -1107,6 +1109,8 @@ async def get_or_generate_executive_report(
         .values(
             executive_report=report.model_dump(mode="json"),
             executive_report_generated_at=report.generated_at,
+            # The workbook's dashboard quotes the report, so a cached export is now stale.
+            export_storage_key=None,
         )
     )
     await session.commit()
