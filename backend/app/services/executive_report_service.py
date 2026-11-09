@@ -30,7 +30,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol, cast
+from typing import Any, NamedTuple, Protocol, cast
 
 import httpx
 from fastapi import Request, status
@@ -497,33 +497,54 @@ def _unique(items: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(items))
 
 
-# --- Ground-truth check of the model's numerals (agy, post-Phase 3 Ruling 1) --------------------
+# --- Ground-truth check of the model's numerals (agy, post-Phase 3 Ruling 1; Phase 4 verdict) ---
 
+_NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?"
 # A standalone number: not glued to a word, identifier or version string (`V2049`, `INV-20419`,
 # `3.1.4`). The ruled pattern ends with `(?![A-Za-z0-9_.-])`; here a `.` may follow when no digit
 # does, so a figure that ends a sentence ("... of 143,000.00.") is read whole instead of being
 # skipped or cut to `143`. A comma is a boundary too, and a leading `-` belongs to the figure, so
 # `-5,291.86` and `1,200,000` are read whole instead of as fragments (`291.86`, `000`) that the
 # 0..10 exemption would wave through. Figures are compared unsigned (the allow-list has both).
-PROSE_NUMERAL_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_.,-])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_-]|[.,]\d)"
+PROSE_NUMERAL_PATTERN = re.compile(rf"(?<![A-Za-z0-9_.,-])-?{_NUMBER}(?![A-Za-z0-9_-]|[.,]\d)")
+# Two figures joined by a hyphen ("50-100", "30-60 days"): each end is checked as a figure. A
+# date (`2026-11-06`) has a third part, so it is still not a figure.
+PROSE_RANGE_PATTERN = re.compile(
+    rf"(?<![A-Za-z0-9_.,-])({_NUMBER})-({_NUMBER})(?![A-Za-z0-9_-]|[.,]\d)"
 )
-# Numbers inside the audit's own text (thresholds such as `Within [-5291.86, 10595.23]`).
-_SOURCE_NUMERAL_PATTERN = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
+# A figure with a magnitude suffix ("$1.2M", "143K", "2.5B"): an audit figure must round to it at
+# the precision written (143,000 -> "143K" or "$0.14M", never "$0.15M").
+PROSE_MAGNITUDE_PATTERN = re.compile(
+    rf"(?<![A-Za-z0-9_.,])({_NUMBER})([KMB])(?![A-Za-z0-9_])", re.IGNORECASE
+)
+MAGNITUDE_SCALES = {"K": 1e3, "M": 1e6, "B": 1e9}
+# Numbers inside the audit's own text (thresholds such as `Within [-5291.86, 10595.23]`) and inside
+# the filename, sheet name and headers (exempted as whole tokens: `Q3_2026_...` gives 3 and 2026).
+_SOURCE_NUMERAL_PATTERN = re.compile(_NUMBER)
+# Benford's expected first-digit shares, in percent (digits 1..9), as the model may quote them.
+BENFORD_EXPECTED_PCTS = (30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6)
+# Remediation horizons ("within 30 days", "48 hours") are advice, not audit figures.
+EXEMPT_TIMEFRAME_FIGURES = frozenset({14.0, 24.0, 30.0, 48.0, 60.0, 72.0, 90.0})
 # Ordinary phrasing ("3-way match", "7 anomaly classes", "100%") is not a figure.
-EXEMPT_PROSE_FIGURES = frozenset({float(n) for n in range(11)} | {100.0})
+EXEMPT_PROSE_FIGURES = (
+    frozenset({float(n) for n in range(11)} | {100.0})
+    | EXEMPT_TIMEFRAME_FIGURES
+    | frozenset(BENFORD_EXPECTED_PCTS)
+)
 # The chi-square critical value for df = 8 at alpha = 0.05, as the model may quote it.
 BENFORD_CRITICAL_VALUES = (15.51, 15.507)
 PROSE_FIGURE_TOLERANCE = 0.01
 _FLOAT_SLACK = 1e-9
 
 
-def _add_figure(figures: set[float], value: float | None) -> None:
-    """The figure as the model may write it: to the cent, rounded to a whole, and unsigned."""
+def _add_figure(figures: set[float], value: float | None, *, one_decimal: bool = True) -> None:
+    """The figure as the model may write it: to the cent, to one decimal, whole, and unsigned."""
     if value is None or not math.isfinite(value):
         return
     for candidate in (value, abs(value)):
         figures.add(round(candidate, 2))
+        if one_decimal:
+            figures.add(round(candidate, 1))
         figures.add(float(round(candidate)))
 
 
@@ -531,20 +552,26 @@ def _numerals(text: str, pattern: re.Pattern[str]) -> list[tuple[str, float]]:
     return [(match, float(match.replace(",", ""))) for match in pattern.findall(text)]
 
 
-def ground_truth_figures(context: ReportContext, exposure: FinancialExposure) -> set[float]:
-    """Every figure the prompt gave the model (agy's ruled allow-list)."""
+def _ground_truth_values(context: ReportContext, exposure: FinancialExposure) -> list[float | None]:
+    """Every figure the prompt gave the model (agy's ruled allow-list), unrounded."""
     summary = context.summary
+    severity_counts = list(_severity_counts(summary).values())
+    class_counts = list(summary.anomaly_counts_by_type.values())
     values: list[float | None] = [
         context.row_count,
         context.column_count,
         summary.total_detected_anomalies,
         summary.persisted_anomaly_count,
-        *_severity_counts(summary).values(),
-        *summary.anomaly_counts_by_type.values(),
-        sum(1 for count in summary.anomaly_counts_by_type.values() if count > 0),
+        *severity_counts,
+        *class_counts,
+        sum(1 for count in class_counts if count > 0),
         exposure.amount,
         *BENFORD_CRITICAL_VALUES,
     ]
+    # Each severity's and class's share of the findings, as a percentage ("45.5% are HIGH").
+    total = summary.total_detected_anomalies
+    if total > 0:
+        values += [count / total * 100 for count in (*severity_counts, *class_counts)]
     for profile in summary.columns:
         values += [
             profile.non_null_count,
@@ -573,9 +600,45 @@ def ground_truth_figures(context: ReportContext, exposure: FinancialExposure) ->
             texts.append(finding.observed_value)
         for text in texts:
             values += [value for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)]
+    return values
+
+
+def _figure_set(values: Iterable[float | None], *, one_decimal: bool) -> set[float]:
     figures: set[float] = set()
     for value in values:
-        _add_figure(figures, value)
+        _add_figure(figures, value, one_decimal=one_decimal)
+    return figures
+
+
+def ground_truth_figures(context: ReportContext, exposure: FinancialExposure) -> set[float]:
+    """Every figure the prompt gave the model, as it may be written (to 2, 1 or 0 decimals)."""
+    return _figure_set(_ground_truth_values(context, exposure), one_decimal=True)
+
+
+class _ProseFigure(NamedTuple):
+    literal: str  # as written, for the error message
+    value: float  # unsigned, without the magnitude suffix
+    decimals: int
+    scale: float | None  # 1e3 / 1e6 / 1e9 for a K / M / B suffix
+
+
+def _prose_figure(literal: str, scale: float | None = None, suffix: str = "") -> _ProseFigure:
+    digits = literal.replace(",", "").removeprefix("-")
+    decimals = len(digits.partition(".")[2])
+    return _ProseFigure(literal + suffix, float(digits), decimals, scale)
+
+
+def _prose_figures(text: str) -> list[_ProseFigure]:
+    """Standalone figures, both ends of hyphenated ranges, and magnitude-suffixed figures.
+
+    The three patterns never read the same characters: a plain figure may not touch a hyphen or a
+    letter, which is exactly where a range or a suffix starts.
+    """
+    figures = [_prose_figure(literal) for literal in PROSE_NUMERAL_PATTERN.findall(text)]
+    for low, high in PROSE_RANGE_PATTERN.findall(text):
+        figures += [_prose_figure(low), _prose_figure(high)]
+    for number, suffix in PROSE_MAGNITUDE_PATTERN.findall(text):
+        figures.append(_prose_figure(number, MAGNITUDE_SCALES[suffix.upper()], suffix))
     return figures
 
 
@@ -584,29 +647,49 @@ def _validate_prose_numerals(
 ) -> None:
     """Raise `AdvisorUnavailableError` for any numeral in `texts` that is not an audit figure.
 
-    Exempt: integers 0..10, 100, and numbers that appear inside the filename, the sheet name or a
-    header (`2026` in `Q3_2026_Accounts_Payable_Ledger.xlsx`). A figure matches when it is within
-    one cent of an allowed value.
+    Exempt: integers 0..10, 100, the common remediation timeframes, Benford's expected shares, and
+    whole number tokens of the filename, the sheet name or a header (`2026` in
+    `Q3_2026_Accounts_Payable_Ledger.xlsx`, but not `20` or `202`). A figure matches when it is
+    within one cent of an allowed value; one written with two or more decimals must match to the
+    cent, not a one-decimal rounding. A magnitude-suffixed figure (`143K`) must equal an audit
+    figure rounded at its written precision. The two ends of a range are checked separately.
     """
     summary = context.summary
     names = [context.filename, summary.sheet_name or "", *summary.sanitized_headers]
-    figures: set[float] | None = None
+    name_figures = {
+        value for name in names for _, value in _numerals(name, _SOURCE_NUMERAL_PATTERN)
+    }
+    values: list[float | None] | None = None
+    figures: set[float] = set()
+    cent_figures: set[float] = set()
     for text in texts:
-        for literal, signed in _numerals(text, PROSE_NUMERAL_PATTERN):
-            value = abs(signed)
-            if value in EXEMPT_PROSE_FIGURES:
-                continue
-            digits = literal.replace(",", "").removeprefix("-")
-            if any(literal in name or digits in name for name in names):
-                continue
-            if figures is None:
-                figures = ground_truth_figures(context, exposure)
-            if not any(
-                abs(value - figure) <= PROSE_FIGURE_TOLERANCE + _FLOAT_SLACK for figure in figures
+        for figure in _prose_figures(text):
+            if figure.scale is None and (
+                figure.value in EXEMPT_PROSE_FIGURES or figure.value in name_figures
             ):
+                continue
+            if values is None:
+                values = _ground_truth_values(context, exposure)
+                figures = _figure_set(values, one_decimal=True)
+                cent_figures = _figure_set(values, one_decimal=False)
+            if not _is_audit_figure(figure, figures, cent_figures):
                 raise AdvisorUnavailableError(
-                    f"LLM prose contains unverified quantitative figure: {literal!r}"
+                    f"LLM prose contains unverified quantitative figure: {figure.literal!r}"
                 )
+
+
+def _is_audit_figure(figure: _ProseFigure, figures: set[float], cent_figures: set[float]) -> bool:
+    if figure.scale is not None:
+        scale = figure.scale
+        return any(
+            abs(round(abs(allowed) / scale, figure.decimals) - figure.value) <= _FLOAT_SLACK
+            for allowed in cent_figures
+        )
+    allowed_figures = cent_figures if figure.decimals >= 2 else figures
+    return any(
+        abs(figure.value - allowed) <= PROSE_FIGURE_TOLERANCE + _FLOAT_SLACK
+        for allowed in allowed_figures
+    )
 
 
 def reconcile_synthesis(
