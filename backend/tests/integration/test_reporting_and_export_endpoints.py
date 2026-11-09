@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import BackgroundTasks, FastAPI
+from google.oauth2 import id_token
 from openpyxl import Workbook, load_workbook
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,7 +43,6 @@ from app.services import (
     excel_exporter,
     executive_report_service,
     storage_service,
-    task_dispatcher,
 )
 from tests.utils import build_app
 
@@ -1325,7 +1325,7 @@ def cloud_tasks_oidc(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             "email_verified": True,
         }
 
-    monkeypatch.setattr(task_dispatcher.id_token, "verify_oauth2_token", verify)
+    monkeypatch.setattr(id_token, "verify_oauth2_token", verify)
     return seen
 
 

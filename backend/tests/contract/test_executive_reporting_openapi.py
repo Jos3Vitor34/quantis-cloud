@@ -18,6 +18,7 @@ import httpx
 import pytest
 import yaml
 from fastapi import FastAPI
+from google.oauth2 import id_token
 from jsonschema import Draft202012Validator, FormatChecker
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,7 +26,7 @@ from app.core.config import get_settings
 from app.core.security import decode_access_token
 from app.models import AuditJob
 from app.models.audit_job import AuditJobStatus
-from app.services import audit_service, task_dispatcher
+from app.services import audit_service
 from tests.contract.openapi_helpers import generated_spec, normalize_schema, operations
 from tests.utils import build_app
 
@@ -497,7 +498,7 @@ def cloud_tasks_oidc(monkeypatch: pytest.MonkeyPatch) -> None:
             "email_verified": True,
         }
 
-    monkeypatch.setattr(task_dispatcher.id_token, "verify_oauth2_token", verify)
+    monkeypatch.setattr(id_token, "verify_oauth2_token", verify)
 
 
 OIDC_HEADERS = {"Authorization": f"Bearer {VALID_OIDC_TOKEN}"}

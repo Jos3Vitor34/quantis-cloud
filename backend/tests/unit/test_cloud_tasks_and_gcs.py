@@ -22,10 +22,11 @@ from fastapi.security import HTTPAuthorizationCredentials
 from google.api_core.exceptions import NotFound
 from google.auth import exceptions as google_auth_exceptions
 from google.auth.credentials import Signing
+from google.oauth2 import id_token
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthError
-from app.services import audit_service, task_dispatcher
+from app.services import audit_service
 from app.services.storage_service import (
     GCSStorageProvider,
     LocalStorageProvider,
@@ -82,13 +83,13 @@ class FakeBlob:
     def download_as_bytes(self) -> bytes:
         self.bucket.threads.add(threading.get_ident())
         if self.name not in self.bucket.objects:
-            raise NotFound(f"No such object: {self.bucket.name}/{self.name}")
+            raise NotFound(f"No such object: {self.bucket.name}/{self.name}")  # type: ignore[no-untyped-call]
         return self.bucket.objects[self.name]
 
     def delete(self) -> None:
         self.bucket.threads.add(threading.get_ident())
         if self.name not in self.bucket.objects:
-            raise NotFound(f"No such object: {self.bucket.name}/{self.name}")
+            raise NotFound(f"No such object: {self.bucket.name}/{self.name}")  # type: ignore[no-untyped-call]
         del self.bucket.objects[self.name]
 
     def exists(self) -> bool:
@@ -583,7 +584,7 @@ class FakeVerifier:
 
 
 def install(monkeypatch: pytest.MonkeyPatch, verifier: FakeVerifier) -> FakeVerifier:
-    monkeypatch.setattr(task_dispatcher.id_token, "verify_oauth2_token", verifier)
+    monkeypatch.setattr(id_token, "verify_oauth2_token", verifier)
     return verifier
 
 
@@ -629,9 +630,15 @@ async def test_a_missing_bearer_token_is_rejected(monkeypatch: pytest.MonkeyPatc
         pytest.param(ValueError("Token has wrong audience"), id="wrong-audience"),
         pytest.param(ValueError("Token expired"), id="expired"),
         pytest.param(ValueError("Wrong issuer"), id="wrong-issuer"),
-        pytest.param(google_auth_exceptions.InvalidValue("bad signature"), id="bad-signature"),
         pytest.param(
-            google_auth_exceptions.TransportError("certificates unavailable"), id="no-certs"
+            google_auth_exceptions.InvalidValue("bad signature"),  # type: ignore[no-untyped-call]
+            id="bad-signature",
+        ),
+        pytest.param(
+            google_auth_exceptions.TransportError(  # type: ignore[no-untyped-call]
+                "certificates unavailable"
+            ),
+            id="no-certs",
         ),
     ],
 )

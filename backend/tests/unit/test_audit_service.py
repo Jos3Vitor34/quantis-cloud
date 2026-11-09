@@ -70,6 +70,11 @@ class FailingStorage:
     async def delete(self, key: str) -> None:
         raise AssertionError("not expected")
 
+    async def signed_download_url(
+        self, key: str, *, download_filename: str, expires_seconds: int = 900
+    ) -> None:
+        raise AssertionError("not expected")
+
 
 async def test_no_job_is_added_when_the_upload_cannot_be_stored() -> None:
     session = FailingCommitSession()
