@@ -25,19 +25,19 @@ Implement the AI-assisted executive financial reporting advisor, multi-sheet hig
 - **Backend**: `pytest`, `pytest-asyncio`, `httpx` (`AsyncClient` against `127.0.0.1`), `jsonschema` (OpenAPI 3.1 contract verification), `ruff`, `mypy`
 - **Frontend**: `vitest`, React Testing Library, `eslint`, `tsc --noEmit`
 
-**Target Platform**: GCP Cloud Run (`us-central1`, `min-instances=0`, `max-instances=2`, `512 MiB` memory limit per container instance, Linux containers) & local Docker Compose
+**Target Platform**: GCP Cloud Run (`us-central1`, `min-instances=0`, `max-instances=2`, `1 GiB` (`1024Mi`) memory limit per container instance, Linux containers) & local Docker Compose
 
 **Project Type**: Full-stack serverless web application monorepo (`backend/` + `frontend/` + `specs/` + `sample_data/`)
 
 **Performance Goals**:
 - Executive report synthesis (`GET /api/v1/audits/{job_id}/executive-report`) `< 8 seconds` p95 via Vertex AI (`< 500ms` via deterministic fallback) and `< 150ms` p95 on idempotent cached reads (`SC-001`)
-- Highlighted multi-sheet Excel export (`GET /api/v1/audits/{job_id}/export`) `< 5 seconds` for 10,000 rows and `< 25 seconds` for 100,000 rows (`SC-003`)
+- Highlighted multi-sheet Excel export (`GET /api/v1/audits/{job_id}/export`) `< 5 seconds` for 10,000 rows and `< 30 seconds` for 100,000 rows (`SC-003`)
 - Zero regression on existing status polling (`GET /api/v1/audits/{job_id}`, `< 10ms` p95 via deferred JSONB columns)
 
 **Constraints**:
 - Scale-to-zero Cloud Run architecture (`min-instances=0`, `max-instances=2`) with total monthly GCP spend `< $10/month` and `$5.00` Billing Budget Alert (Principle VI)
 - **Zero Raw Math in the LLM**: `total_calculated_financial_exposure`, `total_anomalies`, and `severity_breakdown` (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) MUST be computed deterministically in Python and overwrite any LLM-emitted numbers (`FR-001`, `SC-002`)
-- **Cloud Run Worker Memory & Concurrency Guard**: OpenPyXL workbook generation and statistical spreadsheet auditing run inside `asyncio.to_thread(...)` bounded by `worker_slot()` (`AUDIT_WORKER_CONCURRENCY=1` default) so peak CPU/spreadsheet memory stays within `512 MiB`. Executive report synthesis (I/O-bound Vertex AI calls or lightweight JSON fallback) uses a dedicated `report_worker_slot()` (`asyncio.Semaphore(2)`) so report requests never queue behind 100k-row spreadsheet audits or block CPU workers during 15s–47s Vertex AI retries (`SC-001` `< 8s` p95).
+- **Cloud Run Worker Memory & Concurrency Guard**: OpenPyXL workbook generation and statistical spreadsheet auditing run inside `asyncio.to_thread(...)` bounded by `worker_slot()` (`AUDIT_WORKER_CONCURRENCY=1` default) so peak CPU/spreadsheet memory (~384 MiB RSS + ~100 MiB `openpyxl` write-only `/tmp` XML spooling) stays safely within the `1 GiB` (`memory=1Gi`) Cloud Run container limit. Executive report synthesis (I/O-bound Vertex AI calls or lightweight JSON fallback) uses a dedicated `report_worker_slot()` (`asyncio.Semaphore(2)`) so report requests never queue behind 100k-row spreadsheet audits or block CPU workers during 15s–47s Vertex AI retries (`SC-001` `< 8s` p95).
 - **Loopback Standard (`FR-008`)**: `http://localhost:8000` in prose and `quickstart.md` examples; `127.0.0.1` in automated tests and runtime configurations
 
 **Scale/Scope**:
@@ -182,9 +182,10 @@ In compliance with `vertex-prompt-engineer` and Constitution Principle II:
 
 In compliance with `gcp-infra-iam-spec` and Constitution Principles V & VI:
 
-1. **Service Accounts**:
-   - `quantis-api-runner@<PROJECT_ID>.iam.gserviceaccount.com`: Cloud Run runtime identity for `quantis-api` (`min-instances=0`, `max-instances=2`, `memory=512Mi`, `cpu=1`, `region=us-central1`).
+1. **Service Accounts & Cloud Storage CORS**:
+   - `quantis-api-runner@<PROJECT_ID>.iam.gserviceaccount.com`: Cloud Run runtime identity for `quantis-api` (`min-instances=0`, `max-instances=2`, `memory=1Gi`, `cpu=1`, `region=us-central1`).
    - `quantis-tasks-invoker@<PROJECT_ID>.iam.gserviceaccount.com`: Dedicated OIDC identity attached to Google Cloud Tasks HTTP dispatch payloads targeting `POST /api/v1/internal/tasks/audit-jobs/{job_id}`.
+   - **GCS Bucket CORS Policy (`gs://${GCS_UPLOAD_BUCKET}`)**: Because browser `fetch()` follows the `307 Temporary Redirect` from `GET /api/v1/audits/{job_id}/export` across origins to `https://storage.googleapis.com/...` with `Origin: null` (per the Fetch Standard cross-origin redirect privacy rule), the GCS bucket MUST configure a CORS rule allowing `GET` and `HEAD` from `["*"]` (safe because GCS objects are private and accessed exclusively via cryptographic V4 Signed URLs) and exposing `["Content-Disposition", "Content-Length", "Content-Type"]`.
 2. **Least-Privilege IAM Bindings**:
    ```bash
    # 1. Vertex AI invocation for Gemini 2.5 Flash executive synthesis
