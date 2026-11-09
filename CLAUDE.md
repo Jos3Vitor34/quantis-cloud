@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-09 (feature 003 through Phase 4, T001–T025 + T017a/T017b). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-09 (feature 003 through Phase 5, T001–T031 + T017a/T017b + T031a/T031b). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/003-executive-reporting-engine/tasks.md` (features 001 and 002 are complete; 003 is done through T025). The 003 contract copy is byte-identical to the canonical spec; the 002 copy is now its exact 001 + 002 subset (checked by `test_audits_openapi.py`).
+- Active Tasks: `specs/003-executive-reporting-engine/tasks.md` (features 001 and 002 are complete; 003 is done through T031b; Phase 6 / Polish, T032–T035, is next). The 003 contract copy is byte-identical to the canonical spec; the 002 copy is now its exact 001 + 002 subset (checked by `test_audits_openapi.py`).
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
 ## 3. Core Technical Invariants
@@ -59,7 +59,68 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-09)
 
-**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–2 done (T001–T009, `bfe05d3`..`5474310`; `agy` approved them, 0 blockers, 2026-11-06). Phase 3 / US1 implemented (T010–T017, `31d9f4f`..`bab9801`), after `agy`'s exposure ruling (`18b5750`), and reviewed (`6990331` backend, `747de17` frontend, `e751a39` docs). `agy` signed off on Phase 3 (APPROVED, 0 blockers, 2026-11-06) and issued binding rulings recorded in §8 (`T017a`–`T017b`). `T017a`–`T017b` are implemented (`f40e218`, `4012e45`). Phase 4 / US2 (T018–T025) is implemented (`d4db934`..`9c88e42`) and reviewed: the reviewer subagent found nothing critical, and the fixes are in `f1616ef` plus `dfe807d`. Next: `agy`'s sign-off on Phase 4 (open items in §8), then Phase 5 / US3 (T026–T031).**
+**Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–5 implemented. Phases 1–3 were approved by `agy` (2026-11-06). Phase 4 (T018–T025) was approved by `agy` on 2026-11-09 (APPROVED, 0 blockers). That verdict ratified every Phase 4 commit and spec-silent choice. It also moved Cloud Run to 1 GiB, SC-003 to < 30 s, and added T031a/T031b (spec commit `3e63e38`). Phase 5 / US3 (T026–T031 + T031a/T031b) is implemented (`02a6484`..`9a85709`). It was reviewed by a reviewer subagent: nothing critical; the fixes are in `33dad7c` and `ede5e1d`. Next: `agy`'s sign-off on Phase 5 (open items in §8), then Phase 6 / Polish (T032–T035).**
+
+Phase 5 added:
+- **T026** (contract, `test_executive_reporting_openapi.py`):
+  - `executeAuditJobTask` live: 200 `MessageResponse` (an unknown job is skipped idempotently), 401 ×4 (no token, forged, `Basic`, a Quantis access token), 422.
+  - **Whole-API parity** (ahead of T032): the generated operations are exactly the canonical ones; every operation matches structurally; the component-schema set equals the spec's (plus `ErrorCode`); security schemes match.
+- **T027** `tests/unit/test_cloud_tasks_and_gcs.py` (DB-free; fake GCS bucket and Cloud Tasks client; `google.oauth2.id_token.verify_oauth2_token` monkeypatched).
+- **T028** (integration):
+  - `SigningStorage` (local files that sign) gives a 307 with `Location`, `X-Export-Expires-At` (Z suffix) and an empty body.
+  - A cached export is signed with zero reads and no rebuild; an evicted one is rebuilt before signing.
+  - The lifetime comes from `GCS_SIGNED_URL_EXPIRE_SECONDS`; samples redirect too; BOLA still answers 404 with no `Location`.
+  - `RecordingDispatcher`: an upload is dispatched and stays PENDING; a rejected upload is not dispatched.
+  - The OIDC worker turns a PENDING job COMPLETED (63 rows, 12 findings), and a redelivery is idempotent. Bad tokens get 401 and leave the job PENDING; so does a blank `CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL`.
+- **T029** `storage_service`:
+  - `StorageProvider.signed_download_url(key, *, download_filename, expires_seconds=900) -> (url, UTC expiry) | None`. `LocalStorageProvider` returns None, so the API streams the bytes.
+  - `GCSStorageProvider(bucket, client=None, credentials=None)`:
+    - every call runs in a worker thread, including the lazy ADC client creation;
+    - `save` stores the object with its media type;
+    - `read` turns NotFound into `FileNotFoundError`; `delete` of a missing object is a no-op;
+    - signing checks `blob.exists()` first and never downloads the object; the V4 GET URL carries `response_disposition='attachment; filename="..."'`.
+  - Credentials that cannot sign locally (Cloud Run metadata server) are refreshed, then sign through IAM signBlob (`service_account_email` + `access_token`).
+  - `get_storage_provider` caches one provider per `GCS_UPLOAD_BUCKET`; a blank bucket is a `ValueError` (per request, see §8).
+- **T030** `services/task_dispatcher.py`:
+  - `TaskDispatcher.dispatch_audit_job(job_id, background_tasks)`, with two implementations:
+    - `LocalTaskDispatcher`: `BackgroundTasks.add_task(audit_service.process_audit_job, …)`.
+    - `CloudTasksDispatcher`: `create_task` with an OIDC token, in a worker thread. The request is a plain dict and `google.cloud.tasks_v2` is imported lazily, because **Smart App Control blocks gRPC's `cygrpc` .pyd on this host**: `tasks_v2` cannot be imported locally at all.
+  - `get_task_dispatcher(settings)`: `ENV=local`, or no `CLOUD_TASKS_QUEUE_PATH`, means background tasks. Otherwise it returns one cached Cloud Tasks dispatcher; missing settings are a `ValueError`.
+  - `verify_cloud_tasks_oidc_token`:
+    - runs `verify_oauth2_token` in a thread against `CLOUD_TASKS_OIDC_AUDIENCE`;
+    - then requires `email == CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL` and `email_verified is True`;
+    - a blank audience or email setting refuses every token;
+    - any failure is 401 `AUTH_TOKEN_INVALID` with `WWW-Authenticate: Bearer`.
+- **T031**:
+  - `endpoints/tasks.py` serves `POST /api/v1/internal/tasks/audit-jobs/{job_id}` (`executeAuditJobTask`, tags `["tasks"]`), mounted in the router.
+  - `deps.get_audit_task_dispatcher`; `POST /audits` dispatches through it.
+  - `export_audit_workbook_for_user` returns `ExportedWorkbook | SignedWorkbookUrl`. The endpoint answers 307 with `Location` and `X-Export-Expires-At` (`astimezone(UTC).isoformat().replace("+00:00", "Z")`) and an empty body.
+- **T031a/T031b** (numeral guard, `executive_report_service`):
+  - Exempt: `BENFORD_EXPECTED_PCTS` and `EXEMPT_TIMEFRAME_FIGURES` (14/24/30/48/60/72/90), as exact values in `EXEMPT_PROSE_FIGURES`.
+  - The allow-list adds each severity's and class's share of `total_detected_anomalies` (%).
+  - Name exemptions are whole `_SOURCE_NUMERAL_PATTERN` tokens: `Q3_2026_…` exempts 3 and 2026, not 20, 26 or 202.
+  - Precision (after the review): figures are checked at their written precision against the unrounded audit figures.
+    - A whole number or one decimal must be within half a step, so it may round either way at the half.
+    - Two or more decimals must be within one cent, so `1,234.60` is still rejected for 1,234.5678. The builder kept agy's earlier rule here, deviating from "1-decimal rounding for all literals"; see §8.
+  - Magnitude suffixes `K/M/B/MM/mn/bn` are checked the same way after scaling; `$0M` is refused.
+  - Hyphen compounds: both sides of ranges, and number-word compounds (`5,555-row`), are checked. Dates (three parts) are still skipped.
+  - ISO codes glued to a figure (`USD777,000`) are split off first.
+  - `ground_truth_figures` still returns the rounded set (2, 1 and 0 decimals).
+- **Review fixes** (`33dad7c`):
+  - If dispatch fails (Cloud Tasks refuses the task), the job is marked FAILED with `DISPATCH_FAILURE_MESSAGE` and its upload is deleted. The 202 reports the FAILED job; there is no bare 500 and no job stuck PENDING.
+  - The worker endpoint calls `process_audit_job(job_id, raise_on_claim_error=True)`, so a failed claim (database down) is a 500 and Cloud Tasks retries.
+  - GCS API and signBlob errors surface as `OSError`, and a fresh build whose URL cannot be signed is delivered as bytes.
+  - User ADC credentials refuse to sign with a clear error; the download filename is checked before it is quoted.
+  - One shared google-auth `Request` is used for refreshes and certificate fetches.
+
+Phase 5 gates:
+- Backend: 1575 tests pass (1 POSIX-only skip); ruff, format and mypy are clean.
+- Frontend: unchanged; 206 tests pass, and eslint and tsc are clean.
+- Live uvicorn (quickstart Scenario 3, step 2): the worker endpoint answers 401 `AUTH_TOKEN_INVALID` both with no token and with a forged one. A demo sample export is still 200 in 0.13 s.
+- Not verified:
+  - no real GCS, Cloud Tasks or OIDC call was made;
+  - the real `tasks_v2.CreateTaskRequest` was never built (gRPC is blocked here);
+  - the reviewer did sign a real V4 URL offline with a throwaway service-account key, and it was valid (`X-Goog-Expires=900`, the disposition encoded).
 
 Phase 4 added:
 - **T018** (contract):
@@ -389,21 +450,27 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
     - A comma is a boundary, and a leading `-` belongs to the figure. Without that, `-48,000` was read as the exempt `000`, and `-5,291.86` as `291.86`.
     - Figures are compared unsigned, and the allow-list holds `abs()` values too.
   - Rulings 2 / 3a / 3b / 3c and the other ratifications are as written: `report_worker_slot()` (2 per loop) and `MAX_OUTPUT_TOKENS = 4096`.
+- *Feature 003 (Phase 5), for `agy`* (from the build and the Phase 5 review):
+  - **Deviation (T031b):** one-decimal rounding applies to literals written with at most one decimal; a literal with two or more decimals must match to the cent. This keeps the approved rejection of `1,234.60` for a mean of 1,234.5678. Please confirm.
+  - **Dispatch failure (spec-silent):** when Cloud Tasks refuses a task, `POST /audits` still answers 202, with the job FAILED ("The audit could not be queued for processing. Upload the spreadsheet again later.") and its upload deleted. A 503 would need a contract change.
+  - **Worker claim failure:** the endpoint answers an unstructured 500 (not in the spec's 200/401/422), so the queue retries. A 503 `ErrorResponse` would need an error code.
+  - **Misconfiguration fails per request, not at startup:** a blank `GCS_UPLOAD_BUCKET`, or a queue path without the handler URL, service account or audience, is a `ValueError` (500) on each request. A `Settings` validator for staging/production would refuse to start instead.
+  - **Real Cloud Tasks request untested:** only a fake client sees the dict request. A Linux-CI test with `pytest.importorskip("google.cloud.tasks_v2")` should build the real `CreateTaskRequest`.
+  - **Certificate fetches:** Google's certificates are fetched on every task delivery. The `Request` is shared, but there is no certificate cache.
+  - **Not set:** the Cloud Tasks dispatch deadline and task names (deduplication). Infrastructure must keep the queue's dispatch deadline and Cloud Run's request timeout above the worker-slot wait plus a 100k-row audit.
+  - **Known numeral-guard false positives (all fall back safely):**
+    - `fiscal 2025-2026` (2025 is checked);
+    - `Tier 1B` (read as 1 billion);
+    - `15m` minutes (suffixes are case-insensitive);
+    - `45 thousand`, `1.2 million`;
+    - `30.103%`;
+    - `45/180 days`.
+    - Glued forms such as `777x` are still never read.
+  - **Dotted name tokens:** a name like `Q3.2026` gives the single token `3.2026`, so 2026 is not exempt there.
 - *Feature 003 (Phase 4), for `agy`* (from the build and the Phase 4 review):
-  - **The numeral guard has never seen real model output, and its false positives are predictable.** These all fall back to the rules engine (probe-confirmed):
-    - remediation timelines ("within 30 days", "48 hours");
-    - Benford's expected shares ("30.1%", "17.6%"; not in the prompt, but models quote them);
-    - a chi-square rounded to one decimal ("329.9" vs 329.93, outside the 0.01 tolerance);
-    - derived shares ("25% of findings").
-    - Before enabling `VERTEX_AI_ENABLED`, measure the fallback rate on both samples. Decide whether to exempt Benford shares and durations, or allow one-decimal rounding.
-  - **Loopholes in the ruled exemptions.** The names exemption matches any substring: for `Q3_2026_...`, the numbers 20, 26, 202 and 3 are never checked. Magnitude suffixes (`$1.2M`, `143K`) and hyphenated ranges never reach the check, so invented amounts in those forms pass.
-  - **SC-003 timing.** A 100k×25 XLSX export builds in 26.3 s, against a 25 s target (CSV: 13.1 s). openpyxl's read plus its write-only save is the floor. Options: lxml, or a lighter writer; each needs a dependency decision.
-  - **SC-003 memory.** Peak working set while building a 100k×25 export (baseline ~135 MiB):
-    - CSV: 384 MiB;
-    - XLSX: 272 MiB.
-    - Not counted: openpyxl write-only also spools each sheet to a temp file (~100 MiB of `sheet2.xml`), and on Cloud Run `/tmp` is memory. A 25 MB source is higher still.
-    - Further cuts: stream the output to a file and serve it with `FileResponse`, and free the source bytes once parsed. These need the storage/endpoint shape to change.
-  - **Production 307 (T029/T031).** `downloadAuditExport` lets `fetch` follow the redirect:
+  - **Resolved by agy's Phase 4 verdict (2026-11-09):** the numeral-guard false positives and loopholes listed here became T031a/T031b (implemented, see Phase 5). SC-003 is now < 30 s on a 1 GiB Cloud Run instance (measured 26.3 s XLSX / 13.1 s CSV for 100k x 25; peak ~384 MiB plus ~100 MiB of openpyxl `/tmp` spooling).
+  - **Still open:** the numeral guard has never seen real model output. Before enabling `VERTEX_AI_ENABLED`, measure the fallback rate on both samples.
+  - **Production 307 (T029/T031; now built, CORS ruled in plan.md).** `downloadAuditExport` lets `fetch` follow the redirect:
     - Browsers differ on dropping `Authorization` across origins.
     - The redirected request carries `Origin: null`.
     - The GCS bucket would need CORS for it, with `Content-Disposition` exposed.
