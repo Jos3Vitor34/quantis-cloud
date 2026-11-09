@@ -10,6 +10,7 @@ deterministic fallback. httpx's ASGI transport returns only after background tas
 uploaded job is already audited when the upload response arrives.
 """
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -664,7 +665,7 @@ async def test_a_report_cached_while_waiting_for_the_worker_is_served_without_a_
     third = await upload(limited_client, token)
     # Scoped, so the db_session fixture's own patches stay in place.
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(audit_service, "worker_slot", slot_after_another_request)
+        patch.setattr(executive_report_service, "report_worker_slot", slot_after_another_request)
         patch.setattr(executive_report_service, "generate_executive_report", no_generation)
 
         report = await generated_report(limited_client, token, job_id)
@@ -682,7 +683,7 @@ async def test_a_forced_regeneration_does_not_reuse_a_report_cached_meanwhile(
     token = await standard_token(client)
     job_id = await upload(client, token)
     first = await generated_report(client, token, job_id)
-    real_slot = audit_service.worker_slot
+    real_slot = executive_report_service.report_worker_slot
 
     @asynccontextmanager
     async def slot_after_another_request() -> AsyncIterator[None]:
@@ -695,7 +696,7 @@ async def test_a_forced_regeneration_does_not_reuse_a_report_cached_meanwhile(
         async with real_slot():
             yield
 
-    monkeypatch.setattr(audit_service, "worker_slot", slot_after_another_request)
+    monkeypatch.setattr(executive_report_service, "report_worker_slot", slot_after_another_request)
 
     forced = await generated_report(client, token, job_id, force=True)
 
@@ -717,3 +718,76 @@ async def test_a_cached_payload_that_no_longer_validates_is_regenerated(
 
     ExecutiveReportResponse.model_validate(report)
     assert (await stored_job(db_session, job_id)).executive_report == report
+
+
+# agy's post-Phase 3 rulings (T017a) -------------------------------------------------------------
+
+
+def scripted_advisor(executive_summary: str) -> type:
+    """A stand-in for `VertexAIAdvisor` that is enabled and returns a fixed synthesis."""
+
+    class ScriptedAdvisor:
+        enabled = True
+
+        def __init__(self, settings: Any) -> None:
+            self.settings = settings
+
+        def synthesize(self, prompt: str) -> executive_report_service.LLMExecutiveSynthesis:
+            return executive_report_service.LLMExecutiveSynthesis.model_validate(
+                {
+                    "executive_summary": executive_summary,
+                    "total_anomalies": 1,
+                    "severity_breakdown": {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0},
+                    "key_patterns": [],
+                    "priority_remediation_actions": [
+                        {
+                            "priority": "IMMEDIATE",
+                            "control_area": "Accounts Payable Approval Controls",
+                            "action": "Review every flagged payment before it is released.",
+                        }
+                    ],
+                }
+            )
+
+    return ScriptedAdvisor
+
+
+async def test_model_prose_with_only_audit_figures_is_served(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    summary_text = "The ledger shows material formula injection and duplicate payment risk."
+    monkeypatch.setattr(executive_report_service, "VertexAIAdvisor", scripted_advisor(summary_text))
+
+    report = await generated_report(client, token, job_id)
+
+    assert (report["is_fallback"], report["executive_summary"]) == (False, summary_text)
+
+
+async def test_model_prose_with_an_invented_figure_falls_back(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    invented = "Outliers put an estimated $9,876,543 of payments at risk this quarter."
+    monkeypatch.setattr(executive_report_service, "VertexAIAdvisor", scripted_advisor(invented))
+
+    report = await generated_report(client, token, job_id)
+
+    assert (report["is_fallback"], report["model_name"]) == (True, FALLBACK_MODEL)
+    assert "9,876,543" not in report["executive_summary"]
+    assert (await stored_job(db_session, job_id)).executive_report == report
+
+
+async def test_a_report_is_generated_while_an_audit_holds_the_worker_slot(
+    client: httpx.AsyncClient,
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    # AUDIT_WORKER_CONCURRENCY is 1: a running audit holds the only audit slot.
+    async with audit_service.worker_slot(), asyncio.timeout(10):
+        report = await generated_report(client, token, job_id)
+
+    assert report["job_id"] == job_id

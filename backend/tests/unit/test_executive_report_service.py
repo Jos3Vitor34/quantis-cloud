@@ -5,6 +5,7 @@ first monetary column only), the Vertex AI call and its post-inference reconcili
 retries with fallback, and the deterministic fallback report, including clean audits.
 """
 
+import asyncio
 import json
 import uuid
 from collections.abc import Callable
@@ -25,6 +26,7 @@ from app.schemas.audit import (
     ColumnProfile,
     ExecutiveReportResponse,
 )
+from app.services import audit_service
 from app.services import executive_report_service as service
 from app.services.executive_report_service import (
     EXECUTIVE_ADVISOR_SYSTEM_PROMPT,
@@ -474,7 +476,7 @@ def test_the_advisor_calls_gemini_with_the_deterministic_configuration() -> None
     config: types.GenerateContentConfig = call["config"]
     assert config.temperature == 0.0
     assert config.top_p == 0.95
-    assert config.max_output_tokens == 2048
+    assert config.max_output_tokens == 4096
     assert config.response_mime_type == "application/json"
     assert config.response_schema is LLMExecutiveSynthesis
     assert config.system_instruction == EXECUTIVE_ADVISOR_SYSTEM_PROMPT
@@ -1096,3 +1098,262 @@ def test_the_fallback_survives_a_summary_without_class_counts() -> None:
     assert report.total_anomalies == 3
     assert report.key_patterns == []
     assert "3 anomalies" in report.executive_summary
+
+
+# --- agy's post-Phase 3 rulings (T017a) --------------------------------------------------------
+# Ruling 1: numerals in the model's prose must come from the audit (ground-truth allow-list).
+# Ruling 2: report generation has its own I/O slot (2), apart from the audit worker's slot.
+# Ruling 3a: up to 4,096 output tokens (asserted in the configuration test above).
+
+
+def grounded_payload(
+    *,
+    summary_text: str = "The ledger shows a material formula injection and duplicate risk.",
+    pattern: dict[str, Any] | None = None,
+    action: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    base = llm_payload()
+    return llm_payload(
+        executive_summary=summary_text,
+        key_patterns=[{**base["key_patterns"][0], **(pattern or {})}],
+        priority_remediation_actions=[
+            {**base["priority_remediation_actions"][0], **(action or {})}
+        ],
+    )
+
+
+def generate_with(payload: dict[str, Any], ctx: ReportContext) -> ExecutiveReportResponse:
+    advisor, _ = advisor_for([json.dumps(payload)])
+    return generate_executive_report(ctx, settings(), advisor=advisor, now=lambda: GENERATED_AT)
+
+
+def with_columns(ctx: ReportContext, columns: list[ColumnProfile]) -> ReportContext:
+    return ReportContext(
+        job_id=ctx.job_id,
+        filename=ctx.filename,
+        row_count=ctx.row_count,
+        column_count=ctx.column_count,
+        summary=ctx.summary.model_copy(update={"columns": columns}),
+        findings=ctx.findings,
+    )
+
+
+def test_prose_quoting_only_audit_figures_is_kept() -> None:
+    # ledger_context: 63 rows, 11 anomalies (5 HIGH), exposure 98,000 + 45,000 on `amount`,
+    # Benford chi-square 329.93 over 362 values (critical value 15.507), outliers on rows 55/56.
+    text = (
+        "Across 63 rows the audit detected 11 anomalies, 5 of them HIGH, with a calculated "
+        "exposure of $143,000.00 on amount. Benford testing gives a chi-square of 329.93 over "
+        "362 values against a critical value of 15.51, and row 55 carries a 98,000 spike."
+    )
+
+    report = generate_with(grounded_payload(summary_text=text), ledger_context())
+
+    assert (report.is_fallback, report.executive_summary) == (False, text)
+
+
+def test_a_figure_absent_from_the_audit_falls_back_to_the_deterministic_report() -> None:
+    text = "The audit detected 11 anomalies with an estimated exposure of $250,000 in payments."
+
+    with pytest.raises(AdvisorUnavailableError, match="250,000"):
+        reconcile(grounded_payload(summary_text=text), ledger_context())
+    report = generate_with(grounded_payload(summary_text=text), ledger_context())
+    assert (report.is_fallback, report.model_name) == (True, FALLBACK_MODEL_NAME)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "action"),
+    [
+        ({"headline": "Spikes of up to 120,000 on amount"}, None),
+        ({"narrative": "Twelve payments sit 4,200 above the ledger's upper fence."}, None),
+        ({"financial_risk_impact": "Possible overpayment of 77,500."}, None),
+        (None, {"control_area": "Payments above 25,000"}),
+        (None, {"action": "Hold the 37 flagged payments until each one is approved."}),
+    ],
+)
+def test_every_kept_prose_field_is_checked(
+    pattern: dict[str, Any] | None, action: dict[str, Any] | None
+) -> None:
+    payload = grounded_payload(pattern=pattern, action=action)
+
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(payload, ledger_context())
+
+
+def test_prose_of_a_dropped_pattern_is_not_checked() -> None:
+    ctx = context(summary([column("amount")], by_type={"OUTLIER_IQR": 2}))
+    dropped = {
+        **llm_payload()["key_patterns"][0],
+        "anomaly_type": "FORMULA_INJECTION",
+        "narrative": "Invented: 9,999 executable payloads were found in the ledger.",
+    }
+
+    report = reconcile(llm_payload(key_patterns=[dropped]), ctx)
+
+    assert [p.anomaly_type for p in report.key_patterns] == ["OUTLIER_IQR"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Apply a 3-way match and a 2-step review to the 0 to 10 items left in the queue.",
+        "Every one of the 7 anomaly classes was reviewed and 100% of rows were covered.",
+        "Coverage reached 100.0 percent of the ledger in the 1st quarter review cycle.",
+    ],
+)
+def test_small_integers_and_one_hundred_are_exempt(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def test_numbers_inside_the_filename_sheet_or_headers_are_exempt() -> None:
+    columns = [column("invoice_id", "CATEGORICAL"), column("amount_2025")]
+    audit_summary = summary(columns, by_type={"OUTLIER_IQR": 2}).model_copy(
+        update={"sheet_name": "Ledger 4471"}
+    )
+    ctx = ReportContext(
+        job_id=JOB_ID,
+        filename="Q3_2026_Accounts_Payable_Ledger.xlsx",
+        row_count=63,
+        column_count=2,
+        summary=audit_summary,
+        findings=[],
+    )
+    text = "The Q3 2026 ledger (sheet Ledger 4471) shows outliers in its 2025 amounts."
+
+    report = reconcile(grounded_payload(summary_text=text), ctx)
+
+    assert report.executive_summary == text
+
+
+def test_numbers_glued_to_letters_or_identifiers_are_not_figures() -> None:
+    text = "Vendor V2049 and invoice INV-20419 (batch 3.1.4, code A_7781) need review."
+
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["The calculated exposure is 143,000.", "The calculated exposure is 143,000.00."],
+)
+def test_figures_at_the_end_of_a_sentence_are_matched_whole(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def test_a_hallucinated_figure_at_the_end_of_a_sentence_is_caught() -> None:
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text="The audit detected 99."), ledger_context())
+
+
+def test_figures_match_within_one_cent() -> None:
+    ctx = ledger_context()
+    columns = list(ctx.summary.columns)
+    columns[2] = columns[2].model_copy(update={"mean": 1234.5678})
+    ctx = with_columns(ctx, columns)
+
+    reconcile(grounded_payload(summary_text="A mean of 1,234.57 per invoice."), ctx)
+    reconcile(grounded_payload(summary_text="A mean of about 1,235 per invoice."), ctx)
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text="A mean of 1,234.60 per invoice."), ctx)
+
+
+def test_column_profile_metrics_and_missing_percentages_are_allowed() -> None:
+    profile = column("approver", "CATEGORICAL").model_copy(
+        update={
+            "non_null_count": 48,
+            "missing_count": 15,
+            "missing_ratio": 0.238095,
+            "unique_count": 31,
+        }
+    )
+    ctx = context(summary([profile], by_type={"MISSING_VALUE": 15}))
+    text = "approver has 48 values, 15 missing (23.81%), and 31 distinct approvers."
+
+    report = reconcile(grounded_payload(summary_text=text), ctx)
+
+    assert report.executive_summary == text
+
+
+def test_figures_from_the_prompted_findings_are_allowed() -> None:
+    ctx = context(
+        summary([column("amount")], by_type={"OUTLIER_IQR": 1}),
+        [
+            ReportFinding(
+                anomaly_type="OUTLIER_IQR",
+                severity="HIGH",
+                row_index=214,
+                column_name="amount",
+                observed_value="-45,000.00",
+                expected_or_threshold="Within [-5291.86125, 10595.228749999998]",
+                details={"value": -45000.0},
+            )
+        ],
+    )
+    text = "Row 214 holds a 45,000.00 credit outside the fences of 5,291.86 and 10,595.23."
+
+    report = reconcile(grounded_payload(summary_text=text), ctx)
+
+    assert report.executive_summary == text
+
+
+def test_numbers_inside_a_withheld_formula_payload_are_not_allowed() -> None:
+    ctx = context(
+        summary([column("memo", "CATEGORICAL")], by_type={"FORMULA_INJECTION": 1}),
+        [
+            finding(
+                "FORMULA_INJECTION",
+                row_index=61,
+                column_name="memo",
+                severity="CRITICAL",
+                observed_value='=HYPERLINK("http://x.test/?q=31337")',
+            )
+        ],
+    )
+
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text="The payload calls port 31337."), ctx)
+
+
+def test_findings_beyond_the_prompt_limit_do_not_widen_the_allow_list() -> None:
+    limit = service.PROMPT_FINDINGS_LIMIT
+    findings = [outlier(1000 + i, 500.0 + i) for i in range(limit + 1)]
+    ctx = context(summary([column("amount")], by_type={"OUTLIER_IQR": limit + 1}), findings)
+    unseen_row = 1000 + limit
+
+    with pytest.raises(AdvisorUnavailableError):
+        reconcile(grounded_payload(summary_text=f"Row {unseen_row} needs review."), ctx)
+
+
+def test_the_dedicated_report_slot_admits_two_generations() -> None:
+    assert service.REPORT_WORKER_CONCURRENCY == 2
+
+    async def scenario() -> list[str]:
+        events: list[str] = []
+        release = asyncio.Event()
+
+        async def hold(name: str) -> None:
+            async with service.report_worker_slot():
+                events.append(f"{name} in")
+                await release.wait()
+
+        tasks = [asyncio.create_task(hold(name)) for name in ("a", "b", "c")]
+        await asyncio.sleep(0.05)
+        events.append("released")
+        release.set()
+        await asyncio.gather(*tasks)
+        return events
+
+    assert asyncio.run(scenario()) == ["a in", "b in", "released", "c in"]
+
+
+def test_the_report_slot_does_not_wait_for_the_audit_worker() -> None:
+    async def scenario() -> bool:
+        async with audit_service.worker_slot(), asyncio.timeout(1), service.report_worker_slot():
+            return True
+
+    assert asyncio.run(scenario())
