@@ -690,6 +690,8 @@ async def export_audit_workbook_for_user(
     try:
         # The object just saved holds exactly this build, recorded on the job or not.
         signed = await _signed(storage, key, filename)
-    except FileNotFoundError:
+    except OSError:
+        # Gone already, or signing refused: the bytes are in hand, so deliver them.
+        logger.warning("Could not sign the export of job %s", job_id, exc_info=True)
         signed = None
     return signed or ExportedWorkbook(content, filename)

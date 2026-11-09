@@ -139,6 +139,8 @@ def get_task_dispatcher(settings: Settings) -> TaskDispatcher:
 oidc_bearer_scheme = HTTPBearer(auto_error=False, bearerFormat="JWT", scheme_name="BearerAuth")
 
 _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
+# One HTTP transport for Google's certificate fetches, reusing its connections.
+_CERTS_REQUEST = Request()
 
 
 def _rejected(detail: str) -> AuthError:
@@ -148,7 +150,7 @@ def _rejected(detail: str) -> AuthError:
 def _verify(token: str, audience: str) -> dict[str, Any]:
     # Fetches (and checks against) Google's public certificates: blocking network I/O.
     claims: dict[str, Any] = id_token.verify_oauth2_token(  # type: ignore[no-untyped-call]
-        token, Request(), audience=audience
+        token, _CERTS_REQUEST, audience=audience
     )
     return claims
 

@@ -1405,3 +1405,88 @@ async def test_an_unconfigured_worker_endpoint_rejects_even_a_google_verified_to
 
     assert response.status_code == 401
     assert (await stored_job(db_session, job_id)).status == "PENDING"
+
+
+# Phase 5 review: Cloud Tasks failure semantics, and signing failures after a build ---------------
+
+
+class FailingDispatcher:
+    async def dispatch_audit_job(
+        self, job_id: uuid.UUID, background_tasks: BackgroundTasks
+    ) -> None:
+        raise RuntimeError("503 Cloud Tasks is unavailable")
+
+
+async def test_an_upload_that_cannot_be_queued_is_failed_and_its_file_removed(
+    app: FastAPI, client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    app.dependency_overrides[get_audit_task_dispatcher] = FailingDispatcher
+    token = await standard_token(client)
+
+    response = await client.post(
+        AUDITS_PATH,
+        headers=bearer(token),
+        files={"file": ("ledger.csv", SAMPLE_LEDGER.read_bytes(), "text/csv")},
+    )
+
+    # The job is never left PENDING with nothing to run it: the reply says it failed.
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert (body["status"], body["error_message"]) == (
+        "FAILED",
+        audit_service.DISPATCH_FAILURE_MESSAGE,
+    )
+    job = await stored_job(db_session, body["id"])
+    assert (job.status, job.error_message) == ("FAILED", audit_service.DISPATCH_FAILURE_MESSAGE)
+    assert job.completed_at is not None
+    assert not (upload_dir / f"{body['id']}.csv").exists()
+
+
+@pytest.mark.usefixtures("recording_dispatcher", "cloud_tasks_oidc")
+async def test_a_failed_claim_is_reported_so_cloud_tasks_retries_the_delivery(
+    app: FastAPI,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job_id = await pending_dispatched_job(client)
+    real_claim = audit_service._claim
+
+    async def database_unavailable(*args: Any, **kwargs: Any) -> None:
+        raise ConnectionError("database unavailable")
+
+    monkeypatch.setattr(audit_service, "_claim", database_unavailable)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as raw_client:
+        failed = await raw_client.post(task_path(job_id), headers=bearer(VALID_OIDC_TOKEN))
+
+    assert failed.status_code == 500
+    assert (await stored_job(db_session, job_id)).status == "PENDING"
+
+    # Cloud Tasks retries once the database is back, and the job is audited then.
+    monkeypatch.setattr(audit_service, "_claim", real_claim)
+    retried = await client.post(task_path(job_id), headers=bearer(VALID_OIDC_TOKEN))
+
+    assert retried.status_code == 200
+    assert (await stored_job(db_session, job_id)).status == "COMPLETED"
+
+
+class UnsignableStorage(SigningStorage):
+    """Saves fine, but the IAM signBlob call is refused."""
+
+    async def signed_download_url(
+        self, key: str, *, download_filename: str, expires_seconds: int = 900
+    ) -> tuple[str, datetime] | None:
+        raise OSError("Could not sign the download URL: 403 iam.serviceAccounts.signBlob")
+
+
+async def test_a_fresh_build_whose_url_cannot_be_signed_is_delivered_directly(
+    app: FastAPI, client: httpx.AsyncClient, upload_dir: Path
+) -> None:
+    app.dependency_overrides[get_upload_storage] = lambda: UnsignableStorage(upload_dir)
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    workbook = await exported(client, token, job_id)
+
+    assert workbook.sheetnames == EXPORT_SHEETS

@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from fastapi import BackgroundTasks
 from fastapi.security import HTTPAuthorizationCredentials
-from google.api_core.exceptions import NotFound
+from google.api_core.exceptions import NotFound, ServiceUnavailable
 from google.auth import exceptions as google_auth_exceptions
 from google.auth.credentials import Signing
 from google.oauth2 import id_token
@@ -697,3 +697,64 @@ async def test_without_the_oidc_configuration_every_token_is_rejected(
 
     assert_rejected(excinfo)
     assert verifier.calls == []
+
+
+# --- Phase 5 review: GCS errors surface as OSError, signing identity, filename check -------------
+
+
+async def test_a_gcs_api_error_on_save_is_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, _ = gcs()
+
+    def unavailable(self: FakeBlob, data: bytes, content_type: str | None = None) -> None:
+        raise ServiceUnavailable("GCS is unavailable")  # type: ignore[no-untyped-call]
+
+    monkeypatch.setattr(FakeBlob, "upload_from_string", unavailable)
+
+    with pytest.raises(OSError, match="GCS is unavailable") as excinfo:
+        await provider.save(export_key(JOB_ID), b"PK")
+    assert not isinstance(excinfo.value, FileNotFoundError)
+
+
+async def test_a_refused_signature_is_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider, _ = gcs()
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    def refused(self: FakeBlob, **kwargs: Any) -> str:
+        raise google_auth_exceptions.TransportError(  # type: ignore[no-untyped-call]
+            "403 iam.serviceAccounts.signBlob denied"
+        )
+
+    monkeypatch.setattr(FakeBlob, "generate_signed_url", refused)
+
+    with pytest.raises(OSError, match="signBlob") as excinfo:
+        await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+    assert not isinstance(excinfo.value, FileNotFoundError)
+
+
+class UserCredentials:
+    """`gcloud auth application-default login`: neither a key nor a service account."""
+
+    valid = True
+    token = "ya29.user-token"
+
+
+async def test_user_credentials_cannot_sign_and_say_why() -> None:
+    provider, bucket = gcs(UserCredentials())
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    with pytest.raises(OSError, match="service account"):
+        await provider.signed_download_url(export_key(JOB_ID), download_filename="a.xlsx")
+    assert bucket.signed == []
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ['ledger".xlsx', "ledger\\.xlsx", "ledger\r\nX-Injected: 1.xlsx", "ledger\x00.xlsx", ""],
+)
+async def test_a_download_filename_that_would_break_the_header_is_refused(filename: str) -> None:
+    provider, bucket = gcs()
+    await provider.save(export_key(JOB_ID), b"PK")
+
+    with pytest.raises(ValueError, match="download filename"):
+        await provider.signed_download_url(export_key(JOB_ID), download_filename=filename)
+    assert bucket.signed == []

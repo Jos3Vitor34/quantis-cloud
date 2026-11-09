@@ -44,11 +44,33 @@ INTERNAL_FAILURE_MESSAGE = (
 )
 MISSING_UPLOAD_MESSAGE = "The uploaded file is no longer available. Upload it again."
 INTERRUPTED_MESSAGE = "The audit was interrupted. Upload the spreadsheet again."
+DISPATCH_FAILURE_MESSAGE = (
+    "The audit could not be queued for processing. Upload the spreadsheet again later."
+)
 
 # asyncio primitives bind to one event loop, so keep one semaphore per running loop.
 _worker_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
     weakref.WeakKeyDictionary()
 )
+
+
+async def fail_undispatched_job(
+    session: AsyncSession, job: AuditJob, storage: StorageProvider
+) -> AuditJob:
+    """The job could not be handed to the worker (e.g. Cloud Tasks refused the task).
+
+    Nothing would ever run it, so it is FAILED at once with a user-safe message instead of
+    staying PENDING forever, and its upload is removed.
+    """
+    job.status = "FAILED"
+    job.error_message = DISPATCH_FAILURE_MESSAGE
+    job.completed_at = utcnow()
+    await session.commit()
+    try:
+        await storage.delete(upload_key(job.id, cast(AuditFileFormat, job.file_format)))
+    except Exception:
+        logger.exception("Could not delete the upload of undispatched audit job %s", job.id)
+    return job
 
 
 def parse_key_columns(raw: str | None) -> list[str] | None:
@@ -243,7 +265,7 @@ class _ClaimedJob:
         return upload_key(self.id, self.file_format)
 
 
-async def process_audit_job(job_id: uuid.UUID) -> None:
+async def process_audit_job(job_id: uuid.UUID, *, raise_on_claim_error: bool = False) -> None:
     """Audit one PENDING job and record COMPLETED or FAILED.
 
     A COMPLETED job keeps its upload, which the feature 003 export reads again; a FAILED or
@@ -254,6 +276,10 @@ async def process_audit_job(job_id: uuid.UUID) -> None:
     and no database connection is held while the file is read or the engine runs. It never
     raises for a failed audit (the reason goes on the job); a cancelled audit is marked FAILED
     and the cancellation is re-raised.
+
+    A claim that fails (e.g. the database is unreachable) leaves the job PENDING. It is only
+    logged by default (a background task has nobody to tell); with `raise_on_claim_error` it is
+    re-raised, so the Cloud Tasks worker endpoint answers 5xx and the queue retries the delivery.
     """
     settings = get_settings()
     storage = get_storage_provider(settings)
@@ -264,6 +290,8 @@ async def process_audit_job(job_id: uuid.UUID) -> None:
         except Exception:
             # Nothing was changed; the job stays PENDING and its upload is kept.
             logger.exception("Could not claim audit job %s", job_id)
+            if raise_on_claim_error:
+                raise
             return
         if job is None:
             logger.info("Audit job %s is not pending; skipped", job_id)

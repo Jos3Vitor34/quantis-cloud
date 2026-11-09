@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import google.auth
-from google.api_core.exceptions import NotFound
+from google.api_core.exceptions import GoogleAPICallError, NotFound
 from google.auth.credentials import Signing
+from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
 from google.cloud.storage import Client
 
@@ -107,6 +108,18 @@ _CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
+# Quoted inside `attachment; filename="..."`: no quote, backslash or control character.
+_DOWNLOAD_FILENAME = re.compile(r'[^"\\\x00-\x1f\x7f]+')
+# One HTTP transport for credential refreshes, reusing its connections.
+_AUTH_REQUEST = Request()
+
+
+def _check_download_filename(filename: str) -> str:
+    if not _DOWNLOAD_FILENAME.fullmatch(filename):
+        raise ValueError(f"invalid download filename: {filename!r}")
+    return filename
+
+
 def _media_type(key: str) -> str:
     return "text/csv" if key.endswith(".csv") else _XLSX_MEDIA_TYPE
 
@@ -148,11 +161,18 @@ class GCSStorageProvider:
         self, key: str, *, download_filename: str, expires_seconds: int = 900
     ) -> tuple[str, datetime] | None:
         return await asyncio.to_thread(
-            self._sign, _check_key(key), download_filename, expires_seconds
+            self._sign,
+            _check_key(key),
+            _check_download_filename(download_filename),
+            expires_seconds,
         )
 
     def _save(self, key: str, data: bytes) -> None:
-        self._blob(key).upload_from_string(data, content_type=_media_type(key))
+        try:
+            self._blob(key).upload_from_string(data, content_type=_media_type(key))
+        except GoogleAPICallError as exc:
+            # Callers handle storage failures as OSError, as with local files.
+            raise OSError(f"Could not store {key} in GCS: {exc}") from exc
 
     def _read(self, key: str) -> bytes:
         try:
@@ -166,6 +186,14 @@ class GCSStorageProvider:
             self._blob(key).delete()
 
     def _sign(self, key: str, download_filename: str, expires_seconds: int) -> tuple[str, datetime]:
+        try:
+            return self._sign_blob(key, download_filename, expires_seconds)
+        except (GoogleAPICallError, GoogleAuthError) as exc:
+            raise OSError(f"Could not sign the download URL for {key}: {exc}") from exc
+
+    def _sign_blob(
+        self, key: str, download_filename: str, expires_seconds: int
+    ) -> tuple[str, datetime]:
         blob = self._blob(key)
         # Checks existence without downloading: the workbook never passes through the API.
         if not blob.exists():
@@ -188,11 +216,14 @@ class GCSStorageProvider:
             return {}
         if not credentials.valid:
             # The metadata server reports the real account email only after a refresh.
-            credentials.refresh(Request())
-        return {
-            "service_account_email": credentials.service_account_email,
-            "access_token": credentials.token,
-        }
+            credentials.refresh(_AUTH_REQUEST)
+        email = getattr(credentials, "service_account_email", None)
+        if not email or email == "default":
+            raise OSError(
+                "Signing download URLs needs service account credentials "
+                "(a key file, or the Cloud Run metadata server)"
+            )
+        return {"service_account_email": email, "access_token": credentials.token}
 
 
 @lru_cache(maxsize=4)

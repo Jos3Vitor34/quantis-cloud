@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import UTC
 from typing import Annotated, Any
@@ -33,6 +34,8 @@ from app.schemas.auth import ErrorResponse
 from app.services import audit_service, excel_exporter, executive_report_service
 from app.services.storage_service import StorageProvider
 from app.services.task_dispatcher import TaskDispatcher
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/audits", tags=["audits"])
 
@@ -87,7 +90,12 @@ async def create_audit_job(
     )
     # A background task after the 202 (ENV=local) or a Cloud Tasks delivery to the internal
     # worker endpoint; either way the job id is the whole payload.
-    await dispatcher.dispatch_audit_job(job.id, background_tasks)
+    try:
+        await dispatcher.dispatch_audit_job(job.id, background_tasks)
+    except Exception:
+        # The job is committed but nothing will run it: report it FAILED rather than PENDING.
+        logger.exception("Could not dispatch audit job %s", job.id)
+        return await audit_service.fail_undispatched_job(session, job, storage)
     return job
 
 
