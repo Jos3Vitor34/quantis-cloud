@@ -119,7 +119,14 @@ def _check_constraints(conn: Connection) -> dict[str, dict[str, str]]:
     inspector: Inspector = inspect(conn)
     return {
         table: {str(c["name"]): c["sqltext"] for c in inspector.get_check_constraints(table)}
-        for table in ("users", "refresh_tokens", "audit_jobs", "anomalies")
+        for table in (
+            "users",
+            "refresh_tokens",
+            "audit_jobs",
+            "anomalies",
+            "transaction_batch_evaluations",
+            "flagged_transaction_anomalies",
+        )
     }
 
 
@@ -146,6 +153,8 @@ def test_migration_check_constraints_match_the_models(
 
     assert len(migrated["audit_jobs"]) == 7
     assert len(migrated["anomalies"]) == 3
+    assert len(migrated["transaction_batch_evaluations"]) == 9
+    assert len(migrated["flagged_transaction_anomalies"]) == 4
     assert migrated == from_models
 
 
@@ -209,18 +218,19 @@ def test_upgrade_creates_audit_jobs_and_anomalies(
 
 
 FEATURE_003_COLUMNS = {"executive_report", "executive_report_generated_at", "export_storage_key"}
-HEAD_REVISION = "0003_exec_report_export"
+FEATURE_003_REVISION = "0003_exec_report_export"
+HEAD_REVISION = "0004_tx_batch_evaluations"
 
 
 def test_upgrade_adds_the_executive_report_and_export_columns(
     scratch_database_url: str, alembic_config: Config
 ) -> None:
-    command.upgrade(alembic_config, "head")
+    command.upgrade(alembic_config, FEATURE_003_REVISION)
 
     schema = _inspect_database(scratch_database_url, _audit_schema)
     columns = schema["jobs_columns"]
 
-    assert schema["version"] == HEAD_REVISION
+    assert schema["version"] == FEATURE_003_REVISION
     assert columns["executive_report"]["type"].__class__.__name__ == "JSONB"
     assert columns["executive_report_generated_at"]["type"].timezone is True
     assert columns["export_storage_key"]["type"].length == 512
@@ -259,7 +269,15 @@ def test_downgrade_to_0001_removes_only_the_audit_tables(
     remaining, version = _inspect_database(scratch_database_url, tables_and_version)
     assert version == "0001"
     assert {"users", "refresh_tokens"} <= remaining
-    assert not {"audit_jobs", "anomalies"} & remaining
+    assert (
+        not {
+            "audit_jobs",
+            "anomalies",
+            "transaction_batch_evaluations",
+            "flagged_transaction_anomalies",
+        }
+        & remaining
+    )
 
 
 def test_downgrade_removes_tables(scratch_database_url: str, alembic_config: Config) -> None:
@@ -270,4 +288,212 @@ def test_downgrade_removes_tables(scratch_database_url: str, alembic_config: Con
         return set(inspect(conn).get_table_names())
 
     remaining = _inspect_database(scratch_database_url, tables)
-    assert not {"users", "refresh_tokens", "audit_jobs", "anomalies"} & remaining
+    assert remaining <= {"alembic_version"}
+
+
+# --- Feature 004 (T006): 0004 creates the transaction batch evaluation tables -------------------
+
+BATCH_TABLES = {"transaction_batch_evaluations", "flagged_transaction_anomalies"}
+BATCH_CHECKS = {
+    "ck_transaction_batch_evaluations_status",
+    "ck_transaction_batch_evaluations_evaluation_mode",
+    "ck_transaction_batch_evaluations_risk_tier",
+    "ck_transaction_batch_evaluations_total_transactions_bounds",
+    "ck_transaction_batch_evaluations_monetary_volume_non_negative",
+    "ck_transaction_batch_evaluations_exposure_non_negative",
+    "ck_transaction_batch_evaluations_batch_risk_score_bounds",
+    "ck_transaction_batch_evaluations_anomaly_count_non_negative",
+    "ck_transaction_batch_evaluations_sample_ownership",
+}
+FLAGGED_CHECKS = {
+    "ck_flagged_transaction_anomalies_anomaly_category",
+    "ck_flagged_transaction_anomalies_severity",
+    "ck_flagged_transaction_anomalies_confidence_score_bounds",
+    "ck_flagged_transaction_anomalies_row_index_positive",
+}
+
+
+def _batch_schema(conn: Connection) -> dict[str, Any]:
+    inspector: Inspector = inspect(conn)
+    batches, flagged = "transaction_batch_evaluations", "flagged_transaction_anomalies"
+    return {
+        "tables": set(inspector.get_table_names()),
+        "batch_columns": {c["name"]: c for c in inspector.get_columns(batches)},
+        "batch_indexes": {i["name"]: i for i in inspector.get_indexes(batches)},
+        "batch_fks": inspector.get_foreign_keys(batches),
+        "batch_checks": {c["name"] for c in inspector.get_check_constraints(batches)},
+        "batch_pk": inspector.get_pk_constraint(batches),
+        "flagged_columns": {c["name"]: c for c in inspector.get_columns(flagged)},
+        "flagged_indexes": {i["name"]: i for i in inspector.get_indexes(flagged)},
+        "flagged_fks": inspector.get_foreign_keys(flagged),
+        "flagged_checks": {c["name"] for c in inspector.get_check_constraints(flagged)},
+        "flagged_pk": inspector.get_pk_constraint(flagged),
+        "version": conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one(),
+    }
+
+
+def test_upgrade_creates_the_transaction_batch_tables(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "head")
+
+    schema = _inspect_database(scratch_database_url, _batch_schema)
+
+    assert schema["version"] == HEAD_REVISION == "0004_tx_batch_evaluations"
+    assert schema["tables"] >= BATCH_TABLES
+    assert schema["batch_pk"]["name"] == "pk_transaction_batch_evaluations"
+    assert schema["flagged_pk"]["name"] == "pk_flagged_transaction_anomalies"
+    assert set(schema["batch_indexes"]) == {
+        "ix_transaction_batch_evaluations_user_id",
+        "ix_transaction_batch_evaluations_is_sample",
+        "ix_transaction_batch_evaluations_status",
+        "ix_batch_evaluations_user_created_at",
+    }
+    listing = schema["batch_indexes"]["ix_batch_evaluations_user_created_at"]
+    assert listing["column_names"] == ["user_id", "created_at"]
+    assert listing["column_sorting"] == {"created_at": ("desc",)}
+    assert set(schema["flagged_indexes"]) == {
+        "ix_flagged_transaction_anomalies_batch_evaluation_id",
+        "ix_flagged_tx_batch_severity",
+    }
+    assert schema["flagged_indexes"]["ix_flagged_tx_batch_severity"]["column_names"] == [
+        "batch_evaluation_id",
+        "severity",
+        "row_index",
+    ]
+    assert not any(index["unique"] for index in schema["batch_indexes"].values())
+    assert not any(index["unique"] for index in schema["flagged_indexes"].values())
+    [batch_fk] = schema["batch_fks"]
+    assert (batch_fk["referred_table"], batch_fk["options"]["ondelete"]) == ("users", "CASCADE")
+    assert batch_fk["name"] == "fk_transaction_batch_evaluations_user_id_users"
+    [flagged_fk] = schema["flagged_fks"]
+    assert (flagged_fk["referred_table"], flagged_fk["options"]["ondelete"]) == (
+        "transaction_batch_evaluations",
+        "CASCADE",
+    )
+    assert flagged_fk["name"] == "fk_flagged_tx_anomalies_batch_evaluation_id"
+    assert schema["batch_checks"] == BATCH_CHECKS
+    assert schema["flagged_checks"] == FLAGGED_CHECKS
+
+
+def test_the_transaction_batch_columns_match_the_data_model(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "head")
+
+    schema = _inspect_database(scratch_database_url, _batch_schema)
+    batch, flagged = schema["batch_columns"], schema["flagged_columns"]
+
+    assert {name for name, column in batch.items() if column["nullable"]} == {
+        "user_id",
+        "storage_key",
+        "error_message",
+        "completed_at",
+    }
+    assert not any(column["nullable"] for column in flagged.values())
+    for name, length in (
+        ("batch_name", 255),
+        ("status", 32),
+        ("evaluation_mode", 32),
+        ("model_name", 128),
+        ("currency", 8),
+        ("risk_tier", 32),
+        ("storage_key", 512),
+    ):
+        assert batch[name]["type"].length == length, name
+    for name, length in (
+        ("transaction_id", 128),
+        ("anomaly_category", 64),
+        ("severity", 16),
+        ("counterparty", 255),
+        ("transaction_timestamp", 64),
+    ):
+        assert flagged[name]["type"].length == length, name
+    for name in ("total_monetary_volume", "total_anomalous_exposure", "batch_risk_score"):
+        assert batch[name]["type"].__class__.__name__ == "DOUBLE_PRECISION", name
+    for name in ("confidence_score", "amount"):
+        assert flagged[name]["type"].__class__.__name__ == "DOUBLE_PRECISION", name
+    assert flagged["audit_flags"]["type"].__class__.__name__ == "JSONB"
+    for name in ("created_at", "updated_at", "completed_at"):
+        assert batch[name]["type"].timezone is True, name
+    assert flagged["created_at"]["type"].timezone is True
+    assert "updated_at" not in flagged
+    # Server defaults cover inserts that bypass the ORM (the demo sample seed).
+    assert {name for name, column in batch.items() if column["default"] is not None} == {
+        "is_sample",
+        "status",
+        "evaluation_mode",
+        "is_fallback",
+        "model_name",
+        "currency",
+        "total_monetary_volume",
+        "total_anomalous_exposure",
+        "batch_risk_score",
+        "risk_tier",
+        "anomaly_count",
+        "summary_narrative",
+        "created_at",
+        "updated_at",
+    }
+    assert {name for name, column in flagged.items() if column["default"] is not None} == {
+        "audit_flags",
+        "created_at",
+    }
+    assert "COMPLETED" in batch["status"]["default"]
+    assert "DETERMINISTIC_FALLBACK" in batch["evaluation_mode"]["default"]
+    assert "deterministic-fallback-v1" in batch["model_name"]["default"]
+    assert batch["is_fallback"]["default"] == "true"
+    assert batch["is_sample"]["default"] == "false"
+
+
+def _server_defaults(conn: Connection) -> dict[str, dict[str, str | None]]:
+    inspector: Inspector = inspect(conn)
+    return {
+        table: {c["name"]: c["default"] for c in inspector.get_columns(table)}
+        for table in sorted(BATCH_TABLES)
+    }
+
+
+def test_migration_server_defaults_match_the_batch_models(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    # compare_metadata does not compare server defaults; compare a migrated DB with create_all.
+    command.upgrade(alembic_config, "head")
+    migrated = _inspect_database(scratch_database_url, _server_defaults)
+
+    name = f"quantis_models_{uuid.uuid4().hex[:12]}"
+    models_url = make_url(ADMIN_URL).set(database=name).render_as_string(hide_password=False)
+    _run_admin(f'CREATE DATABASE "{name}"')
+    try:
+
+        def create_and_reflect(conn: Connection) -> dict[str, dict[str, str | None]]:
+            Base.metadata.create_all(conn)
+            return _server_defaults(conn)
+
+        from_models = _inspect_database(models_url, create_and_reflect)
+    finally:
+        _run_admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+    assert migrated == from_models
+
+
+def test_downgrade_to_0003_drops_only_the_transaction_batch_tables(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    def tables_and_indexes(conn: Connection) -> tuple[set[str], set[str], str]:
+        inspector: Inspector = inspect(conn)
+        tables = set(inspector.get_table_names())
+        indexes = {str(index["name"]) for table in tables for index in inspector.get_indexes(table)}
+        version = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        return tables, indexes, version
+
+    command.upgrade(alembic_config, FEATURE_003_REVISION)
+    before = _inspect_database(scratch_database_url, tables_and_indexes)
+    command.upgrade(alembic_config, "head")
+
+    command.downgrade(alembic_config, FEATURE_003_REVISION)
+
+    after = _inspect_database(scratch_database_url, tables_and_indexes)
+    assert after == before
+    assert after[2] == FEATURE_003_REVISION
+    assert not BATCH_TABLES & after[0]
