@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-09 (feature 003 complete: T001–T035 + T017a/T017b + T031a/T031b). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-11 (feature 003 complete; feature 004 Phases 1–2 done: T001–T008). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,8 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/003-executive-reporting-engine/tasks.md` (features 001, 002 and 003 are complete; every 003 task through T035 is ticked). The 003 contract copy is byte-identical to the canonical spec; the 002 copy is now its exact 001 + 002 subset (checked by `test_audits_openapi.py`).
+- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T008 ticked, T009–T030 open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
+- Feature 004 design docs (all in `specs/004-automated-cloud-delivery-anomaly-detection/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/openapi.yaml`.
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
 ## 3. Core Technical Invariants
@@ -57,7 +58,29 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
   - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
   - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
-## 6. Current Project State (as of 2026-11-09)
+## 6. Current Project State (as of 2026-11-11)
+
+**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008) are implemented (`000d638`..`4a16626`). Next: Phase 3 / US1 (T009–T013: `GET /api/v1/health`, `ci.yml`, `cd.yml`). No reviewer subagent has looked at Phases 1–2, and `agy` has not reviewed them.**
+
+Feature 004 Phases 1–2 added:
+- **T001**: `google-cloud-aiplatform` (1.165.1) and `pytest-cov` (6.3.0), with a mypy override for `google.cloud.aiplatform` / `vertexai`. The lock moved `protobuf` 7.36.2 → 6.33.6 and `python-dateutil` 4.0.0 → 2.9.0.post0 (capped by the new SDK), and added `google-cloud-bigquery`, `google-cloud-resource-manager`, `docstring-parser`, `six` and `coverage`. Nothing imports the SDK yet. `pytest --cov=app` works on this host.
+- **T002/T003**: `BATCH_EVALUATION_RATE_LIMIT_PER_HOUR` (default 10, `gt=0`) in `Settings` and `.env.example`.
+- **T004**:
+  - `ErrorCode` gained `BATCH_EVALUATION_NOT_FOUND` and `BATCH_EVALUATION_RATE_LIMITED` before `VALIDATION_ERROR`.
+  - `test_executive_reporting_openapi.py` no longer expects the 003 copy to be byte-identical to the canonical spec. It checks that the copy is the exact 001 + 002 + 003 subset (operations, paths, schemas, ordered error codes), and compares the generated `/openapi.json` with that slice using subset checks. It also pins `ErrorCode` to the canonical enum, in order.
+  - Whole-API parity with the canonical spec is not checked by any module until `test_batch_anomaly_openapi.py` exists (T018).
+- **T005** `models/transaction_batch.py`:
+  - `TransactionBatchEvaluation` and `FlaggedTransactionAnomaly`, with the `Literal` aliases `BatchEvaluationStatus`, `BatchEvaluationMode`, `BatchRiskTier` and `TransactionAnomalyCategory` (severity reuses `AnomalySeverity`).
+  - Every defaulted column has both a Python default and a server default.
+  - `TransactionBatchEvaluation.anomalies` is a one-to-many relationship (`cascade="all, delete-orphan"`, `passive_deletes=True`). T022 must load it with `selectinload`.
+  - Tests: `tests/unit/test_audit_models.py` (DB-free) and `tests/integration/test_transaction_batch_models.py`.
+- **T006**: migration `0004_tx_batch_evaluations` (revises `0003_exec_report_export`). `test_migrations.py` also compares the batch tables' server defaults between a migrated database and a `create_all` one. The dev DB is at `0004_tx_batch_evaluations`.
+- **T007** `schemas/batch.py`: the seven feature 004 components, `clamp_batch_risk_score` and `clamp_confidence_score`. `tests/unit/test_batch_schemas.py` compares requests in validation mode and responses in serialization mode with `specs/openapi.yaml`.
+  - `transaction_id`, `timestamp`, `counterparty` and `batch_name` are trimmed before their length limits apply. `category` and `description` are not trimmed.
+  - `amount` uses `allow_inf_nan=False`.
+- **T008**: `frontend/src/types/batch.ts`; both codes in the frontend `ErrorCode` and `KNOWN_ERROR_CODES`; `describeError` wording for both. Type tests are in `tests/batchTypes.test.ts` (they fail in `tsc`, not in vitest).
+
+Feature 004 Phase 1–2 gates: 1791 backend tests pass (1 POSIX-only skip), ruff/format/mypy clean (80 files); 219 frontend tests, eslint/tsc clean. The schema, model and type tests were mutation-checked.
 
 **Feature 003 (`specs/003-executive-reporting-engine/`, branch `feat/003-executive-reporting-export`): Phases 1–5 implemented. Phases 1–3 were approved by `agy` (2026-11-06). Phase 4 (T018–T025) was approved by `agy` on 2026-11-09 (APPROVED, 0 blockers). That verdict ratified every Phase 4 commit and spec-silent choice. It also moved Cloud Run to 1 GiB, SC-003 to < 30 s, and added T031a/T031b (spec commit `3e63e38`). Phase 5 / US3 (T026–T031 + T031a/T031b) is implemented (`02a6484`..`9a85709`). It was reviewed by a reviewer subagent: nothing critical; the fixes are in `33dad7c` and `ede5e1d`. `agy` approved Phase 5 on 2026-11-09 (APPROVED, 0 blockers; spec commit `a4ca08f`). Phase 6 / Polish (T032–T035) is done: feature 003 is fully implemented. Next: `agy`'s sign-off on Phase 6. No reviewer subagent looked at Phase 6 (its only code change is three placeholder URLs in unit tests).**
 
@@ -436,7 +459,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 
 **Environment**
 - Python 3.12 `.venv` is in place. Windows Smart App Control blocks the `python.exe` launcher of any venv made by `uv venv` (os error 4551), so `.venv` was rebuilt on 2026-11-02 with `& "$env:APPDATA\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv --copies --without-pip .venv`, then `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`. Run tools as `..\.venv\Scripts\python.exe -m pytest|ruff|mypy` from `backend/`. Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
-- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` is at migration `0003_exec_report_export`; demo rows from manual runs are harmless). Use `127.0.0.1`, not `localhost`, both for the database and for API calls (`http://127.0.0.1:8000`). Compose publishes Postgres on IPv4 loopback only, and Windows tries `::1` first: about 2 s per new connection for asyncpg/httpx, and about 210 ms for curl. *For `agy`*: `specs/002-spreadsheet-audit-engine/quickstart.md` (and 001's) still show `localhost` URLs. The upload limiter (20/h/IP) is in memory, so repeated manual runs need a uvicorn restart (or `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR`).
+- No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` is at migration `0004_tx_batch_evaluations`; demo rows from manual runs are harmless). Use `127.0.0.1`, not `localhost`, both for the database and for API calls (`http://127.0.0.1:8000`). Compose publishes Postgres on IPv4 loopback only, and Windows tries `::1` first: about 2 s per new connection for asyncpg/httpx, and about 210 ms for curl. *For `agy`*: `specs/002-spreadsheet-audit-engine/quickstart.md` (and 001's) still show `localhost` URLs. The upload limiter (20/h/IP) is in memory, so repeated manual runs need a uvicorn restart (or `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR`).
 - Stop dev servers by PID (`Get-CimInstance Win32_Process | Where CommandLine -match 'uvicorn app.main|vite'` then `Stop-Process`). `Get-NetTCPConnection` returns nothing in this environment, so a port check can wrongly look free while a stale `uvicorn` keeps serving old code on :8000.
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
@@ -458,6 +481,14 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
+- *Feature 004 (Phases 1–2), for `agy`* (builder's choices where the spec was silent or could not be followed literally):
+  - **CHECK and FK names.** PostgreSQL identifiers are capped at 63 bytes, and `ck_transaction_batch_evaluations_` already uses 33. The volume and exposure checks are named `monetary_volume_non_negative` and `exposure_non_negative` (data-model.md names neither). The anomaly FK is named `fk_flagged_tx_anomalies_batch_evaluation_id`, because the `fk_` convention would give 82 characters.
+  - **`default: null`.** `specs/openapi.yaml` documents `TransactionItemInput.category` and `description` without a default, while Pydantic emits `default: null` for `Field(default=None)`. The schema drops it with `json_schema_extra`, so the generated schema matches the spec.
+  - **NaN in the clamping helpers.** The ruled formulas turn NaN into the upper bound (`min(100.0, nan)` is `100.0`), so a NaN score would become 100.0 or 1.0. Nothing passes NaN today. T022's LLM schemas should refuse it (`allow_inf_nan=False`) before clamping.
+  - **Relationship added in T005.** T005's column list has no relationship, but T022 requires `selectinload(TransactionBatchEvaluation.anomalies)`.
+  - **Not enforced in the database:** `audit_flags` 1–10 items and `explanation` 10–1500 characters (data-model.md lists them; no CHECK is specified, and the public response schema declares no bounds).
+  - **Image size.** `google-cloud-aiplatform` and its dependencies are now in the production image (`uv sync --frozen --no-dev`), though the plan's adapter can run on `google-genai` alone.
+  - **plan.md** says "6 new OpenAPI component schemas" and then lists 7; there are 7.
 - *Feature 003, `agy`'s post-Phase 3 rulings (2026-11-06)*: implemented in `T017a`/`T017b` (`f40e218`, `4012e45`, review fix `f1616ef`).
   - Ruling 1 (`_validate_prose_numerals` / `ground_truth_figures`) follows the ruled allow-list and exemptions, with these deviations:
     - The prose pattern is `(?<![A-Za-z0-9_.,-])-?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_-]|[.,]\d)`. The ruled `(?![A-Za-z0-9_.-])` skipped sentence-final figures ("... 99.") or cut "143,000.00." to `143`.
