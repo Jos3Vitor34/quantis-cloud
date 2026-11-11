@@ -489,8 +489,8 @@ def test_generated_us3_component_schemas_match_the_spec_structurally(
 # --- T040 / T004: the feature 002 contract is the exact 001 + 002 subset of the canonical spec ---
 #
 # The canonical spec grew feature 003's operations and schemas; the feature 002 copy keeps only
-# features 001 and 002. Whole-API parity with the canonical spec lives in the feature 003
-# contract module (T032).
+# features 001 and 002. Whole-API parity with the canonical spec lives in the newest feature's
+# contract module (feature 004's `test_batch_anomaly_openapi.py`).
 
 FEATURE_001_OPERATIONS = sorted(
     operations(yaml.safe_load(FEATURE_001_CONTRACT.read_text(encoding="utf-8")))
