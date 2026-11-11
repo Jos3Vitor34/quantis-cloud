@@ -1,4 +1,8 @@
-"""T007/T008: `audit_jobs` and `anomalies` table definitions match data-model.md (DB-free)."""
+"""Table definitions match the data models (DB-free).
+
+Feature 002 T007/T008: `audit_jobs` and `anomalies`. Feature 004 T005:
+`transaction_batch_evaluations` and `flagged_transaction_anomalies`.
+"""
 
 from typing import Any
 
@@ -9,6 +13,7 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -17,10 +22,17 @@ from sqlalchemy import (
     Text,
     UnaryExpression,
     Uuid,
+    inspect,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
-from app.models import Anomaly, AuditJob, Base
+from app.models import (
+    Anomaly,
+    AuditJob,
+    Base,
+    FlaggedTransactionAnomaly,
+    TransactionBatchEvaluation,
+)
 
 
 def _table(name: str) -> Table:
@@ -264,3 +276,310 @@ def test_anomaly_check_constraints(constraint: str, fragments: list[str]) -> Non
     assert constraint in checks
     for fragment in fragments:
         assert fragment in checks[constraint]
+
+
+# --- Feature 004: TransactionBatchEvaluation / FlaggedTransactionAnomaly (T005) ---------------
+
+BATCHES = "transaction_batch_evaluations"
+FLAGGED = "flagged_transaction_anomalies"
+# PostgreSQL truncates identifiers past 63 bytes, which would detach the names from the models.
+POSTGRES_MAX_IDENTIFIER_LENGTH = 63
+
+
+def _default_arg(column: Column[Any]) -> Any:
+    return getattr(column.default, "arg", None)
+
+
+def test_batch_models_are_exported_and_map_their_tables() -> None:
+    assert TransactionBatchEvaluation.__tablename__ == BATCHES
+    assert FlaggedTransactionAnomaly.__tablename__ == FLAGGED
+
+
+def test_batch_evaluation_columns_match_data_model() -> None:
+    table = _table(BATCHES)
+    c = table.c
+
+    assert isinstance(c.id.type, Uuid)
+    assert c.id.primary_key is True
+    assert c.id.default is not None
+    assert table.primary_key.name == "pk_transaction_batch_evaluations"
+    assert isinstance(c.user_id.type, Uuid)
+    assert c.user_id.nullable is True
+    assert isinstance(c.is_sample.type, Boolean)
+    assert isinstance(c.is_fallback.type, Boolean)
+    for name, length in (
+        ("batch_name", 255),
+        ("status", 32),
+        ("evaluation_mode", 32),
+        ("model_name", 128),
+        ("currency", 8),
+        ("risk_tier", 32),
+    ):
+        column_type = c[name].type
+        assert isinstance(column_type, String), name
+        assert column_type.length == length, name
+        assert c[name].nullable is False, name
+    for name in ("total_transactions", "anomaly_count"):
+        assert isinstance(c[name].type, Integer), name
+        assert c[name].nullable is False, name
+    for name in ("total_monetary_volume", "total_anomalous_exposure", "batch_risk_score"):
+        assert isinstance(c[name].type, Float), name
+        assert c[name].nullable is False, name
+    assert isinstance(c.summary_narrative.type, Text)
+    assert c.summary_narrative.nullable is False
+    assert isinstance(c.storage_key.type, String)
+    assert c.storage_key.type.length == 512
+    assert isinstance(c.error_message.type, Text)
+    for name in ("storage_key", "error_message", "completed_at"):
+        assert c[name].nullable is True, name
+        assert c[name].server_default is None, name
+        assert _default_arg(c[name]) is None, name
+    for name in ("created_at", "updated_at"):
+        assert _is_timestamptz(c[name])
+        assert c[name].nullable is False
+    assert _is_timestamptz(c.completed_at)
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("is_sample", False),
+        ("status", "COMPLETED"),
+        ("evaluation_mode", "DETERMINISTIC_FALLBACK"),
+        ("is_fallback", True),
+        ("model_name", "deterministic-fallback-v1"),
+        ("currency", "USD"),
+        ("total_monetary_volume", 0.0),
+        ("total_anomalous_exposure", 0.0),
+        ("batch_risk_score", 0.0),
+        ("risk_tier", "LOW"),
+        ("anomaly_count", 0),
+        ("summary_narrative", ""),
+    ],
+)
+def test_batch_evaluation_defaults_match_data_model(column: str, value: object) -> None:
+    c = _table(BATCHES).c
+
+    assert c[column].default is not None
+    assert _default_arg(c[column]) == value
+    assert type(_default_arg(c[column])) is type(value)
+    # Inserts that bypass the ORM (the demo sample seed) get the same value.
+    assert c[column].server_default is not None
+
+
+@pytest.mark.parametrize("column", ["batch_name", "total_transactions"])
+def test_batch_evaluation_required_columns_have_no_default(column: str) -> None:
+    c = _table(BATCHES).c
+
+    assert c[column].default is None
+    assert c[column].server_default is None
+
+
+def test_batch_evaluation_user_fk_cascades_on_delete() -> None:
+    fk = _single_fk(_table(BATCHES).c.user_id)
+
+    assert fk.target_fullname == "users.id"
+    assert fk.ondelete == "CASCADE"
+
+
+def test_batch_evaluation_single_column_indexes() -> None:
+    table = _table(BATCHES)
+
+    for name, column in (
+        ("ix_transaction_batch_evaluations_user_id", "user_id"),
+        ("ix_transaction_batch_evaluations_is_sample", "is_sample"),
+        ("ix_transaction_batch_evaluations_status", "status"),
+    ):
+        index = _index(table, name)
+        assert [col.name for col in index.columns] == [column]
+        assert index.unique is False
+
+
+def test_batch_evaluation_tenant_listing_index_orders_created_at_descending() -> None:
+    index = _index(_table(BATCHES), "ix_batch_evaluations_user_created_at")
+    user_id, created_at = index.expressions
+
+    assert getattr(user_id, "name", None) == "user_id"
+    assert isinstance(created_at, UnaryExpression)
+    assert str(created_at) == "transaction_batch_evaluations.created_at DESC"
+
+
+@pytest.mark.parametrize(
+    ("constraint", "fragments"),
+    [
+        ("status", ["status IN ('QUEUED', 'RUNNING', 'COMPLETED', 'FAILED')"]),
+        ("evaluation_mode", ["evaluation_mode IN ('INTELLIGENT', 'DETERMINISTIC_FALLBACK')"]),
+        ("risk_tier", ["risk_tier IN ('LOW', 'MODERATE', 'ELEVATED', 'CRITICAL')"]),
+        (
+            "total_transactions_bounds",
+            ["total_transactions >= 1 AND total_transactions <= 1000"],
+        ),
+        ("monetary_volume_non_negative", ["total_monetary_volume >= 0.0"]),
+        ("exposure_non_negative", ["total_anomalous_exposure >= 0.0"]),
+        (
+            "batch_risk_score_bounds",
+            ["batch_risk_score >= 0.0 AND batch_risk_score <= 100.0"],
+        ),
+        ("anomaly_count_non_negative", ["anomaly_count >= 0"]),
+        (
+            "sample_ownership",
+            ["(is_sample AND user_id IS NULL) OR (NOT is_sample AND user_id IS NOT NULL)"],
+        ),
+    ],
+)
+def test_batch_evaluation_check_constraints(constraint: str, fragments: list[str]) -> None:
+    checks = _check_sql(_table(BATCHES))
+    name = f"ck_transaction_batch_evaluations_{constraint}"
+
+    assert name in checks
+    for fragment in fragments:
+        assert fragment in checks[name]
+
+
+def test_batch_evaluation_has_exactly_the_data_model_check_constraints() -> None:
+    assert len(_check_sql(_table(BATCHES))) == 9
+
+
+def test_flagged_anomaly_columns_match_data_model() -> None:
+    table = _table(FLAGGED)
+    c = table.c
+
+    assert isinstance(c.id.type, Uuid)
+    assert c.id.primary_key is True
+    assert c.id.default is not None
+    assert table.primary_key.name == "pk_flagged_transaction_anomalies"
+    assert isinstance(c.batch_evaluation_id.type, Uuid)
+    for name, length in (
+        ("transaction_id", 128),
+        ("anomaly_category", 64),
+        ("severity", 16),
+        ("counterparty", 255),
+        ("transaction_timestamp", 64),
+    ):
+        column_type = c[name].type
+        assert isinstance(column_type, String), name
+        assert column_type.length == length, name
+    assert isinstance(c.row_index.type, Integer)
+    for name in ("confidence_score", "amount"):
+        assert isinstance(c[name].type, Float), name
+    assert isinstance(c.audit_flags.type, JSONB)
+    assert isinstance(c.explanation.type, Text)
+    assert _is_timestamptz(c.created_at)
+    assert "updated_at" not in c
+    for column in c:
+        assert column.nullable is False, column.name
+    for name in (
+        "batch_evaluation_id",
+        "transaction_id",
+        "row_index",
+        "anomaly_category",
+        "severity",
+        "confidence_score",
+        "amount",
+        "counterparty",
+        "transaction_timestamp",
+        "explanation",
+    ):
+        assert c[name].default is None, name
+        assert c[name].server_default is None, name
+
+
+def test_flagged_anomaly_audit_flags_default_to_a_fresh_empty_list() -> None:
+    column = _table(FLAGGED).c.audit_flags
+
+    assert column.default is not None
+    assert column.default.is_callable is True
+    assert _default_arg(column)(None) == []
+    assert column.server_default is not None
+
+
+def test_flagged_anomaly_batch_fk_cascades_on_delete() -> None:
+    fk = _single_fk(_table(FLAGGED).c.batch_evaluation_id)
+
+    assert fk.target_fullname == "transaction_batch_evaluations.id"
+    assert fk.ondelete == "CASCADE"
+
+
+def test_flagged_anomaly_indexes() -> None:
+    table = _table(FLAGGED)
+
+    parent_index = _index(table, "ix_flagged_transaction_anomalies_batch_evaluation_id")
+    assert [col.name for col in parent_index.columns] == ["batch_evaluation_id"]
+    severity_index = _index(table, "ix_flagged_tx_batch_severity")
+    assert [col.name for col in severity_index.columns] == [
+        "batch_evaluation_id",
+        "severity",
+        "row_index",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("constraint", "fragments"),
+    [
+        (
+            "anomaly_category",
+            [
+                "anomaly_category IN ('AMOUNT_OUTLIER', 'DUPLICATE_TRANSACTION', "
+                "'ROUND_NUMBER_SPIKE', 'THRESHOLD_SPLITTING', "
+                "'SUSPICIOUS_DESCRIPTION_OR_INJECTION')"
+            ],
+        ),
+        ("severity", ["severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')"]),
+        ("confidence_score_bounds", ["confidence_score >= 0.0 AND confidence_score <= 1.0"]),
+        ("row_index_positive", ["row_index >= 1"]),
+    ],
+)
+def test_flagged_anomaly_check_constraints(constraint: str, fragments: list[str]) -> None:
+    checks = _check_sql(_table(FLAGGED))
+    name = f"ck_flagged_transaction_anomalies_{constraint}"
+
+    assert name in checks
+    for fragment in fragments:
+        assert fragment in checks[name]
+
+
+def test_flagged_anomaly_has_exactly_the_data_model_check_constraints() -> None:
+    assert len(_check_sql(_table(FLAGGED))) == 4
+
+
+@pytest.mark.parametrize("table_name", [BATCHES, FLAGGED])
+def test_batch_table_identifiers_fit_postgresql(table_name: str) -> None:
+    table = _table(table_name)
+    names = [str(constraint.name) for constraint in table.constraints]
+    names += [str(index.name) for index in table.indexes]
+
+    assert names
+    for name in names:
+        assert len(name) <= POSTGRES_MAX_IDENTIFIER_LENGTH, name
+
+
+def test_batch_evaluation_owns_its_flagged_anomalies() -> None:
+    relationship = inspect(TransactionBatchEvaluation).relationships["anomalies"]
+
+    assert relationship.mapper.class_ is FlaggedTransactionAnomaly
+    assert relationship.uselist is True
+    assert relationship.cascade.delete_orphan is True
+    # ON DELETE CASCADE removes unloaded children; the ORM must not load them to delete them.
+    assert relationship.passive_deletes is True
+
+
+def test_a_new_batch_evaluation_collects_anomalies_in_memory() -> None:
+    batch = TransactionBatchEvaluation(batch_name="Q4 wires", total_transactions=2)
+    anomaly = FlaggedTransactionAnomaly(
+        transaction_id="TXN-001",
+        row_index=1,
+        anomaly_category="AMOUNT_OUTLIER",
+        severity="HIGH",
+        confidence_score=0.85,
+        amount=85000.0,
+        counterparty="Offshore Advisory Ltd",
+        transaction_timestamp="2026-10-15T10:00:00Z",
+        audit_flags=["STATISTICAL_AMOUNT_OUTLIER"],
+        explanation="The amount is far above the rest of the batch.",
+    )
+
+    batch.anomalies.append(anomaly)
+
+    assert batch.anomalies == [anomaly]
+    assert batch.storage_key is None
+    assert batch.completed_at is None
