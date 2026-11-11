@@ -28,12 +28,16 @@ dependencies = [
     "google-cloud-storage>=2.18.0,<4",
     "google-cloud-tasks>=2.16.0,<3",
     "google-auth>=2.35.0,<3",
+    # Feature 004: Vertex AI platform SDK for transaction batch anomaly enrichment.
+    "google-cloud-aiplatform>=1.70.0,<2",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=9.2,<10",
     "pytest-asyncio>=1.4,<2",
+    # Coverage for the CI gate (`pytest --cov=app`).
+    "pytest-cov>=6.0,<7",
     # Keep in lockstep with the ruff rev in .pre-commit-config.yaml.
     "ruff==0.17.3",
     "mypy>=2.4,<3",
@@ -87,6 +91,11 @@ ignore_missing_imports = true
 # `from google.cloud import storage` still fails, as `google.cloud` is a typed namespace.
 [[tool.mypy.overrides]]
 module = ["google.cloud.storage", "google.cloud.storage.*"]
+ignore_missing_imports = true
+
+# Feature 004: neither google-cloud-aiplatform nor vertexai is fully typed.
+[[tool.mypy.overrides]]
+module = ["google.cloud.aiplatform", "google.cloud.aiplatform.*", "vertexai", "vertexai.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
