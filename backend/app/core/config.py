@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL: str = ""
     CLOUD_TASKS_OIDC_AUDIENCE: str = ""
 
+    # --- Feature 004: transaction batch anomaly evaluation ---
+    # POST /api/v1/batches submissions per hour per IP (each may call Vertex AI).
+    BATCH_EVALUATION_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
+
     @model_validator(mode="after")
     def demo_caps_do_not_exceed_standard_caps(self) -> Self:
         # Demo is the restricted tier (domain.md); a larger demo cap is a misconfiguration.

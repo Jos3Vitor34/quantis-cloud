@@ -47,6 +47,7 @@ SETTINGS_ENV_VARS = (
     "CLOUD_TASKS_HANDLER_URL",
     "CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL",
     "CLOUD_TASKS_OIDC_AUDIENCE",
+    "BATCH_EVALUATION_RATE_LIMIT_PER_HOUR",
 )
 
 
@@ -260,6 +261,31 @@ def test_env_example_matches_the_feature_003_defaults() -> None:
         name: str(value).lower() if isinstance(value, bool) else str(value)
         for name, value in FEATURE_003_DEFAULTS.items()
     }
+
+
+# --- Feature 004: transaction batch evaluation rate limit (T002/T003) -------------------------
+
+
+def test_batch_evaluation_rate_limit_defaults_to_ten_per_hour() -> None:
+    assert make_settings().BATCH_EVALUATION_RATE_LIMIT_PER_HOUR == 10
+
+
+def test_batch_evaluation_rate_limit_is_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BATCH_EVALUATION_RATE_LIMIT_PER_HOUR", "3")
+
+    assert make_settings().BATCH_EVALUATION_RATE_LIMIT_PER_HOUR == 3
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_batch_evaluation_rate_limit_must_be_positive(value: int) -> None:
+    with pytest.raises(ValidationError, match="BATCH_EVALUATION_RATE_LIMIT_PER_HOUR"):
+        make_settings(BATCH_EVALUATION_RATE_LIMIT_PER_HOUR=value)
+
+
+def test_env_example_matches_the_batch_evaluation_rate_limit_default() -> None:
+    assert env_example_values()["BATCH_EVALUATION_RATE_LIMIT_PER_HOUR"] == "10"
 
 
 def test_env_example_database_url_uses_ipv4_loopback() -> None:
