@@ -86,3 +86,40 @@ describe("describeError for feature 003 error codes", () => {
     expect(describeError(error)).toBe("Audit job not found.");
   });
 });
+
+describe("describeError for feature 004 error codes", () => {
+  it("says a batch evaluation could not be found", () => {
+    const error = new ApiError(
+      404,
+      "Transaction batch evaluation not found.",
+      "BATCH_EVALUATION_NOT_FOUND",
+    );
+
+    expect(describeError(error)).toBe("This batch evaluation could not be found.");
+  });
+
+  it("names the batch submission limit and the wait", () => {
+    const error = new ApiError(
+      429,
+      "Too many batch evaluations requested. Try again later.",
+      "BATCH_EVALUATION_RATE_LIMITED",
+      1800,
+    );
+
+    expect(describeError(error)).toBe(
+      "You have submitted too many transaction batches. Try again in about 30 minutes.",
+    );
+  });
+
+  it("names the batch submission limit without a Retry-After value", () => {
+    const error = new ApiError(
+      429,
+      "Too many batch evaluations requested. Try again later.",
+      "BATCH_EVALUATION_RATE_LIMITED",
+    );
+
+    expect(describeError(error)).toBe(
+      "You have submitted too many transaction batches. Try again later.",
+    );
+  });
+});

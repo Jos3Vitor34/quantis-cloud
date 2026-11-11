@@ -57,6 +57,8 @@ export type ErrorCode =
   | "AUDIT_JOB_NOT_COMPLETED"
   | "AUDIT_RATE_LIMITED"
   | "AUDIT_REPORT_RATE_LIMITED"
+  | "BATCH_EVALUATION_NOT_FOUND"
+  | "BATCH_EVALUATION_RATE_LIMITED"
   | "VALIDATION_ERROR";
 
 export interface ErrorResponse {
