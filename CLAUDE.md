@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-11 (feature 003 complete; feature 004 Phases 1–2 done: T001–T008). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-12 (feature 003 complete; feature 004 Phases 1–3 done: T001–T013). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T008 ticked, T009–T030 open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
+- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T013 ticked, T014–T030 open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
 - Feature 004 design docs (all in `specs/004-automated-cloud-delivery-anomaly-detection/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/openapi.yaml`.
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
@@ -60,7 +60,24 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-11)
 
-**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008) are implemented (`000d638`..`4a16626`). Next: Phase 3 / US1 (T009–T013: `GET /api/v1/health`, `ci.yml`, `cd.yml`). No reviewer subagent has looked at Phases 1–2, and `agy` has not reviewed them.**
+**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`) and Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`) are implemented. Next: `agy`'s Phase 3 gate (see "Feature 004 (Phase 3), for `agy`" in §8), then Phase 4 / US2 (T014–T017). No reviewer subagent has looked at Phases 1–3, and `agy` has not reviewed them. Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
+
+Feature 004 Phase 3 added:
+- **T009** `tests/contract/test_batch_anomaly_openapi.py` (7): the live 200 against the canonical spec, with and without a bad token, in `local`/`staging`/`production`, in an app where any database access fails the test; the generated operation and `HealthResponse` schema match the spec. Whole-API parity is still T018.
+- **T010** `tests/unit/test_cicd_workflows.py` (26, DB-free): parses both workflows with pyyaml. `workflow()` renames the YAML 1.1 `True` key back to `on`.
+- **T011** `endpoints/health.py`: `GET /api/v1/health` (`getServiceHealth`, tag `system`), mounted first in the router. It reads `get_settings().ENV` and never touches the database.
+- **T012** `.github/workflows/ci.yml`: jobs `secret-scan` (gitleaks, full history), `backend-ci` (`uv sync --frozen --extra dev`, then `uv run --no-sync` for ruff, format, mypy, alembic and `pytest --cov=app`; `postgres:16-alpine` on `127.0.0.1:5432:5432`; a per-run `JWT_SECRET_KEY`) and `frontend-ci` (Node 22).
+- **T013** `.github/workflows/cd.yml`: one job, `deploy`, whose steps run in this order:
+  1. WIF auth (`vars.GCP_PROJECT_NUMBER`, `vars.GCP_PROJECT_ID`), `setup-gcloud`, Docker auth.
+  2. Build and push `quantis-api` and `quantis-web`, tagged with the commit SHA. The web build needs `vars.API_BASE_URL` and fails without it.
+  3. **Migrations**: `alembic upgrade head` runs inside the image just built. Its URL is read from the Secret Manager secret `quantis-migration-database-url`, masked, and refused when the host contains `-pooler`.
+  4. Deploy both services with `--no-traffic --tag=candidate-<sha7>`. The API also gets its runtime service account, 1 GiB, 1 CPU and `ENV=production`.
+  5. Smoke checks on the tagged URLs: `curl --fail --silent --show-error --retry 3 --retry-delay 5 --retry-all-errors --max-time 30`. The API body must say `status "ok"`, `service "quantis-api"`, `environment "production"`.
+  6. `update-traffic --to-latest` for the API, then the web; then the candidate tags are removed.
+  - Workflow-level `concurrency: {group: cd-production, cancel-in-progress: false}`. No GitHub secret is read.
+- `frontend/Dockerfile` takes the build argument `VITE_API_BASE_URL`. Without it the bundle keeps its `http://localhost:8000` default (checked by building the image both ways).
+
+Feature 004 Phase 3 gates: 1827 backend tests pass (1 POSIX-only skip), ruff/format/mypy clean (83 files). Frontend sources are unchanged, so its gates were not re-run. Quickstart Scenario 1, step 1, against live uvicorn: 200 in 3 ms with the documented body.
 
 Feature 004 Phases 1–2 added:
 - **T001**: `google-cloud-aiplatform` (1.165.1) and `pytest-cov` (6.3.0), with a mypy override for `google.cloud.aiplatform` / `vertexai`. The lock moved `protobuf` 7.36.2 → 6.33.6 and `python-dateutil` 4.0.0 → 2.9.0.post0 (capped by the new SDK), and added `google-cloud-bigquery`, `google-cloud-resource-manager`, `docstring-parser`, `six` and `coverage`. Nothing imports the SDK yet. `pytest --cov=app` works on this host.
@@ -481,10 +498,22 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
+- *Feature 004 (Phase 3), for `agy`* (review at the phase gate):
+  - **Migration before the smoke test.** `cd.yml` follows research.md §1.2's order: migrate, deploy the candidate, smoke check, shift traffic. So the schema changes while the previous revision still serves all traffic, and a failed smoke check leaves the database migrated with the old code live. Nothing downgrades it. Every migration must therefore be backward compatible with the revision before it (expand, then contract in a later release). No test or tool enforces that.
+  - **Smoke-check flags.** research.md says `curl --fail --retry 5 --retry-delay 3`. The user's kickoff ruled `--fail --silent --show-error --retry 3 --retry-delay 5 --retry-all-errors`; the builder added `--max-time 30`. With `--retry-all-errors` a 5xx is retried three times before the step fails.
+  - **Migration secret.** `quantis-migration-database-url` is the builder's name. `quantis-deployer` needs `roles/secretmanager.secretAccessor` on it, which plan.md's IAM list does not grant. The URL must be `postgresql+asyncpg://` on Neon's direct host.
+  - **Not provisioned by `cd.yml`:**
+    - Both Cloud Run services must already exist, because `--no-traffic` is refused when a deploy creates a service.
+    - The API's runtime configuration (`DATABASE_URL`, `JWT_SECRET_KEY`, `CORS_ORIGINS`, the GCS and Cloud Tasks settings) is inherited from the previous revision. Only `ENV=production` is set by the workflow.
+    - Repository variables `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER` and `API_BASE_URL`.
+    - Public (unauthenticated) access to both services; the smoke checks send no identity token.
+  - **CD does not wait for CI.** A push to `main` starts both workflows. Only branch protection keeps an unverified commit off `main`.
+  - **Node 22** in `ci.yml`, where research.md says 20: `frontend/package.json` requires `>= 22.12`.
+  - **Unverified:** no run on GitHub yet. In particular the suite has never run on Linux (the POSIX-only test, and `google.cloud.tasks_v2`, which cannot be imported on this host), and the `127.0.0.1:5432:5432` service port form and `astral-sh/setup-uv@v6` inputs were written from memory.
+  - **No coverage threshold** is set; `pytest --cov=app` only reports.
 - *Feature 004 (Phases 1–2), for `agy`* (builder's choices where the spec was silent or could not be followed literally):
   - **CHECK and FK names.** PostgreSQL identifiers are capped at 63 bytes, and `ck_transaction_batch_evaluations_` already uses 33. The volume and exposure checks are named `monetary_volume_non_negative` and `exposure_non_negative` (data-model.md names neither). The anomaly FK is named `fk_flagged_tx_anomalies_batch_evaluation_id`, because the `fk_` convention would give 82 characters.
   - **`default: null`.** `specs/openapi.yaml` documents `TransactionItemInput.category` and `description` without a default, while Pydantic emits `default: null` for `Field(default=None)`. The schema drops it with `json_schema_extra`, so the generated schema matches the spec.
-  - **NaN in the clamping helpers.** The ruled formulas turn NaN into the upper bound (`min(100.0, nan)` is `100.0`), so a NaN score would become 100.0 or 1.0. Nothing passes NaN today. T022's LLM schemas should refuse it (`allow_inf_nan=False`) before clamping.
   - **Relationship added in T005.** T005's column list has no relationship, but T022 requires `selectinload(TransactionBatchEvaluation.anomalies)`.
   - **Not enforced in the database:** `audit_flags` 1–10 items and `explanation` 10–1500 characters (data-model.md lists them; no CHECK is specified, and the public response schema declares no bounds).
   - **Image size.** `google-cloud-aiplatform` and its dependencies are now in the production image (`uv sync --frozen --no-dev`), though the plan's adapter can run on `google-genai` alone.
