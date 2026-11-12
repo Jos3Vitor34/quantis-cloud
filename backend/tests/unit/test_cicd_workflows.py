@@ -1,0 +1,413 @@
+"""Structural checks of the GitHub Actions workflows (feature 004, US1, FR-001 to FR-004).
+
+The workflows cannot run locally, so these tests parse `.github/workflows/ci.yml` and `cd.yml`
+and pin what `research.md` section 1 requires of them: the quality gates, keyless Workload
+Identity Federation, the `--no-traffic` candidate deployment, and a smoke check that stands
+between every candidate and live traffic.
+"""
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+WORKFLOWS_DIR = Path(__file__).resolve().parents[3] / ".github" / "workflows"
+
+SMOKE_CURL_FLAGS = (
+    "--fail",
+    "--silent",
+    "--show-error",
+    "--retry 3",
+    "--retry-delay 5",
+    "--retry-all-errors",
+)
+STATIC_CREDENTIAL_MARKERS = (
+    "credentials_json",
+    "GCP_SA_KEY",
+    "service_account_key",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "private_key",
+    "gcloud auth activate-service-account",
+    "--key-file",
+)
+
+
+def workflow_text(name: str) -> str:
+    path = WORKFLOWS_DIR / name
+    assert path.is_file(), f".github/workflows/{name} does not exist"
+    return path.read_text(encoding="utf-8")
+
+
+def workflow(name: str) -> dict[str, Any]:
+    loaded = yaml.safe_load(workflow_text(name))
+    assert isinstance(loaded, dict)
+    # YAML 1.1 reads the bare key `on` as the boolean True.
+    return {("on" if key is True else key): value for key, value in loaded.items()}
+
+
+def triggers(document: dict[str, Any]) -> dict[str, Any]:
+    value = document["on"]
+    assert isinstance(value, dict), "the workflow must declare its triggers as a mapping"
+    return value
+
+
+def steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(job["steps"])
+
+
+def all_steps(document: dict[str, Any]) -> list[dict[str, Any]]:
+    return [step for job in document["jobs"].values() for step in steps(job)]
+
+
+def commands(script: str) -> list[str]:
+    """The shell commands of a `run` script, with line continuations joined."""
+    joined = re.sub(r"\\\r?\n\s*", " ", script)
+    return [line.strip() for line in joined.splitlines() if line.strip()]
+
+
+def step_commands(step: dict[str, Any]) -> list[str]:
+    return commands(step.get("run", ""))
+
+
+def job_commands(job: dict[str, Any]) -> list[str]:
+    return [command for step in steps(job) for command in step_commands(step)]
+
+
+def position(lines: list[str], fragment: str) -> int:
+    """Index of the first command containing `fragment`."""
+    for index, line in enumerate(lines):
+        if fragment in line:
+            return index
+    raise AssertionError(f"no command contains {fragment!r}")
+
+
+def step_index(job: dict[str, Any], fragment: str, *, last: bool = False) -> int:
+    matches = [
+        index
+        for index, step in enumerate(steps(job))
+        if any(fragment in command for command in step_commands(step))
+    ]
+    assert matches, f"no step runs {fragment!r}"
+    return matches[-1] if last else matches[0]
+
+
+def working_directory(job: dict[str, Any]) -> str | None:
+    value = job.get("defaults", {}).get("run", {}).get("working-directory")
+    return value if isinstance(value, str) else None
+
+
+# --- ci.yml -----------------------------------------------------------------------------------
+
+
+def test_ci_runs_on_pull_requests_to_main_and_on_pushes() -> None:
+    on = triggers(workflow("ci.yml"))
+
+    assert on["pull_request"]["branches"] == ["main"]
+    assert "push" in on
+
+
+def test_ci_cancels_superseded_runs_of_the_same_ref() -> None:
+    concurrency = workflow("ci.yml")["concurrency"]
+
+    assert concurrency["cancel-in-progress"] is True
+    assert "github.ref" in concurrency["group"]
+
+
+def test_ci_token_is_read_only() -> None:
+    assert workflow("ci.yml")["permissions"] == {"contents": "read"}
+
+
+def test_ci_scans_the_full_history_for_secrets_with_gitleaks() -> None:
+    jobs = workflow("ci.yml")["jobs"]
+    scanning = [
+        job
+        for job in jobs.values()
+        if any(step.get("uses") == "gitleaks/gitleaks-action@v2" for step in steps(job))
+    ]
+    assert len(scanning) == 1, "exactly one job must run gitleaks/gitleaks-action@v2"
+
+    checkout = next(
+        step for step in steps(scanning[0]) if step.get("uses", "").startswith("actions/checkout@")
+    )
+    # A shallow clone would hide every commit but the last from the scan.
+    assert checkout["with"]["fetch-depth"] == 0
+
+
+def test_ci_backend_job_provisions_postgres_16_on_ipv4_loopback() -> None:
+    backend = workflow("ci.yml")["jobs"]["backend-ci"]
+    postgres = backend["services"]["postgres"]
+
+    assert postgres["image"] == "postgres:16-alpine"
+    assert postgres["ports"] == ["127.0.0.1:5432:5432"]
+    assert "pg_isready" in postgres["options"]
+    assert "@127.0.0.1:5432/" in backend["env"]["DATABASE_URL"]
+    assert backend["env"]["DATABASE_URL"].startswith("postgresql+asyncpg://")
+    assert backend["env"]["ENV"] == "local"
+
+
+def test_ci_backend_job_runs_every_gate_in_order_from_the_backend_directory() -> None:
+    backend = workflow("ci.yml")["jobs"]["backend-ci"]
+    lines = job_commands(backend)
+
+    assert working_directory(backend) == "backend"
+    order = [
+        position(lines, fragment)
+        for fragment in (
+            "uv sync --frozen --extra dev",
+            "ruff check .",
+            "ruff format --check .",
+            "mypy app tests",
+            "alembic upgrade head",
+            "pytest --cov=app",
+        )
+    ]
+    assert order == sorted(order)
+    assert len(set(order)) == len(order)
+
+
+def test_ci_backend_job_uses_python_3_12() -> None:
+    backend = workflow("ci.yml")["jobs"]["backend-ci"]
+    setup_uv = next(
+        step for step in steps(backend) if step.get("uses", "").startswith("astral-sh/setup-uv@")
+    )
+
+    assert str(setup_uv["with"]["python-version"]) == "3.12"
+
+
+def test_ci_does_not_commit_a_jwt_secret() -> None:
+    backend = workflow("ci.yml")["jobs"]["backend-ci"]
+
+    assert "JWT_SECRET_KEY" not in backend.get("env", {})
+    assert not any("JWT_SECRET_KEY" in step.get("env", {}) for step in steps(backend))
+    # Generated per run instead.
+    assert any(
+        "JWT_SECRET_KEY=" in command and "GITHUB_ENV" in command
+        for command in job_commands(backend)
+    )
+
+
+def test_ci_frontend_job_runs_every_gate_in_order_from_the_frontend_directory() -> None:
+    frontend = workflow("ci.yml")["jobs"]["frontend-ci"]
+    lines = job_commands(frontend)
+
+    assert working_directory(frontend) == "frontend"
+    order = [
+        lines.index(command)
+        for command in (
+            "npm ci",
+            "npm run lint",
+            "npx tsc --noEmit",
+            "npx vitest run",
+            "npm run build",
+        )
+    ]
+    assert order == sorted(order)
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "cd.yml"])
+def test_no_step_or_job_may_fail_silently(name: str) -> None:
+    document = workflow(name)
+
+    for job_id, job in document["jobs"].items():
+        assert "continue-on-error" not in job, f"job {job_id} tolerates failure"
+        for step in steps(job):
+            assert "continue-on-error" not in step, f"a step of {job_id} tolerates failure"
+            assert "|| true" not in step.get("run", ""), f"a step of {job_id} swallows errors"
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "cd.yml"])
+def test_every_action_is_pinned_to_a_version(name: str) -> None:
+    used = [step["uses"] for step in all_steps(workflow(name)) if "uses" in step]
+
+    assert used
+    for reference in used:
+        assert re.fullmatch(r"[\w.-]+/[\w./-]+@[\w.-]+", reference), reference
+        assert not reference.endswith(("@main", "@master"))
+
+
+# --- cd.yml -----------------------------------------------------------------------------------
+
+
+def deploy_job() -> dict[str, Any]:
+    jobs = workflow("cd.yml")["jobs"]
+    # One job: a later step cannot run unless every earlier step succeeded.
+    assert list(jobs) == ["deploy"]
+    job = jobs["deploy"]
+    assert isinstance(job, dict)
+    return job
+
+
+def test_cd_runs_on_pushes_to_main_and_manual_dispatch_only() -> None:
+    on = triggers(workflow("cd.yml"))
+
+    assert set(on) == {"push", "workflow_dispatch"}
+    assert on["push"] == {"branches": ["main"]}
+
+
+def test_cd_serializes_deployments_without_cancelling_a_running_one() -> None:
+    assert workflow("cd.yml")["concurrency"] == {
+        "group": "cd-production",
+        "cancel-in-progress": False,
+    }
+
+
+def test_cd_permissions_are_exactly_contents_read_and_id_token_write() -> None:
+    document = workflow("cd.yml")
+
+    assert document["permissions"] == {"contents": "read", "id-token": "write"}
+    assert "permissions" not in document["jobs"]["deploy"]
+
+
+def test_cd_authenticates_with_workload_identity_federation() -> None:
+    auth_steps = [
+        step
+        for step in steps(deploy_job())
+        if step.get("uses", "").startswith("google-github-actions/auth@")
+    ]
+    assert len(auth_steps) == 1
+    auth = auth_steps[0]
+
+    assert auth["uses"] == "google-github-actions/auth@v2"
+    assert set(auth["with"]) == {"workload_identity_provider", "service_account"}
+    assert re.fullmatch(
+        r"projects/\$\{\{ vars\.GCP_PROJECT_NUMBER \}\}/locations/global"
+        r"/workloadIdentityPools/github-pool/providers/github-provider",
+        auth["with"]["workload_identity_provider"],
+    )
+    assert auth["with"]["service_account"] == (
+        "quantis-deployer@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com"
+    )
+
+
+def test_cd_holds_no_static_cloud_credentials() -> None:
+    text = workflow_text("cd.yml")
+
+    for marker in STATIC_CREDENTIAL_MARKERS:
+        assert marker not in text, f"cd.yml mentions {marker}"
+    # FR-003: nothing is read from GitHub Secrets; every credential comes through WIF.
+    assert "secrets." not in text
+
+
+def test_cd_builds_and_pushes_both_images_tagged_with_the_commit() -> None:
+    document = workflow("cd.yml")
+    lines = job_commands(deploy_job())
+    env = document["env"]
+
+    assert env["REGISTRY"] == ("us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/quantis-repo")
+    assert env["API_IMAGE"] == "${{ env.REGISTRY }}/quantis-api:${{ github.sha }}"
+    assert env["WEB_IMAGE"] == "${{ env.REGISTRY }}/quantis-web:${{ github.sha }}"
+    assert any("gcloud auth configure-docker us-central1-docker.pkg.dev" in c for c in lines)
+
+    builds = [command for command in lines if command.startswith("docker build")]
+    assert len(builds) == 2
+    assert any('"$API_IMAGE"' in c and c.endswith(" backend") for c in builds)
+    assert any('"$WEB_IMAGE"' in c and c.endswith(" frontend") for c in builds)
+    pushes = [command for command in lines if command.startswith("docker push")]
+    assert pushes == ['docker push "$API_IMAGE"', 'docker push "$WEB_IMAGE"']
+
+
+def test_cd_deploys_both_services_as_untrafficked_tagged_candidates() -> None:
+    deploys = [c for c in job_commands(deploy_job()) if c.startswith("gcloud run deploy")]
+
+    assert [command.split()[3] for command in deploys] == ["quantis-api", "quantis-web"]
+    for command in deploys:
+        flags = command.split()
+        assert "--region=us-central1" in flags
+        assert "--min-instances=0" in flags
+        assert "--max-instances=2" in flags
+        assert "--no-traffic" in flags
+        assert '--tag="$CANDIDATE_TAG"' in flags
+        assert any(flag.startswith("--image=") for flag in flags)
+    assert '--image="$API_IMAGE"' in deploys[0]
+    assert '--image="$WEB_IMAGE"' in deploys[1]
+
+
+def test_cd_candidate_tag_is_derived_from_the_short_commit_sha() -> None:
+    lines = job_commands(deploy_job())
+
+    assert any("CANDIDATE_TAG=candidate-${GITHUB_SHA::7}" in command for command in lines)
+
+
+def test_cd_migrates_with_a_dedicated_direct_connection_secret() -> None:
+    job = deploy_job()
+    migrate = steps(job)[step_index(job, "alembic upgrade head")]
+    script = migrate["run"]
+
+    # A dedicated Secret Manager secret, not the runtime (possibly pooled) DATABASE_URL.
+    assert workflow("cd.yml")["env"]["MIGRATION_DATABASE_URL_SECRET"] == (
+        "quantis-migration-database-url"
+    )
+    assert 'gcloud secrets versions access latest --secret="$MIGRATION_DATABASE_URL_SECRET"' in (
+        script
+    )
+    # The value is masked before anything else can print it, and never leaves the step.
+    assert script.index("::add-mask::") < script.index("alembic upgrade head")
+    assert "GITHUB_ENV" not in script
+    assert "GITHUB_OUTPUT" not in script
+    # Neon's pooled endpoint (PgBouncer, transaction mode) is refused for DDL.
+    assert "-pooler" in script
+    assert script.index("-pooler") < script.index("alembic upgrade head")
+    # The migrations that run are the ones inside the image being deployed.
+    assert any(
+        "docker run" in command and '"$API_IMAGE"' in command and "alembic upgrade head" in command
+        for command in commands(script)
+    )
+
+
+def test_cd_smoke_checks_are_strict_and_bounded() -> None:
+    curls = [c for c in job_commands(deploy_job()) if re.search(r"(^|[\s(|])curl\s", c)]
+
+    assert len(curls) == 2, "one smoke check per service"
+    for command in curls:
+        for flag in SMOKE_CURL_FLAGS:
+            assert flag in command, f"{flag} is missing from: {command}"
+        assert "--max-time" in command
+    assert '"$API_CANDIDATE_URL/api/v1/health"' in curls[0]
+    assert '.status == "ok"' in curls[0]
+    assert '"$WEB_CANDIDATE_URL/"' in curls[1]
+
+
+def test_cd_steps_run_under_bash_with_pipefail() -> None:
+    # `shell: bash` makes Actions run `bash -eo pipefail`, so `curl ... | jq` fails with curl.
+    assert workflow("cd.yml")["defaults"]["run"]["shell"] == "bash"
+
+
+def test_cd_shifts_traffic_only_after_the_smoke_checks() -> None:
+    job = deploy_job()
+    migrate = step_index(job, "alembic upgrade head")
+    first_deploy = step_index(job, "gcloud run deploy")
+    last_deploy = step_index(job, "gcloud run deploy", last=True)
+    first_smoke = step_index(job, "curl ")
+    last_smoke = step_index(job, "curl ", last=True)
+    first_shift = step_index(job, "gcloud run services update-traffic")
+
+    assert migrate < first_deploy <= last_deploy < first_smoke <= last_smoke < first_shift
+
+    shifts = [
+        command
+        for command in job_commands(job)
+        if command.startswith("gcloud run services update-traffic") and "--to-latest" in command
+    ]
+    assert [command.split()[4] for command in shifts] == ["quantis-api", "quantis-web"]
+    for command in shifts:
+        assert "--region=us-central1" in command.split()
+
+
+def test_cd_failed_smoke_check_leaves_traffic_on_the_previous_revision() -> None:
+    job = deploy_job()
+    job_steps = steps(job)
+    first_smoke = step_index(job, "curl ")
+
+    # No step from the smoke check onwards may run after a failure, so `update-traffic` is
+    # unreachable unless every smoke check passed.
+    for step in job_steps[first_smoke:]:
+        assert "if" not in step, f"step {step.get('name')!r} is conditional"
+    # And nothing before it sends traffic to the candidate.
+    for step in job_steps[:first_smoke]:
+        for command in step_commands(step):
+            assert "update-traffic" not in command
+            assert "--to-latest" not in command
+            if command.startswith("gcloud run deploy"):
+                assert "--no-traffic" in command.split()
