@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-12 (feature 003 complete; feature 004 Phases 1–3 done: T001–T013). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-12 (feature 003 complete; feature 004 Phases 1–4 done: T001–T017). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T013 ticked, T014–T030 open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
+- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T017 ticked, T018–T030 open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
 - Feature 004 design docs (all in `specs/004-automated-cloud-delivery-anomaly-detection/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/openapi.yaml`.
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
@@ -58,9 +58,23 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
   - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
   - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
-## 6. Current Project State (as of 2026-11-11)
+## 6. Current Project State (as of 2026-11-12)
 
-**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`) and Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`) are implemented. Next: `agy`'s Phase 3 gate (see "Feature 004 (Phase 3), for `agy`" in §8), then Phase 4 / US2 (T014–T017). No reviewer subagent has looked at Phases 1–3, and `agy` has not reviewed them. Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
+**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`), Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`) and Phase 4 / US2 (T014–T017, `0626906`..`32e739a`) are implemented. `agy` approved Phase 3 on 2026-11-12 (0 blockers, 1 warning, fixed in `93d8cff`). Next: `agy`'s Phase 4 gate (see "Feature 004 (Phase 4), for `agy`" in §8), then Phase 5 / US3 (T018–T026). No reviewer subagent has looked at Phases 1–3. Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
+
+Feature 004 Phase 4 added:
+- **Phase 3 warning** (`93d8cff`): `ci.yml` grants `pull-requests: read` beside `contents: read`, because `gitleaks-action@v2` lists a pull request's commits. Unverified until a run on GitHub.
+- **T014** `tests/contract/test_batch_anomaly_openapi.py` (+11): `executeBatchEvaluationTask` live, with Google's ID token check monkeypatched: 200 `MessageResponse`; 401 for no token, a forged token, `Basic`, a Quantis access token and a blank OIDC configuration; 422. The route must call the worker with `raise_on_claim_error=True`, and a worker error must leave the route (review fix). The generated operation matches the spec (parameters, response codes and schemas; not prose).
+- **T015** `tests/unit/test_cloud_tasks_and_gcs.py` (+20, DB-free): the batch key, the key pattern, the JSON media type, the local and fake-GCS round trips, and both dispatchers' `dispatch_batch_evaluation`.
+- **T016** `storage_service`: `batch_key(batch_id)` is `{batch_id}.batch.json`; `_KEY_PATTERN` admits it; `_media_type` returns `application/json` for `.json` keys.
+- **T017**:
+  - `task_dispatcher`: `BATCH_TASK_PATH_TEMPLATE` and `dispatch_batch_evaluation` on the protocol and both dispatchers. `CloudTasksDispatcher._create_task` and `_create_batch_task` share `_enqueue(path)`, which keeps the plain-dict request and the lazy `tasks_v2` import.
+  - `endpoints/tasks.py`: `POST /api/v1/internal/tasks/batch-evaluations/{batch_id}` (`executeBatchEvaluationTask`), guarded by `verify_cloud_tasks_oidc_token`.
+  - `services/batch_anomaly_service.py` is new and holds only a **placeholder** `process_batch_evaluation` (see §8). T022 replaces its body.
+
+Phase 4 was reviewed by a reviewer subagent (`b9c36ca..32e739a`): nothing critical or important. Two test fixes followed (a worker-error test; a fixture that no longer calls `monkeypatch.undo()`); the remaining minors are in §8.
+
+Feature 004 Phase 4 gates: 1858 backend tests pass (1 POSIX-only skip), ruff/format (89 files) and mypy (84 files) clean. The Red commits `0626906` and `e9a8f5f` fail on their own by design. Frontend sources are unchanged, so its gates were not re-run. The new tests were mutation-checked (7 mutations, all caught). The route was exercised through the ASGI test client only, not against live uvicorn.
 
 Feature 004 Phase 3 added:
 - **T009** `tests/contract/test_batch_anomaly_openapi.py` (7): the live 200 against the canonical spec, with and without a bad token, in `local`/`staging`/`production`, in an app where any database access fails the test; the generated operation and `HealthResponse` schema match the spec. Whole-API parity is still T018.
@@ -498,7 +512,21 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
-- *Feature 004 (Phase 3), for `agy`* (review at the phase gate):
+- *Feature 004 (Phase 4), for `agy`* (review at the phase gate):
+  - **Placeholder worker.** T017 must call `batch_anomaly_service.process_batch_evaluation`, but tasks.md creates that module in T022 (Phase 5). With the user's approval, T017 added `backend/app/services/batch_anomaly_service.py` holding only `async def process_batch_evaluation(batch_id: uuid.UUID, *, raise_on_claim_error: bool = False) -> None`.
+    - It evaluates nothing. It logs one WARNING per call with `extra` fields `event="batch_evaluation_placeholder_noop"`, `batch_id`, `raise_on_claim_error`, `placeholder_task="T017"` and `implemented_by_task="T022"`.
+    - So the worker route answers 200 for every verified delivery, and `LocalTaskDispatcher.dispatch_batch_evaluation` schedules a no-op. Nothing can create a batch before `POST /api/v1/batches` (T023), so no batch is left unprocessed.
+    - The default is `False`, as T022's task text says. The user's Phase 4 note wrote `= True` and also asked for T022's exact signature; the two disagree, and the builder followed tasks.md. The route passes `raise_on_claim_error=True` explicitly either way.
+    - T022 must replace the body and remove the placeholder log. No test pins the log.
+  - **For T022/T023 (from the Phase 4 review):**
+    - The placeholder acknowledges deliveries (200) without running anything. T022 must land before T023 makes batches creatable, or `sync=false` batches would stay PENDING.
+    - `task_dispatcher` and `endpoints/tasks.py` import `batch_anomaly_service` at module level. T022 must import the Vertex SDK lazily, and must not import `task_dispatcher` from the service (a cycle); dispatch belongs in the endpoint, as in `audits.py`.
+    - T022 must keep "unknown batch id answers 200"; the contract test only passes today because the placeholder ignores its input.
+    - `RecordingDispatcher` and `FailingDispatcher` in `test_reporting_and_export_endpoints.py` implement only `dispatch_audit_job`, so they no longer satisfy `TaskDispatcher`. They still work through `dependency_overrides`; T023's tests need the batch method on them.
+  - **CI permission scope.** `pull-requests: read` is workflow-wide, as `agy`'s warning specified. Only `secret-scan` needs it; job-level permissions would be tighter.
+  - **Shared queue.** Batch tasks go to the same `CLOUD_TASKS_QUEUE_PATH`, service account and audience as audit tasks; the spec defines no separate queue.
+  - **Unverified:** as for audits, only a fake client sees the batch task request; the real `CreateTaskRequest` is never built on this host.
+- *Feature 004 (Phase 3), for `agy`* (`agy` approved Phase 3 on 2026-11-12; these stay open as deployment notes):
   - **Migration before the smoke test.** `cd.yml` follows research.md §1.2's order: migrate, deploy the candidate, smoke check, shift traffic. So the schema changes while the previous revision still serves all traffic, and a failed smoke check leaves the database migrated with the old code live. Nothing downgrades it. Every migration must therefore be backward compatible with the revision before it (expand, then contract in a later release). No test or tool enforces that.
   - **Smoke-check flags.** research.md says `curl --fail --retry 5 --retry-delay 3`. The user's kickoff ruled `--fail --silent --show-error --retry 3 --retry-delay 5 --retry-all-errors`; the builder added `--max-time 30`. With `--retry-all-errors` a 5xx is retried three times before the step fails.
   - **Migration secret.** `quantis-migration-database-url` is the builder's name. `quantis-deployer` needs `roles/secretmanager.secretAccessor` on it, which plan.md's IAM list does not grant. The URL must be `postgresql+asyncpg://` on Neon's direct host.
