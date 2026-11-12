@@ -112,7 +112,9 @@ class TransactionBatchEvaluation(TimestampMixin, Base):
     # Async code must load this eagerly (`selectinload`). Unloaded children of a deleted batch
     # are left to ON DELETE CASCADE.
     anomalies: Mapped[list["FlaggedTransactionAnomaly"]] = relationship(
-        cascade="all, delete-orphan", passive_deletes=True
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="FlaggedTransactionAnomaly.row_index",
     )
 
 

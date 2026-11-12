@@ -583,3 +583,11 @@ def test_a_new_batch_evaluation_collects_anomalies_in_memory() -> None:
     assert batch.anomalies == [anomaly]
     assert batch.storage_key is None
     assert batch.completed_at is None
+
+
+def test_batch_evaluation_loads_its_anomalies_in_row_order() -> None:
+    relationship = inspect(TransactionBatchEvaluation).relationships["anomalies"]
+
+    assert relationship.order_by is not False
+    assert [column.name for column in relationship.order_by] == ["row_index"]
+    assert all(column.table.name == FLAGGED for column in relationship.order_by)
