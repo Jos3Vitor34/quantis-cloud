@@ -12,7 +12,7 @@ The public batch operations and whole-API parity arrive with T018.
 """
 
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -183,7 +183,8 @@ def assert_task_conforms(response: httpx.Response) -> None:
 
 
 @pytest.fixture
-def cloud_tasks_oidc(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def cloud_tasks_oidc(monkeypatch: pytest.MonkeyPatch) -> None:
+    # conftest's autouse settings fixture clears the settings cache again at teardown.
     monkeypatch.setenv("CLOUD_TASKS_OIDC_AUDIENCE", OIDC_AUDIENCE)
     monkeypatch.setenv("CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL", TASKS_SERVICE_ACCOUNT)
     get_settings.cache_clear()
@@ -199,10 +200,6 @@ def cloud_tasks_oidc(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         }
 
     monkeypatch.setattr(id_token, "verify_oauth2_token", verify)
-    yield
-    # The cached settings hold this test's OIDC configuration; the next test must not see it.
-    monkeypatch.undo()
-    get_settings.cache_clear()
 
 
 def test_spec_declares_the_batch_task_as_a_bearer_guarded_tasks_operation() -> None:
@@ -242,6 +239,23 @@ async def test_a_verified_batch_task_delivery_runs_the_worker_so_that_claim_erro
     assert response.status_code == 200
     # A claim that could not run must raise (a 500), so Cloud Tasks redelivers the task.
     assert calls == [(UNKNOWN_BATCH_ID, True)]
+
+
+@pytest.mark.usefixtures("cloud_tasks_oidc")
+async def test_a_worker_error_is_not_acknowledged_as_processed(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import batch_anomaly_service
+
+    async def worker(batch_id: uuid.UUID, *, raise_on_claim_error: bool = False) -> None:
+        raise RuntimeError("claim failed: database unreachable")
+
+    monkeypatch.setattr(batch_anomaly_service, "process_batch_evaluation", worker)
+
+    # The error must leave the route (a 500 in production), so Cloud Tasks redelivers the task;
+    # the ASGI test transport re-raises it instead of rendering the 500.
+    with pytest.raises(RuntimeError, match="claim failed"):
+        await client.post(batch_task_url(UNKNOWN_BATCH_ID), headers=OIDC_HEADERS)
 
 
 @pytest.mark.usefixtures("cloud_tasks_oidc")
