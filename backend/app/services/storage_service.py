@@ -1,9 +1,9 @@
-"""Where validated uploads wait for the background audit, and where exports are cached.
+"""Where uploads and batch payloads wait for their worker, and where exports are cached.
 
 `ENV=local` keeps them under `LOCAL_UPLOAD_DIR`; staging/production use the `GCS_UPLOAD_BUCKET`
 bucket (research.md section 4), whose objects are only ever handed out as short-lived V4 signed
-URLs. Object keys are always server-generated from the job id (`upload_key`, `export_key`), never
-from the client's filename.
+URLs. Object keys are always server-generated from the job or batch id (`upload_key`,
+`export_key`, `batch_key`), never from the client's filename.
 """
 
 import asyncio
@@ -28,7 +28,7 @@ from app.core.config import Settings
 from app.models.audit_job import AuditFileFormat
 
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-_KEY_PATTERN = re.compile(rf"{_UUID}\.(csv|xlsx|export\.xlsx)")
+_KEY_PATTERN = re.compile(rf"{_UUID}\.(csv|xlsx|export\.xlsx|batch\.json)")
 
 
 def upload_key(job_id: uuid.UUID, file_format: AuditFileFormat) -> str:
@@ -38,6 +38,11 @@ def upload_key(job_id: uuid.UUID, file_format: AuditFileFormat) -> str:
 def export_key(job_id: uuid.UUID) -> str:
     """Where the job's highlighted Excel workbook is cached (feature 003)."""
     return f"{job_id}.export.xlsx"
+
+
+def batch_key(batch_id: uuid.UUID) -> str:
+    """Where a transaction batch's JSON payload waits for its evaluation (feature 004)."""
+    return f"{batch_id}.batch.json"
 
 
 def _check_key(key: str) -> str:
@@ -121,6 +126,8 @@ def _check_download_filename(filename: str) -> str:
 
 
 def _media_type(key: str) -> str:
+    if key.endswith(".json"):
+        return "application/json"
     return "text/csv" if key.endswith(".csv") else _XLSX_MEDIA_TYPE
 
 
