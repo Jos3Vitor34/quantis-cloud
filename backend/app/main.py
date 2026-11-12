@@ -14,6 +14,7 @@ from app.core.database import get_engine
 from app.core.exceptions import AuthError, ErrorCode
 from app.core.rate_limit import (
     AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
+    BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS,
     DEMO_RATE_LIMIT_WINDOW_SECONDS,
     EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
@@ -115,6 +116,11 @@ def create_app() -> FastAPI:
     app.state.executive_report_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.AUDIT_REPORT_RATE_LIMIT_PER_HOUR,
         window_seconds=EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    # Feature 004: transaction batch submissions (POST /batches), 10/hour/IP by default.
+    app.state.batch_evaluation_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.BATCH_EVALUATION_RATE_LIMIT_PER_HOUR,
+        window_seconds=BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS,
     )
 
     # Added before CORS so CORS stays outermost and its headers reach the guard's 413 too.

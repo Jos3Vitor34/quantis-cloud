@@ -14,6 +14,7 @@ REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600
 LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60
 AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS = 3600
 EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS = 3600
+BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS = 3600
 # Bounds memory against rotating (spoofed) client IPs: each key is a 64-char digest plus a deque.
 DEFAULT_MAX_KEYS = 10_000
 UNKNOWN_CLIENT = "unknown"
@@ -182,3 +183,15 @@ def check_executive_report_rate_limit(request: Request) -> None:
 def refund_executive_report_rate_limit(request: Request) -> None:
     """Give the generation back when another request cached the report while this one waited."""
     request.app.state.executive_report_rate_limiter.refund(_client_key(request))
+
+
+def enforce_batch_evaluation_rate_limit(request: Request) -> None:
+    """Dependency for `POST /batches` (feature 004): every submission counts, synchronous or
+    queued, valid or not, because each valid one may reach Vertex AI.
+    """
+    _enforce(
+        request,
+        request.app.state.batch_evaluation_rate_limiter,
+        error_code=ErrorCode.BATCH_EVALUATION_RATE_LIMITED,
+        detail="Too many transaction batch submissions. Try again later.",
+    )
