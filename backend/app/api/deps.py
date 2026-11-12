@@ -56,3 +56,8 @@ def get_upload_storage() -> StorageProvider:
 def get_audit_task_dispatcher() -> TaskDispatcher:
     """How uploads reach the audit worker: background tasks locally, Cloud Tasks when deployed."""
     return get_task_dispatcher(get_settings())
+
+
+def get_batch_task_dispatcher() -> TaskDispatcher:
+    """How queued transaction batches (`sync=false`) reach their worker; same queue as audits."""
+    return get_task_dispatcher(get_settings())
