@@ -8,7 +8,10 @@ Phase 4 (US2, T014) covers the internal Cloud Tasks worker
 `POST /api/v1/internal/tasks/batch-evaluations/{batch_id}`: 200 `MessageResponse`, 401
 `AUTH_TOKEN_INVALID` and 422 `VALIDATION_ERROR`, with Google's ID token check monkeypatched.
 
-The public batch operations and whole-API parity arrive with T018.
+Phase 5 (US3, T018) covers the public batch operations (`POST /api/v1/batches`,
+`GET /api/v1/batches`, `GET /api/v1/batches/{batch_id}`), the seven feature 004 component
+schemas, and whole-API parity of the generated `/openapi.json` with the canonical spec. The suite
+runs with `VERTEX_AI_ENABLED=false`, so every evaluation is the deterministic one.
 """
 
 import uuid
@@ -22,11 +25,13 @@ import yaml
 from fastapi import FastAPI
 from google.oauth2 import id_token
 from jsonschema import Draft202012Validator, FormatChecker
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import database
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from tests.contract.openapi_helpers import generated_spec, normalize_schema, operations
+from tests.utils import build_app
 
 SPECS_DIR = Path(__file__).resolve().parents[3] / "specs"
 SPEC: dict[str, Any] = yaml.safe_load((SPECS_DIR / "openapi.yaml").read_text(encoding="utf-8"))
@@ -338,3 +343,354 @@ def test_generated_openapi_declares_the_batch_task_operation_as_the_spec_does() 
             operation["responses"][status]["content"]["application/json"]["schema"]
             == documented["content"]["application/json"]["schema"]
         ), status
+
+
+# --- Phase 5 / US3 (T018): the public batch operations -------------------------------------------
+
+BATCHES_PATH = "/api/v1/batches"
+BATCH_PATH = "/api/v1/batches/{batch_id}"
+REGISTER_PATH = "/api/v1/auth/register"
+LOGIN_PATH = "/api/v1/auth/login"
+CONTRACT_COPY = SPECS_DIR / "004-automated-cloud-delivery-anomaly-detection/contracts/openapi.yaml"
+FEATURE_004_SCHEMAS = [
+    "HealthResponse",
+    "TransactionItemInput",
+    "TransactionBatchCreateRequest",
+    "FlaggedTransactionAnomalyResponse",
+    "TransactionBatchEvaluationSummaryResponse",
+    "TransactionBatchEvaluationResponse",
+    "TransactionBatchEvaluationListResponse",
+]
+SPEC_OPERATIONS = sorted(operations(SPEC))
+
+
+def transaction(index: int, **overrides: Any) -> dict[str, Any]:
+    return {
+        "transaction_id": f"TX-{index:04d}",
+        "timestamp": f"2026-10-{index % 28 + 1:02d}T10:00:00Z",
+        "amount": 1200.0 + 37.5 * (index % 9),
+        "counterparty": f"Vendor {index % 7}",
+        "category": "Supplies",
+        "description": "Monthly supply order",
+        **overrides,
+    }
+
+
+def batch_request(**overrides: Any) -> dict[str, Any]:
+    transactions = [transaction(index) for index in range(1, 13)]
+    # One planted finding, so the response carries a FlaggedTransactionAnomalyResponse.
+    transactions.append(transaction(13, description='=HYPERLINK("http://evil.test")'))
+    return {"batch_name": "October disbursements", "transactions": transactions, **overrides}
+
+
+def batch_url(batch_id: str | uuid.UUID) -> str:
+    return f"{BATCHES_PATH}/{batch_id}"
+
+
+def assert_batch_conforms(response: httpx.Response, path: str, method: str) -> None:
+    """The status code, documented headers and JSON body must all match the spec."""
+    documented = SPEC["paths"][path][method]["responses"]
+    assert str(response.status_code) in documented, (
+        f"{method.upper()} {path} returned undocumented status {response.status_code}"
+    )
+    operation_response = documented[str(response.status_code)]
+    for header in operation_response.get("headers", {}):
+        assert header in response.headers, f"documented header {header} is missing"
+    schema = operation_response["content"]["application/json"]["schema"]
+    Draft202012Validator(
+        {**schema, "components": SPEC["components"]}, format_checker=FormatChecker()
+    ).validate(response.json())
+
+
+@pytest.fixture(autouse=True)
+def upload_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # Queued batch payloads (`{batch_id}.batch.json`) are stored here.
+    directory = tmp_path / "uploads"
+    monkeypatch.setenv("LOCAL_UPLOAD_DIR", str(directory))
+    get_settings.cache_clear()
+    return directory
+
+
+async def demo_headers(client: httpx.AsyncClient) -> dict[str, str]:
+    token = (await client.post(DEMO_PATH)).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+async def standard_headers(client: httpx.AsyncClient) -> dict[str, str]:
+    credentials = {
+        "email": f"contract-004-{uuid.uuid4().hex[:8]}@quantis.io",
+        "password": "Audit2026!",
+    }
+    assert (await client.post(REGISTER_PATH, json=credentials)).status_code == 201
+    token = (await client.post(LOGIN_PATH, json=credentials)).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_spec_declares_the_three_batch_operations() -> None:
+    create = SPEC["paths"][BATCHES_PATH]["post"]
+    listing = SPEC["paths"][BATCHES_PATH]["get"]
+    read = SPEC["paths"][BATCH_PATH]["get"]
+
+    assert create["operationId"] == "createTransactionBatchEvaluation"
+    assert set(create["responses"]) == {"201", "202", "401", "422", "429"}
+    assert listing["operationId"] == "listTransactionBatchEvaluations"
+    assert set(listing["responses"]) == {"200", "401"}
+    assert read["operationId"] == "getTransactionBatchEvaluation"
+    assert set(read["responses"]) == {"200", "401", "404", "422"}
+    for operation in (create, listing, read):
+        assert operation["tags"] == ["batches"]
+        assert operation["security"] == [{"BearerAuth": []}]
+
+
+async def test_a_synchronous_batch_conforms_to_transaction_batch_evaluation_response(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post(
+        BATCHES_PATH, json=batch_request(), headers=await standard_headers(client)
+    )
+
+    assert response.status_code == 201
+    assert_batch_conforms(response, BATCHES_PATH, "post")
+    body = response.json()
+    assert body["status"] == "COMPLETED"
+    assert body["anomalies"], "the planted formula must be flagged"
+    assert 0.0 <= body["batch_risk_score"] <= 100.0
+    assert all(0.0 <= anomaly["confidence_score"] <= 1.0 for anomaly in body["anomalies"])
+
+
+async def test_a_queued_batch_conforms_to_transaction_batch_evaluation_response(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.post(
+        BATCHES_PATH, json=batch_request(sync=False), headers=await standard_headers(client)
+    )
+
+    assert response.status_code == 202
+    assert_batch_conforms(response, BATCHES_PATH, "post")
+    assert response.json()["status"] == "QUEUED"
+    assert response.json()["anomalies"] == []
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"transactions": []}, id="empty-batch"),
+        pytest.param(
+            {"transactions": [transaction(index) for index in range(1001)]}, id="1001-items"
+        ),
+        pytest.param({"currency": "usd"}, id="lower-case-currency"),
+        pytest.param({"currency": "US"}, id="short-currency"),
+        pytest.param({"batch_name": "   "}, id="blank-name"),
+        pytest.param({"transactions": [transaction(1, amount="NaN")]}, id="nan-amount"),
+        pytest.param({"unexpected": True}, id="unknown-field"),
+    ],
+)
+async def test_an_invalid_batch_conforms_to_error_response(
+    overrides: dict[str, Any], client: httpx.AsyncClient
+) -> None:
+    response = await client.post(
+        BATCHES_PATH, json=batch_request(**overrides), headers=await standard_headers(client)
+    )
+
+    assert response.status_code == 422
+    assert_batch_conforms(response, BATCHES_PATH, "post")
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "url"),
+    [
+        ("post", BATCHES_PATH, BATCHES_PATH),
+        ("get", BATCHES_PATH, BATCHES_PATH),
+        ("get", BATCH_PATH, batch_url(UNKNOWN_BATCH_ID)),
+    ],
+)
+async def test_batch_operations_without_a_token_conform_to_error_response(
+    method: str, path: str, url: str, client: httpx.AsyncClient
+) -> None:
+    response = await client.request(method, url, json=batch_request() if method == "post" else None)
+
+    assert response.status_code == 401
+    assert_batch_conforms(response, path, method)
+    assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+
+
+async def test_the_batch_rate_limit_conforms_to_error_response_with_retry_after(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BATCH_EVALUATION_RATE_LIMIT_PER_HOUR", "1")
+    get_settings.cache_clear()
+    app = build_app(db_session)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        headers = await standard_headers(client)
+        first = await client.post(BATCHES_PATH, json=batch_request(), headers=headers)
+        response = await client.post(BATCHES_PATH, json=batch_request(), headers=headers)
+
+    assert first.status_code == 201
+    assert response.status_code == 429
+    assert_batch_conforms(response, BATCHES_PATH, "post")
+    assert response.json()["error_code"] == "BATCH_EVALUATION_RATE_LIMITED"
+    assert int(response.headers["Retry-After"]) > 0
+
+
+async def test_the_batch_list_conforms_to_transaction_batch_evaluation_list_response(
+    client: httpx.AsyncClient,
+) -> None:
+    headers = await standard_headers(client)
+    created = await client.post(BATCHES_PATH, json=batch_request(), headers=headers)
+
+    response = await client.get(BATCHES_PATH, headers=headers)
+
+    assert response.status_code == 200
+    assert_batch_conforms(response, BATCHES_PATH, "get")
+    assert [item["id"] for item in response.json()["items"]] == [created.json()["id"]]
+    assert response.json()["total"] == 1
+
+
+async def test_a_demo_batch_list_with_the_samples_conforms_to_the_spec(
+    client: httpx.AsyncClient,
+) -> None:
+    headers = await demo_headers(client)
+
+    response = await client.get(BATCHES_PATH, headers=headers)
+
+    assert response.status_code == 200
+    assert_batch_conforms(response, BATCHES_PATH, "get")
+    samples = response.json()["items"]
+    assert len(samples) == 2
+    assert all(item["is_sample"] and item["user_id"] is None for item in samples)
+    for sample in samples:
+        detail = await client.get(batch_url(sample["id"]), headers=headers)
+        assert detail.status_code == 200
+        assert_batch_conforms(detail, BATCH_PATH, "get")
+
+
+async def test_a_batch_read_conforms_to_transaction_batch_evaluation_response(
+    client: httpx.AsyncClient,
+) -> None:
+    headers = await standard_headers(client)
+    created = await client.post(BATCHES_PATH, json=batch_request(), headers=headers)
+
+    response = await client.get(batch_url(created.json()["id"]), headers=headers)
+
+    assert response.status_code == 200
+    assert_batch_conforms(response, BATCH_PATH, "get")
+    assert response.json() == created.json()
+
+
+async def test_an_unknown_batch_is_reported_as_batch_evaluation_not_found(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get(batch_url(UNKNOWN_BATCH_ID), headers=await standard_headers(client))
+
+    assert response.status_code == 404
+    assert_batch_conforms(response, BATCH_PATH, "get")
+    assert response.json()["error_code"] == "BATCH_EVALUATION_NOT_FOUND"
+
+
+async def test_a_malformed_public_batch_id_conforms_to_error_response(
+    client: httpx.AsyncClient,
+) -> None:
+    response = await client.get(batch_url("not-a-uuid"), headers=await standard_headers(client))
+
+    assert response.status_code == 422
+    assert_batch_conforms(response, BATCH_PATH, "get")
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
+# --- The generated /openapi.json vs the canonical spec (whole-API parity) ------------------------
+# Structural constraints must match exactly; prose, `servers`, the top-level `tags` list and
+# `info.contact` are not compared (see test_audits_openapi.py).
+
+
+@pytest.fixture(scope="module")
+def generated() -> dict[str, Any]:
+    return generated_spec()
+
+
+def test_the_feature_004_contract_copy_is_byte_identical_to_the_canonical_spec() -> None:
+    assert CONTRACT_COPY.read_bytes() == (SPECS_DIR / "openapi.yaml").read_bytes()
+
+
+def test_the_spec_declares_the_seven_feature_004_schemas() -> None:
+    assert set(FEATURE_004_SCHEMAS) <= set(SPEC["components"]["schemas"])
+
+
+@pytest.mark.parametrize("name", FEATURE_004_SCHEMAS)
+def test_generated_feature_004_schemas_match_the_spec_structurally(
+    name: str, generated: dict[str, Any]
+) -> None:
+    actual = generated["components"]["schemas"]
+    assert name in actual, f"{name} is not part of the generated API"
+    assert normalize_schema(actual[name], actual) == normalize_schema(
+        SPEC["components"]["schemas"][name], SPEC["components"]["schemas"]
+    )
+
+
+def test_generated_openapi_declares_exactly_the_canonical_operations(
+    generated: dict[str, Any],
+) -> None:
+    assert generated["openapi"] == SPEC["openapi"]
+    assert (generated["info"]["title"], generated["info"]["version"]) == (
+        SPEC["info"]["title"],
+        SPEC["info"]["version"],
+    )
+    assert sorted(operations(generated)) == SPEC_OPERATIONS
+
+
+@pytest.mark.parametrize(("path", "method"), SPEC_OPERATIONS)
+def test_every_generated_operation_matches_the_canonical_spec(
+    path: str, method: str, generated: dict[str, Any]
+) -> None:
+    assert (path, method) in operations(generated), f"{method.upper()} {path} is not served"
+    actual = operations(generated)[(path, method)]
+    documented = SPEC["paths"][path][method]
+    actual_schemas = generated["components"]["schemas"]
+    spec_schemas = SPEC["components"]["schemas"]
+
+    for key in ("operationId", "tags", "security"):
+        assert actual.get(key) == documented.get(key), key
+    assert normalize_schema(actual.get("requestBody"), actual_schemas) == normalize_schema(
+        documented.get("requestBody"), spec_schemas
+    )
+    assert normalize_schema(actual.get("parameters", []), actual_schemas) == normalize_schema(
+        documented.get("parameters", []), spec_schemas
+    )
+    assert set(actual["responses"]) == set(documented["responses"])
+    for status_code, response in documented["responses"].items():
+        produced = actual["responses"][status_code]
+        assert normalize_schema(produced.get("content"), actual_schemas) == normalize_schema(
+            response.get("content"), spec_schemas
+        ), status_code
+        assert normalize_schema(produced.get("headers"), actual_schemas) == normalize_schema(
+            response.get("headers"), spec_schemas
+        ), status_code
+
+
+def test_generated_component_schemas_are_exactly_the_canonical_ones(
+    generated: dict[str, Any],
+) -> None:
+    # ErrorCode is the app's named enum, which the spec inlines in ErrorResponse.
+    actual = generated["components"]["schemas"]
+    canonical = SPEC["components"]["schemas"]
+
+    assert set(actual) - {"ErrorCode"} == set(canonical)
+    for name in canonical:
+        assert normalize_schema(actual[name], actual) == normalize_schema(
+            canonical[name], canonical
+        ), name
+
+
+def test_generated_security_schemes_match_the_canonical_spec(generated: dict[str, Any]) -> None:
+    assert normalize_schema(generated["components"]["securitySchemes"], {}) == normalize_schema(
+        SPEC["components"]["securitySchemes"], {}
+    )
+
+
+def test_the_internal_batch_llm_schemas_are_not_part_of_the_public_api(
+    generated: dict[str, Any],
+) -> None:
+    assert not {name for name in generated["components"]["schemas"] if name.startswith("LLM")}
