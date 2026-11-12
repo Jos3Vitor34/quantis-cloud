@@ -116,7 +116,7 @@ def test_ci_cancels_superseded_runs_of_the_same_ref() -> None:
 
 
 def test_ci_token_is_read_only() -> None:
-    assert workflow("ci.yml")["permissions"] == {"contents": "read"}
+    assert workflow("ci.yml")["permissions"] == {"contents": "read", "pull-requests": "read"}
 
 
 def test_ci_scans_the_full_history_for_secrets_with_gitleaks() -> None:

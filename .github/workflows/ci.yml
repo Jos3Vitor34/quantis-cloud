@@ -12,6 +12,8 @@ concurrency:
 
 permissions:
   contents: read
+  # gitleaks-action lists a pull request's commits (pulls.listCommits); without this it gets a 403.
+  pull-requests: read
 
 jobs:
   secret-scan:
