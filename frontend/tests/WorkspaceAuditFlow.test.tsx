@@ -21,6 +21,7 @@ const DEMO_URL = `${API_BASE_URL}/api/v1/auth/demo`;
 const LOGIN_URL = `${API_BASE_URL}/api/v1/auth/login`;
 const REFRESH_URL = `${API_BASE_URL}/api/v1/auth/refresh`;
 const AUDITS_URL = `${API_BASE_URL}/api/v1/audits`;
+const BATCHES_URL = `${API_BASE_URL}/api/v1/batches`;
 const DEMO_CAP_BYTES = 5_242_880;
 
 type FetchMock = ReturnType<typeof vi.fn<typeof fetch>>;
@@ -99,6 +100,8 @@ function routeFetch(fetchMock: FetchMock, routes: Record<string, Handler>): void
     [DEMO_URL]: () => jsonResponse(session(true)),
     [LOGIN_URL]: () => jsonResponse(session(false)),
     [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [], total: 0 }),
+    // The batch panel (feature 004) lists batches as the workspace opens.
+    [`GET ${BATCHES_URL}`]: () => jsonResponse({ items: [], total: 0 }),
     ...routes,
   };
   fetchMock.mockImplementation((input, init) => {

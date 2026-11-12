@@ -47,9 +47,13 @@ function jsonResponse(
   });
 }
 
-/** Calls to the auth API; the workspace also lists audits as soon as it opens. */
+/** Calls to the auth API; the workspace also lists audits and batches as soon as it opens. */
 function authCalls(fetchMock: ReturnType<typeof vi.fn<typeof fetch>>): unknown[] {
-  return fetchMock.mock.calls.filter(([target]) => typeof target !== "string" || !target.includes("/api/v1/audits"));
+  return fetchMock.mock.calls.filter(
+    ([target]) =>
+      typeof target !== "string" ||
+      !(target.includes("/api/v1/audits") || target.includes("/api/v1/batches")),
+  );
 }
 
 function renderApp(path = "/"): void {

@@ -4,6 +4,7 @@ import { Navigate } from "react-router-dom";
 import { AnomalyTable } from "../components/AnomalyTable";
 import type { AnomalyFilters } from "../components/AnomalyTable";
 import { AuditUploadForm } from "../components/AuditUploadForm";
+import { BatchAnomalyPanel } from "../components/BatchAnomalyPanel";
 import {
   Breakable,
   formatCount,
@@ -750,6 +751,7 @@ export function WorkspacePage() {
             " Two sample audits are ready to explore, and you can upload your own spreadsheet."}
         </p>
         <AuditWorkspace isDemo={session.user.is_demo} />
+        <BatchAnomalyPanel />
       </main>
     </>
   );

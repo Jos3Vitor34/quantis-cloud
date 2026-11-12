@@ -218,7 +218,7 @@ describe("transaction batch anomaly panel", () => {
     await openDemoWorkspace();
 
     const findings = await screen.findByRole("list", { name: /flagged transactions/i });
-    const items = within(findings).getAllByRole("listitem", { name: /^row / });
+    const items = within(findings).getAllByRole("listitem", { name: /^row /i });
     expect(items).toHaveLength(2);
     const first = within(items[0] as HTMLElement);
     expect(first.getByRole("heading", { name: /row 12/i })).toHaveTextContent("WIRE-2026Q4-0012");
@@ -331,7 +331,30 @@ describe("transaction batch anomaly panel", () => {
     expect(within(detail).getByText(/queued/i)).toBeVisible();
     expect(await within(detail).findByText(/AI-enriched/i, {}, { timeout: 6000 })).toBeVisible();
     expect(within(detail).getByRole("heading", { name: /row 13/i })).toBeVisible();
+    // A completed batch is not checked again.
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
     expect(reads).toBe(2);
+  });
+
+  it("adds a submitted batch above the demo samples", async () => {
+    routeFetch(fetchMock, {
+      ...samplesRoutes(),
+      [`POST ${BATCHES_URL}`]: () => jsonResponse(submitted(), { status: 201 }),
+    });
+    await openDemoWorkspace();
+    await screen.findByRole("region", { name: /Q4_2026_Wire_Disbursements_Batch/ });
+
+    await userEvent.click(batchForm().getByRole("button", { name: /load the example batch/i }));
+    await userEvent.click(batchForm().getByRole("button", { name: /evaluate batch/i }));
+
+    await screen.findByRole("region", { name: /October vendor payments/ });
+    const names = batchList()
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+    expect(names).toHaveLength(3);
+    expect(names[0]).toMatch(/October vendor payments/);
+    expect(names[1]).toMatch(/Q4_2026_Wire_Disbursements_Batch/);
+    expect(names[2]).toMatch(/FY2026_Corporate_Card_Settlements/);
   });
 
   it("refuses transactions that are not a JSON array without calling the server", async () => {
