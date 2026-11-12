@@ -97,6 +97,9 @@ async def db_session(
             bind=connection, expire_on_commit=False, join_transaction_mode="create_savepoint"
         )
         monkeypatch.setattr("app.services.audit_service.get_sessionmaker", lambda: worker_sessions)
+        monkeypatch.setattr(
+            "app.services.batch_anomaly_service.get_sessionmaker", lambda: worker_sessions
+        )
         try:
             yield session
         finally:

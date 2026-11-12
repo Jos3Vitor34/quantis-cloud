@@ -193,7 +193,7 @@ def test_a_repeat_of_counterparty_amount_and_date_is_a_duplicate() -> None:
 def test_a_near_repeat_is_not_a_duplicate(changed: dict[str, Any]) -> None:
     same = {"counterparty": "Acme Corp", "timestamp": "2026-10-05T09:00:00Z"}
     first = tx(13, 1100.0, **same)
-    other = tx(14, 1100.0, **{**same, **changed})
+    other = tx(14, **{"amount": 1100.0, **same, **changed})
 
     assert detect_anomalies(batch(TIGHT, first, other)) == []
 

@@ -516,7 +516,7 @@ async def test_a_demo_session_sees_the_two_read_only_samples(
     }
     assert all(item["is_sample"] and item["user_id"] is None for item in items)
     assert all(item["status"] == "COMPLETED" for item in items)
-    categories = set()
+    categories: set[str] = set()
     for item in items:
         detail = (await client.get(batch_url(item["id"]), headers=headers)).json()
         assert len(detail["anomalies"]) == detail["anomaly_count"] > 0
