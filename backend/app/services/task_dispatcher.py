@@ -1,9 +1,12 @@
-"""How an accepted upload reaches the audit worker (research.md section 4).
+"""How accepted work reaches its background worker (research.md section 4).
 
 `ENV=local`, or a deployment without `CLOUD_TASKS_QUEUE_PATH`, runs `process_audit_job` as a
 FastAPI background task in the same process. Staging/production enqueue a Google Cloud Tasks HTTP
 task that POSTs to `/api/v1/internal/tasks/audit-jobs/{job_id}` with an OIDC token minted for
 `CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL`; `verify_cloud_tasks_oidc_token` guards that endpoint.
+
+Feature 004 dispatches transaction batch evaluations the same way: `process_batch_evaluation` as
+a background task, or a task for `/api/v1/internal/tasks/batch-evaluations/{batch_id}`.
 """
 
 import asyncio
@@ -21,11 +24,12 @@ from google.oauth2 import id_token
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthError
 from app.schemas.auth import ErrorCode
-from app.services import audit_service
+from app.services import audit_service, batch_anomaly_service
 
 logger = logging.getLogger(__name__)
 
 TASK_PATH_TEMPLATE = "/api/v1/internal/tasks/audit-jobs/{job_id}"
+BATCH_TASK_PATH_TEMPLATE = "/api/v1/internal/tasks/batch-evaluations/{batch_id}"
 
 
 @runtime_checkable
@@ -34,14 +38,23 @@ class TaskDispatcher(Protocol):
         self, job_id: uuid.UUID, background_tasks: BackgroundTasks
     ) -> None: ...
 
+    async def dispatch_batch_evaluation(
+        self, batch_id: uuid.UUID, background_tasks: BackgroundTasks
+    ) -> None: ...
+
 
 class LocalTaskDispatcher:
-    """Runs the audit after the 202 is sent, in this process (research.md section 1)."""
+    """Runs the work after the 202 is sent, in this process (research.md section 1)."""
 
     async def dispatch_audit_job(
         self, job_id: uuid.UUID, background_tasks: BackgroundTasks
     ) -> None:
         background_tasks.add_task(audit_service.process_audit_job, job_id)
+
+    async def dispatch_batch_evaluation(
+        self, batch_id: uuid.UUID, background_tasks: BackgroundTasks
+    ) -> None:
+        background_tasks.add_task(batch_anomaly_service.process_batch_evaluation, batch_id)
 
 
 class CloudTasksDispatcher:
@@ -81,19 +94,32 @@ class CloudTasksDispatcher:
     ) -> None:
         await asyncio.to_thread(self._create_task, job_id)
 
+    async def dispatch_batch_evaluation(
+        self, batch_id: uuid.UUID, background_tasks: BackgroundTasks
+    ) -> None:
+        await asyncio.to_thread(self._create_batch_task, batch_id)
+
     def _create_task(self, job_id: uuid.UUID) -> None:
+        self._enqueue(TASK_PATH_TEMPLATE.format(job_id=job_id))
+        logger.info("Audit job %s enqueued on Cloud Tasks", job_id)
+
+    def _create_batch_task(self, batch_id: uuid.UUID) -> None:
+        self._enqueue(BATCH_TASK_PATH_TEMPLATE.format(batch_id=batch_id))
+        logger.info("Batch evaluation %s enqueued on Cloud Tasks", batch_id)
+
+    def _enqueue(self, path: str) -> None:
+        """Create one OIDC-authenticated HTTP POST task for a worker route of this API."""
         if self._client is None:
             from google.cloud import tasks_v2
 
             self._client = tasks_v2.CloudTasksClient()
-        url = self.handler_url + TASK_PATH_TEMPLATE.format(job_id=job_id)
         self._client.create_task(
             request={
                 "parent": self.queue_path,
                 "task": {
                     "http_request": {
                         "http_method": "POST",
-                        "url": url,
+                        "url": self.handler_url + path,
                         "oidc_token": {
                             "service_account_email": self.service_account_email,
                             "audience": self.audience,
@@ -102,7 +128,6 @@ class CloudTasksDispatcher:
                 },
             }
         )
-        logger.info("Audit job %s enqueued on Cloud Tasks", job_id)
 
 
 @lru_cache(maxsize=4)
