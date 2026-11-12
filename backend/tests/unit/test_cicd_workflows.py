@@ -296,14 +296,20 @@ def test_cd_builds_and_pushes_both_images_tagged_with_the_commit() -> None:
     env = document["env"]
 
     assert env["REGISTRY"] == ("us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/quantis-repo")
-    assert env["API_IMAGE"] == "${{ env.REGISTRY }}/quantis-api:${{ github.sha }}"
-    assert env["WEB_IMAGE"] == "${{ env.REGISTRY }}/quantis-web:${{ github.sha }}"
+    # Spelled out: the `env` context is not available inside a workflow-level `env` map.
+    assert env["API_IMAGE"] == env["REGISTRY"] + "/quantis-api:${{ github.sha }}"
+    assert env["WEB_IMAGE"] == env["REGISTRY"] + "/quantis-web:${{ github.sha }}"
     assert any("gcloud auth configure-docker us-central1-docker.pkg.dev" in c for c in lines)
 
     builds = [command for command in lines if command.startswith("docker build")]
     assert len(builds) == 2
     assert any('"$API_IMAGE"' in c and c.endswith(" backend") for c in builds)
     assert any('"$WEB_IMAGE"' in c and c.endswith(" frontend") for c in builds)
+    # Vite inlines the API origin at build time; without it the bundle calls localhost.
+    assert any(
+        '--build-arg VITE_API_BASE_URL="$API_BASE_URL"' in c and '"$WEB_IMAGE"' in c for c in builds
+    )
+    assert env["API_BASE_URL"] == "${{ vars.API_BASE_URL }}"
     pushes = [command for command in lines if command.startswith("docker push")]
     assert pushes == ['docker push "$API_IMAGE"', 'docker push "$WEB_IMAGE"']
 

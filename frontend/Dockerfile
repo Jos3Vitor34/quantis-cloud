@@ -5,7 +5,10 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
-RUN npm run build
+# Vite inlines the API origin at build time (cd.yml passes it). Left unset when the argument is
+# absent or empty, so the bundle keeps its default.
+ARG VITE_API_BASE_URL
+RUN if [ -z "$VITE_API_BASE_URL" ]; then unset VITE_API_BASE_URL; fi; npm run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine
 

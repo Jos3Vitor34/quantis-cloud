@@ -1,0 +1,152 @@
+name: CD
+
+# Keyless delivery to Cloud Run (FR-002 to FR-004). Every step runs in one job, in order, so a
+# failed step stops the run and live traffic stays on the previous revision.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deployment at a time; a newer push waits instead of interrupting a migration or rollout.
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  REGISTRY: us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/quantis-repo
+  API_IMAGE: us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/quantis-repo/quantis-api:${{ github.sha }}
+  WEB_IMAGE: us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/quantis-repo/quantis-web:${{ github.sha }}
+  # Public origin of quantis-api, inlined into the frontend bundle by Vite.
+  API_BASE_URL: ${{ vars.API_BASE_URL }}
+  API_RUNTIME_SERVICE_ACCOUNT: quantis-api-runner@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+  # Secret Manager secret holding a direct (unpooled) connection URL for DDL. It is separate
+  # from the runtime DATABASE_URL, which may point at Neon's PgBouncer endpoint.
+  MIGRATION_DATABASE_URL_SECRET: quantis-migration-database-url
+
+defaults:
+  run:
+    # `shell: bash` runs `bash -eo pipefail`, so a failed curl fails `curl | jq`.
+    shell: bash
+
+jobs:
+  deploy:
+    name: Build, migrate, deploy candidate, smoke check, shift traffic
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/${{ vars.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+          service_account: quantis-deployer@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Authenticate Docker to Artifact Registry
+        run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+
+      - name: Build images
+        run: |
+          if [ -z "$API_BASE_URL" ]; then
+            echo "::error::Repository variable API_BASE_URL is not set."
+            exit 1
+          fi
+          docker build --tag "$API_IMAGE" backend
+          docker build \
+            --build-arg VITE_API_BASE_URL="$API_BASE_URL" \
+            --tag "$WEB_IMAGE" \
+            frontend
+
+      - name: Push images
+        run: |
+          docker push "$API_IMAGE"
+          docker push "$WEB_IMAGE"
+
+      # Runs before the candidate exists, while the previous revision still serves traffic:
+      # every migration must stay compatible with the code that is already live.
+      - name: Apply database migrations
+        run: |
+          DATABASE_URL="$(gcloud secrets versions access latest --secret="$MIGRATION_DATABASE_URL_SECRET")"
+          echo "::add-mask::$DATABASE_URL"
+          case "$DATABASE_URL" in
+            *-pooler.*)
+              echo "::error::The migration URL points at a Neon -pooler host. Use the direct endpoint."
+              exit 1
+              ;;
+          esac
+          export DATABASE_URL
+          # Settings needs a JWT secret to load; migrations never use it.
+          JWT_SECRET_KEY="$(openssl rand -hex 32)"
+          export JWT_SECRET_KEY
+          docker run --rm --env ENV=production --env DATABASE_URL --env JWT_SECRET_KEY "$API_IMAGE" alembic upgrade head
+
+      - name: Deploy candidate revisions without traffic
+        run: |
+          CANDIDATE_TAG=candidate-${GITHUB_SHA::7}
+          echo "CANDIDATE_TAG=$CANDIDATE_TAG" >> "$GITHUB_ENV"
+          gcloud run deploy quantis-api \
+            --image="$API_IMAGE" \
+            --region=us-central1 \
+            --service-account="$API_RUNTIME_SERVICE_ACCOUNT" \
+            --memory=1Gi \
+            --cpu=1 \
+            --min-instances=0 \
+            --max-instances=2 \
+            --update-env-vars=ENV=production \
+            --no-traffic \
+            --tag="$CANDIDATE_TAG" \
+            --quiet
+          gcloud run deploy quantis-web \
+            --image="$WEB_IMAGE" \
+            --region=us-central1 \
+            --min-instances=0 \
+            --max-instances=2 \
+            --no-traffic \
+            --tag="$CANDIDATE_TAG" \
+            --quiet
+
+      - name: Resolve candidate URLs
+        run: |
+          candidate_url() {
+            gcloud run services describe "$1" --region=us-central1 --format=json \
+              | jq --raw-output --arg tag "$CANDIDATE_TAG" '.status.traffic[] | select(.tag == $tag) | .url'
+          }
+          API_CANDIDATE_URL="$(candidate_url quantis-api)"
+          WEB_CANDIDATE_URL="$(candidate_url quantis-web)"
+          if [ -z "$API_CANDIDATE_URL" ] || [ -z "$WEB_CANDIDATE_URL" ]; then
+            echo "::error::A candidate revision has no tagged URL."
+            exit 1
+          fi
+          echo "API_CANDIDATE_URL=$API_CANDIDATE_URL" >> "$GITHUB_ENV"
+          echo "WEB_CANDIDATE_URL=$WEB_CANDIDATE_URL" >> "$GITHUB_ENV"
+
+      - name: Smoke check the API candidate
+        run: |
+          curl --fail --silent --show-error \
+            --retry 3 --retry-delay 5 --retry-all-errors --max-time 30 \
+            "$API_CANDIDATE_URL/api/v1/health" \
+            | jq --exit-status '.status == "ok" and .service == "quantis-api" and .environment == "production"'
+
+      - name: Smoke check the web candidate
+        run: |
+          curl --fail --silent --show-error \
+            --retry 3 --retry-delay 5 --retry-all-errors --max-time 30 \
+            --output /dev/null \
+            "$WEB_CANDIDATE_URL/"
+
+      # Reached only when every step above succeeded.
+      - name: Shift live traffic to the candidates
+        run: |
+          gcloud run services update-traffic quantis-api --region=us-central1 --to-latest
+          gcloud run services update-traffic quantis-web --region=us-central1 --to-latest
+
+      - name: Remove the candidate tags
+        run: |
+          gcloud run services update-traffic quantis-api --region=us-central1 --remove-tags="$CANDIDATE_TAG"
+          gcloud run services update-traffic quantis-web --region=us-central1 --remove-tags="$CANDIDATE_TAG"
