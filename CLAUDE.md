@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-12 (feature 003 complete; feature 004 Phases 1–4 done: T001–T017). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-12 (feature 003 complete; feature 004 Phases 1–5 done: T001–T026). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T017 ticked, T018–T030 open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
+- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T026 ticked, T027–T030 (Phase 6) open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
 - Feature 004 design docs (all in `specs/004-automated-cloud-delivery-anomaly-detection/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/openapi.yaml`.
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
@@ -60,7 +60,44 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-12)
 
-**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`), Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`) and Phase 4 / US2 (T014–T017, `0626906`..`32e739a`) are implemented. `agy` approved Phase 3 on 2026-11-12 (0 blockers, 1 warning, fixed in `93d8cff`). Next: `agy`'s Phase 4 gate (see "Feature 004 (Phase 4), for `agy`" in §8), then Phase 5 / US3 (T018–T026). No reviewer subagent has looked at Phases 1–3. Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
+**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`), Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`) and Phase 4 / US2 (T014–T017, `0626906`..`32e739a`) and Phase 5 / US3 (T018–T026, `08d00d6`..`9e84052`) are implemented. `agy` approved Phase 3 on 2026-11-12 (0 blockers, 1 warning, fixed in `93d8cff`). Next: `agy`'s Phase 4 and Phase 5 gates (see "Feature 004 (Phase 5), for `agy`" and "(Phase 4)" in §8), then Phase 6 / Polish (T027–T030). No reviewer subagent has looked at Phases 1–3. Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
+
+Feature 004 Phase 5 added:
+- **T018** (`08d00d6`) contract tests for the three batch operations, the seven feature 004 schemas and whole-API parity with the canonical spec (`test_batch_anomaly_openapi.py`).
+- **T019** (`e9054c7`) `tests/unit/test_batch_anomaly_service.py` (DB-free, fake Vertex client). **T020** (`53fb92e`) `tests/integration/test_batch_endpoints.py`. Both were Red on import.
+- **T021** (`86f7512`) `enforce_batch_evaluation_rate_limit` (route dependency, before auth and body validation, so every attempt counts) and `app.state.batch_evaluation_rate_limiter`.
+- **T022** (`d664a39`) `services/batch_anomaly_service.py` replaces the T017 placeholder:
+  - **Stage A** `detect_anomalies` / `build_deterministic_assessment`: at most one `CandidateAnomaly` per transaction, under its gravest rule (severity, then confidence, then category order); the other matched rules stay in `categories` and the flags.
+    - `AMOUNT_OUTLIER` on absolute amounts, upper tail only (review fix): Modified Z > 3.5 (MAD > 0), else Z > 3.0 (population sigma > 0), or above Tukey's upper fence (n >= 4, IQR > 0). HIGH 0.85 beyond twice the cut-off, else MEDIUM 0.75; fence only: LOW 0.6.
+    - `DUPLICATE_TRANSACTION` HIGH 0.95 on later repeats of `(counterparty.lower(), round(abs(amount), 2), date)`; the date is the written ISO date, else the first ten characters.
+    - `ROUND_NUMBER_SPIKE` MEDIUM 0.7; `THRESHOLD_SPLITTING` HIGH 0.78 (band `[0.85·L, 0.999·L]`, same counterparty, within 24 h inclusive, ISO timestamps only).
+    - `SUSPICIOUS_DESCRIPTION_OR_INJECTION` on description and counterparty: formula triggers (`file_validator.is_formula_injection`) CRITICAL 0.95; the six phrases (whole words, `-`/`_`/spaces equivalent, per field) MEDIUM 0.7.
+    - transaction_id, counterparty and timestamp are neutralized and cut to 128/255/64; the batch name to 255.
+    - Score: 0 without findings, else `min(100, Σw + 25·exposure/volume)` (w = 25/15/8/3), tiers 20/50/75.
+  - **Stage B** `VertexAIBatchAdvisor` (feature 003's client factory, `_is_transient`, backoff and `_thinking_config`; `VERTEX_MAX_RETRIES` attempts) with `BATCH_ANOMALY_SYSTEM_PROMPT` verbatim from plan.md and `LLMBatchEvaluationSynthesis` / `LLMTransactionEnrichment` (finite scores; 1–10 flags; explanation 10–1500). `build_batch_prompt` sends the 15 gravest candidates (review fix, was 25) and the batch figures as JSON. It never sends descriptions or categories, and withholds formula text (`[formula payload withheld: N characters]`).
+  - **Stage C** `reconcile_batch_synthesis`: findings, totals and exposure from Stage A. The model may raise a severity and pick another rule the transaction matched; its flags are added after the deterministic ones (max 10, 120 characters each). Its text is neutralized. Its batch score is clamped and floored at the deterministic score (review fix). `evaluate_batch` never asks the model about a clean batch (so it is `DETERMINISTIC_FALLBACK`), and any failure returns the deterministic assessment.
+  - **Samples** `Q4_2026_Wire_Disbursements_Batch` (60 wires, CRITICAL 92.55: formula, override wording, a split pair, an outlier) and `FY2026_Corporate_Card_Settlements` (40 settlements, MODERATE 25.02: a duplicate, a round-number spike), from fixed seeds; UUIDv5 ids under `urn:quantis-cloud:demo-sample-batches`; `ensure_demo_sample_batches` inserts ON CONFLICT DO NOTHING on demo reads.
+  - `create_batch_evaluation`: sync commits first (releasing the connection), then evaluates in `report_worker_slot()` + `to_thread`. Queued: the payload `{batch_id}.batch.json` is written before the QUEUED row. Also `fail_undispatched_batch`, `list_batch_evaluations_for_user` and `get_batch_evaluation_for_user` (`selectinload`, 404 "Transaction batch evaluation not found.").
+  - `process_batch_evaluation` mirrors the audit worker: slot, then a conditional QUEUED→RUNNING claim; FAILED with a user-safe message for a missing or unreadable payload, an unexpected error or a cancellation; the payload is deleted in `finally`.
+  - `conftest.db_session` also binds `batch_anomaly_service.get_sessionmaker` to the test connection.
+- **T023** (`e0ebc04`) `endpoints/batches.py`: 201 (sync) or 202 (queued, dispatched through `deps.get_batch_task_dispatcher`; a dispatch failure answers 202 with the batch FAILED and its payload removed), list and get. Router mounted after audits.
+- **T024** (`7321667`) `services/batchApi.ts` (`createTransactionBatch` with a 120 s timeout, `listTransactionBatches`, `getTransactionBatch`) + `tests/batchApi.test.ts`.
+- **T026** (`30d4e4c`) `tests/WorkspaceBatchAnomalyFlow.test.tsx` + `tests/batchFixtures.ts` (Red first). `WorkspaceAuditFlow` answers `GET /batches` by default, and `AuthFlow.authCalls` ignores batch calls.
+- **T025** (`26d1a40`, example fix `13c13c9`) `components/BatchAnomalyPanel.tsx`, mounted below the audit workspace in `WorkspacePage`:
+  - the form: name, currency, JSON transactions, "Load the example batch", "Evaluate in the background", with client-side JSON checks;
+  - the batch list (newest first; samples badged);
+  - the selected batch: the risk score on a ruled 0–100 scale banded by tier (`role="meter"`), volume, exposure (double rule), the narrative, an attribution badge ("Assessed by the Quantis rules engine…" / "AI-enriched by <model>"), and each flagged transaction with severity, category, amount, a confidence meter, audit flags and the explanation;
+  - queued batches are polled every 1.5 s, at most 120 times.
+- **Review** (reviewer subagent, `08d00d6..13c13c9`): no critical issues. Important 1–3 and minors 5, 7 and 9 are fixed in `9e84052`. Important 4 and the remaining minors are in §8.
+
+Feature 004 Phase 5 gates: 2062 backend tests pass (1 POSIX-only skip); ruff, format and mypy are clean (88 files). 238 frontend tests pass; eslint and tsc are clean. The new unit and panel tests were mutation-checked (15 mutations, all caught after two tests were added).
+- Quickstart Scenarios 1–3, run against live uvicorn + Postgres before the review fixes: 15 of 15 checks passed.
+  - Health took 3 ms, a sync batch 46 ms, a queued acknowledgement 44 ms, and the queued batch completed.
+  - Cross-tenant reads got 404 with the documented body.
+  - The worker route answered 401 with no token and with a Quantis token.
+  - The 11th submission from one IP got 429 with `Retry-After`.
+- Edge browser pass (the MCP's `playwright-core`, `channel: "msedge"`): 9 of 9 checks passed. Open the app at `http://localhost:5173`, because `CORS_ORIGINS` allows only that origin, not `127.0.0.1`.
+- No live Vertex AI call has been made.
 
 Feature 004 Phase 4 added:
 - **Phase 3 warning** (`93d8cff`): `ci.yml` grants `pull-requests: read` beside `contents: read`, because `gitleaks-action@v2` lists a pull request's commits. Unverified until a run on GitHub.
@@ -512,8 +549,20 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
-- *Feature 004 (Phase 4), for `agy`* (review at the phase gate):
-  - **Placeholder worker.** T017 must call `batch_anomaly_service.process_batch_evaluation`, but tasks.md creates that module in T022 (Phase 5). With the user's approval, T017 added `backend/app/services/batch_anomaly_service.py` holding only `async def process_batch_evaluation(batch_id: uuid.UUID, *, raise_on_claim_error: bool = False) -> None`.
+- *Feature 004 (Phase 5), for `agy`* (review at the phase gate):
+  - **Numbers in the model's prose are not checked** (review Important 4). The narrative and the per-finding explanations are free model text: they could state an amount, count or exposure different from the computed ones. FR-010 says mismatched numbers must never be returned; feature 003 solved the same problem with `_validate_prose_numerals`. Needs a ruling: reuse a numeral allow-list (totals, candidate amounts, medians, fences, limits, z-scores), or exempt batch prose.
+  - **Upper-tail outliers.** research.md §3 writes `|M_i| > 3.5` but says amounts that *exceed*; the builder flags the upper tail only (review fix), so a $150 fee among $3,000 payments is not a HIGH outlier.
+  - **Model score floor.** The model's batch score is floored at the deterministic score (it can raise the tier, never lower it). Confidence is not floored.
+  - **Builder-chosen numbers** (the spec gives none): outlier MEDIUM 0.75 / LOW 0.6, "extreme" at twice the cut-off; keyword MEDIUM 0.7; round spike MEDIUM 0.7; 15 prompt candidates; the brevity limits in the prompt's task text (1–5 flags, 300 / 600 characters).
+  - **Clean batches are `DETERMINISTIC_FALLBACK`.** The model is never asked about a batch without findings, so it is stored as a fallback even with Vertex AI on. The UI says the AI advisor was not used.
+  - **Formula detection** covers description and counterparty only (research §3). A formula transaction_id or timestamp is neutralized for storage but not flagged. `"- Refund"` or `"@ John"` descriptions are CRITICAL (the feature 002 rule). A payment and its refund (+500/−500) are duplicates (the spec's `abs` key).
+  - **Non-ISO timestamps** use their first ten characters for the duplicate date (so `"Nov 6, 2026"`-style dates of 2026 and 2027 collide) and are left out of the splitting rule without a flag.
+  - **Stranded batches** (as audits, I5): a batch left RUNNING by a crash, or QUEUED by a task Cloud Tasks gave up on, stays so; the panel then says "taking longer than usual".
+  - **Client timeout**: a sync submission waiting more than 120 s (two report slots shared with executive reports) errors in the browser while the server still stores the batch; a retry duplicates it and spends rate-limit budget.
+  - **SC-004 vs research §3**: SC-004 says fallback within 15 s; 3 attempts of 15 s plus backoff is about 46.5 s (inherited from feature 003).
+  - **Untested**: the worker's cancellation path; no live Vertex AI call (measure the fallback rate and `finish_reason` on a 15-candidate batch before enabling `VERTEX_AI_ENABLED`).
+- *Feature 004 (Phase 4), for `agy`* (review at the phase gate; the T017 placeholder and the T022/T023 constraints below were met in Phase 5):
+  - **Placeholder worker (resolved by T022).** T017 must call `batch_anomaly_service.process_batch_evaluation`, but tasks.md creates that module in T022 (Phase 5). With the user's approval, T017 added `backend/app/services/batch_anomaly_service.py` holding only `async def process_batch_evaluation(batch_id: uuid.UUID, *, raise_on_claim_error: bool = False) -> None`.
     - It evaluates nothing. It logs one WARNING per call with `extra` fields `event="batch_evaluation_placeholder_noop"`, `batch_id`, `raise_on_claim_error`, `placeholder_task="T017"` and `implemented_by_task="T022"`.
     - So the worker route answers 200 for every verified delivery, and `LocalTaskDispatcher.dispatch_batch_evaluation` schedules a no-op. Nothing can create a batch before `POST /api/v1/batches` (T023), so no batch is left unprocessed.
     - The default is `False`, as T022's task text says. The user's Phase 4 note wrote `= True` and also asked for T022's exact signature; the two disagree, and the builder followed tasks.md. The route passes `raise_on_claim_error=True` explicitly either way.
@@ -522,7 +571,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
     - The placeholder acknowledges deliveries (200) without running anything. T022 must land before T023 makes batches creatable, or `sync=false` batches would stay PENDING.
     - `task_dispatcher` and `endpoints/tasks.py` import `batch_anomaly_service` at module level. T022 must import the Vertex SDK lazily, and must not import `task_dispatcher` from the service (a cycle); dispatch belongs in the endpoint, as in `audits.py`.
     - T022 must keep "unknown batch id answers 200"; the contract test only passes today because the placeholder ignores its input.
-    - `RecordingDispatcher` and `FailingDispatcher` in `test_reporting_and_export_endpoints.py` implement only `dispatch_audit_job`, so they no longer satisfy `TaskDispatcher`. They still work through `dependency_overrides`; T023's tests need the batch method on them.
+    - `RecordingDispatcher` and `FailingDispatcher` in `test_reporting_and_export_endpoints.py` implement only `dispatch_audit_job`, so they no longer satisfy `TaskDispatcher`. They still work through `dependency_overrides`. T023's tests use their own dispatchers (`RecordingBatchDispatcher`, `FailingBatchDispatcher`) that implement both methods.
   - **CI permission scope.** `pull-requests: read` is workflow-wide, as `agy`'s warning specified. Only `secret-scan` needs it; job-level permissions would be tighter.
   - **Shared queue.** Batch tasks go to the same `CLOUD_TASKS_QUEUE_PATH`, service account and audience as audit tasks; the spec defines no separate queue.
   - **Unverified:** as for audits, only a fake client sees the batch task request; the real `CreateTaskRequest` is never built on this host.
