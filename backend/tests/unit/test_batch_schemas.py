@@ -526,3 +526,14 @@ def test_clamped_scores_always_fit_the_public_response_bounds() -> None:
         FlaggedTransactionAnomalyResponse.model_validate(
             _flagged(uuid.uuid4(), confidence_score=clamp_confidence_score(raw))
         )
+
+
+def test_clamp_batch_risk_score_rejects_nan() -> None:
+    # min(100.0, nan) is 100.0: without the guard a NaN score would read as maximum risk.
+    with pytest.raises(ValueError, match=r"^batch_risk_score must not be NaN$"):
+        clamp_batch_risk_score(math.nan)
+
+
+def test_clamp_confidence_score_rejects_nan() -> None:
+    with pytest.raises(ValueError, match=r"^confidence_score must not be NaN$"):
+        clamp_confidence_score(math.nan)

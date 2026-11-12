@@ -3,6 +3,7 @@
 Each model mirrors the component of the same name in `specs/openapi.yaml`.
 """
 
+import math
 import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -24,12 +25,19 @@ CONFIDENCE_SCORE_MAX = 1.0
 
 def clamp_batch_risk_score(v: float) -> float:
     """A batch risk score forced into `[0.0, 100.0]`, to 2 decimal places (FR-010)."""
-    return round(max(0.0, min(BATCH_RISK_SCORE_MAX, float(v))), 2)
+    value = float(v)
+    # min(100.0, nan) is 100.0, so NaN would otherwise read as the maximum risk.
+    if math.isnan(value):
+        raise ValueError("batch_risk_score must not be NaN")
+    return round(max(0.0, min(BATCH_RISK_SCORE_MAX, value)), 2)
 
 
 def clamp_confidence_score(v: float) -> float:
     """An entry confidence score forced into `[0.0, 1.0]`, to 4 decimal places (FR-010)."""
-    return round(max(0.0, min(CONFIDENCE_SCORE_MAX, float(v))), 4)
+    value = float(v)
+    if math.isnan(value):
+        raise ValueError("confidence_score must not be NaN")
+    return round(max(0.0, min(CONFIDENCE_SCORE_MAX, value)), 4)
 
 
 def _without_null_default(schema: dict[str, Any]) -> None:
