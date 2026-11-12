@@ -26,7 +26,7 @@ from google.oauth2 import id_token
 
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AuthError
-from app.services import audit_service
+from app.services import audit_service, storage_service, task_dispatcher
 from app.services.storage_service import (
     GCSStorageProvider,
     LocalStorageProvider,
@@ -758,3 +758,179 @@ async def test_a_download_filename_that_would_break_the_header_is_refused(filena
     with pytest.raises(ValueError, match="download filename"):
         await provider.signed_download_url(export_key(JOB_ID), download_filename=filename)
     assert bucket.signed == []
+
+
+# --- Feature 004 Phase 4 / US2 (T015): batch payload keys and batch evaluation dispatch ----------
+# New names are reached through their modules, so this section fails on its own (Red) without
+# breaking the collection of the tests above.
+
+BATCH_ID = uuid.UUID("0d9e8f7a-6b5c-4d3e-9f2a-1b0c9d8e7f6a")
+BATCH_KEY = f"{BATCH_ID}.batch.json"
+BATCH_PAYLOAD = b'{"batch_name": "October card settlements", "transactions": []}'
+
+
+def test_the_batch_key_is_derived_from_the_batch_id_only() -> None:
+    assert storage_service.batch_key(BATCH_ID) == BATCH_KEY
+
+
+def test_a_batch_key_is_a_valid_storage_key(tmp_path: Path) -> None:
+    assert LocalStorageProvider(tmp_path).path_for(BATCH_KEY).name == BATCH_KEY
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        f"{BATCH_ID}.json",
+        f"{BATCH_ID}.batch.jsonl",
+        f"{BATCH_ID}.BATCH.json",
+        f"{BATCH_ID}.batch.json.tmp",
+        f"{BATCH_ID}.export.json",
+        f"../{BATCH_ID}.batch.json",
+        "batch.json",
+    ],
+)
+def test_other_batch_like_keys_are_rejected(key: str, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="invalid storage key"):
+        LocalStorageProvider(tmp_path).path_for(key)
+
+
+def test_a_batch_payload_has_the_json_media_type() -> None:
+    assert storage_service._media_type(BATCH_KEY) == "application/json"
+
+
+def stored_names(directory: Path) -> list[str]:
+    return sorted(path.name for path in directory.iterdir())
+
+
+async def test_local_storage_round_trips_a_batch_payload(tmp_path: Path) -> None:
+    storage = LocalStorageProvider(tmp_path)
+
+    await storage.save(BATCH_KEY, BATCH_PAYLOAD)
+
+    assert stored_names(tmp_path) == [BATCH_KEY]
+    assert await storage.read(BATCH_KEY) == BATCH_PAYLOAD
+
+    await storage.delete(BATCH_KEY)
+
+    assert stored_names(tmp_path) == []
+    with pytest.raises(FileNotFoundError):
+        await storage.read(BATCH_KEY)
+
+
+async def test_gcs_round_trips_a_batch_payload_as_json() -> None:
+    provider, bucket = gcs()
+
+    await provider.save(BATCH_KEY, BATCH_PAYLOAD)
+
+    assert bucket.objects == {BATCH_KEY: BATCH_PAYLOAD}
+    assert bucket.content_types[BATCH_KEY] == "application/json"
+    assert await provider.read(BATCH_KEY) == BATCH_PAYLOAD
+
+    await provider.delete(BATCH_KEY)
+
+    assert bucket.objects == {}
+    with pytest.raises(FileNotFoundError):
+        await provider.read(BATCH_KEY)
+
+
+def test_the_batch_task_path_is_the_internal_worker_route() -> None:
+    assert (
+        task_dispatcher.BATCH_TASK_PATH_TEMPLATE
+        == "/api/v1/internal/tasks/batch-evaluations/{batch_id}"
+    )
+
+
+async def test_the_local_dispatcher_runs_the_batch_evaluation_as_a_background_task() -> None:
+    from app.services import batch_anomaly_service
+
+    background_tasks = BackgroundTasks()
+
+    await LocalTaskDispatcher().dispatch_batch_evaluation(BATCH_ID, background_tasks)
+
+    [task] = background_tasks.tasks
+    assert task.func is batch_anomaly_service.process_batch_evaluation
+    assert task.args == (BATCH_ID,)
+    assert task.kwargs == {}
+
+
+async def test_the_local_dispatcher_resolves_the_batch_worker_at_dispatch_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import batch_anomaly_service
+
+    async def patched(batch_id: uuid.UUID) -> None:
+        return None
+
+    monkeypatch.setattr(batch_anomaly_service, "process_batch_evaluation", patched)
+    background_tasks = BackgroundTasks()
+
+    await LocalTaskDispatcher().dispatch_batch_evaluation(BATCH_ID, background_tasks)
+
+    assert background_tasks.tasks[0].func is patched
+
+
+async def test_the_cloud_dispatcher_enqueues_an_oidc_http_task_for_the_batch_worker() -> None:
+    client = FakeTasksClient()
+    background_tasks = BackgroundTasks()
+
+    await cloud_dispatcher(client).dispatch_batch_evaluation(BATCH_ID, background_tasks)
+
+    assert client.requests == [
+        {
+            "parent": QUEUE_PATH,
+            "task": {
+                "http_request": {
+                    "http_method": "POST",
+                    "url": f"{HANDLER_URL}/api/v1/internal/tasks/batch-evaluations/{BATCH_ID}",
+                    "oidc_token": {
+                        "service_account_email": INVOKER_EMAIL,
+                        "audience": AUDIENCE,
+                    },
+                }
+            },
+        }
+    ]
+    assert background_tasks.tasks == []
+
+
+async def test_the_cloud_batch_dispatch_tolerates_a_trailing_slash_on_the_handler_url() -> None:
+    client = FakeTasksClient()
+
+    await cloud_dispatcher(client, f"{HANDLER_URL}/").dispatch_batch_evaluation(
+        BATCH_ID, BackgroundTasks()
+    )
+
+    url = client.requests[0]["task"]["http_request"]["url"]
+    assert url == f"{HANDLER_URL}/api/v1/internal/tasks/batch-evaluations/{BATCH_ID}"
+
+
+async def test_the_cloud_batch_dispatch_calls_cloud_tasks_off_the_event_loop_thread() -> None:
+    client = FakeTasksClient()
+
+    await cloud_dispatcher(client).dispatch_batch_evaluation(BATCH_ID, BackgroundTasks())
+
+    assert client.threads and client.threads[0] != threading.get_ident()
+
+
+async def test_audit_and_batch_tasks_target_different_worker_routes() -> None:
+    client = FakeTasksClient()
+    dispatcher = cloud_dispatcher(client)
+
+    await dispatcher.dispatch_audit_job(BATCH_ID, BackgroundTasks())
+    await dispatcher.dispatch_batch_evaluation(BATCH_ID, BackgroundTasks())
+
+    urls = [request["task"]["http_request"]["url"] for request in client.requests]
+    assert urls == [
+        f"{HANDLER_URL}/api/v1/internal/tasks/audit-jobs/{BATCH_ID}",
+        f"{HANDLER_URL}/api/v1/internal/tasks/batch-evaluations/{BATCH_ID}",
+    ]
+
+
+def test_a_dispatcher_without_batch_dispatch_is_not_a_task_dispatcher() -> None:
+    class AuditOnlyDispatcher:
+        async def dispatch_audit_job(
+            self, job_id: uuid.UUID, background_tasks: BackgroundTasks
+        ) -> None:
+            return None
+
+    assert not isinstance(AuditOnlyDispatcher(), TaskDispatcher)
