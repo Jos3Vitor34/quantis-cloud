@@ -1,0 +1,101 @@
+name: CI
+
+# Pre-merge quality gates (FR-001): secret scan, backend and frontend static checks and tests.
+on:
+  pull_request:
+    branches: [main]
+  push:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: a shallow clone would hide every commit but the last from the scan.
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  backend-ci:
+    name: Backend (ruff, mypy, alembic, pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: quantis
+          POSTGRES_PASSWORD: quantis
+          POSTGRES_DB: quantis
+        # IPv4 loopback only, as in docker-compose.yml.
+        ports:
+          - "127.0.0.1:5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U quantis -d quantis"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ENV: local
+      # Throwaway credentials of the service container above.
+      DATABASE_URL: postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install locked dependencies
+        run: uv sync --frozen --extra dev
+      - name: Generate a per-run JWT secret
+        run: echo "JWT_SECRET_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+      - name: Lint
+        run: uv run --no-sync ruff check .
+      - name: Check formatting
+        run: uv run --no-sync ruff format --check .
+      - name: Type-check
+        run: uv run --no-sync mypy app tests
+      - name: Apply migrations
+        run: uv run --no-sync alembic upgrade head
+      - name: Test with coverage
+        run: uv run --no-sync pytest --cov=app --cov-report=term-missing --cov-report=xml
+
+  frontend-ci:
+    name: Frontend (eslint, tsc, vitest, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # package.json requires Node >= 22.12 (Vite 8).
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Type-check
+        run: npx tsc --noEmit
+      - name: Test
+        run: npx vitest run
+      - name: Build the production bundle
+        run: npm run build
