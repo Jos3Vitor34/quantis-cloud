@@ -448,6 +448,33 @@ async def test_an_unreadable_payload_fails_the_batch_and_is_removed(
     assert not payload_path(upload_dir, batch_id).exists()
 
 
+@pytest.mark.usefixtures("cloud_tasks_oidc")
+async def test_an_unexpected_evaluation_error_fails_the_batch_and_removes_its_payload(
+    client: httpx.AsyncClient,
+    upload_dir: Path,
+    recording_dispatcher: RecordingBatchDispatcher,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = await standard_headers(client)
+    batch_id = (
+        await client.post(BATCHES_PATH, json=batch_request(sync=False), headers=headers)
+    ).json()["id"]
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("engine bug")
+
+    monkeypatch.setattr(batch_anomaly_service, "evaluate_batch", broken)
+
+    # Acknowledged: the failure is recorded on the batch, so Cloud Tasks need not retry.
+    assert (await client.post(task_url(batch_id), headers=OIDC_HEADERS)).status_code == 200
+
+    body = (await client.get(batch_url(batch_id), headers=headers)).json()
+    assert body["status"] == "FAILED"
+    assert body["error_message"] == batch_anomaly_service.INTERNAL_FAILURE_MESSAGE
+    assert "engine bug" not in body["error_message"]
+    assert not payload_path(upload_dir, batch_id).exists()
+
+
 async def test_the_local_dispatcher_runs_a_queued_batch_in_the_background(
     client: httpx.AsyncClient, upload_dir: Path
 ) -> None:

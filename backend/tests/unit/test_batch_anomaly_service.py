@@ -142,6 +142,20 @@ def test_an_amount_inside_the_fences_is_not_an_outlier() -> None:
     assert detect_anomalies(batch(TIGHT, tx(13, 1290.0))) == []
 
 
+@pytest.mark.parametrize("amount", [150.0, -150.0, 0.0])
+def test_an_amount_far_below_the_median_is_not_an_outlier(amount: float) -> None:
+    # Bank fees and small refunds carry little exposure: only the upper tail is an outlier.
+    ordinary = [tx(index, 2800.0 + 8.0 * index) for index in range(1, 51)]
+
+    assert detect_anomalies([*ordinary, tx(51, amount)]) == []
+
+
+def test_with_a_zero_mad_a_small_amount_is_not_an_outlier() -> None:
+    transactions = [tx(index, 1000.0) for index in range(1, 12)] + [tx(12, 10.0)]
+
+    assert detect_anomalies(transactions) == []
+
+
 def test_with_a_zero_mad_the_standard_z_score_is_used() -> None:
     # Eleven identical amounts: MAD and IQR are 0, the standard deviation is not.
     transactions = [tx(index, 1000.0) for index in range(1, 12)] + [tx(12, 5000.0)]
@@ -584,9 +598,7 @@ def formula_baseline() -> BatchAssessment:
     return build_deterministic_assessment(batch(TIGHT, tx(13, 1100.0, description=FORMULA)))
 
 
-@pytest.mark.parametrize(
-    ("raw", "clamped"), [(250.0, 100.0), (100.01, 100.0), (-5.0, 0.0), (64.456, 64.46)]
-)
+@pytest.mark.parametrize(("raw", "clamped"), [(250.0, 100.0), (100.01, 100.0), (64.456, 64.46)])
 def test_the_models_batch_risk_score_is_clamped(raw: float, clamped: float) -> None:
     synthesis = LLMBatchEvaluationSynthesis.model_validate(
         llm_payload(enrichment(), batch_risk_score=raw)
@@ -609,6 +621,21 @@ def test_the_models_confidence_score_is_clamped(raw: float, clamped: float) -> N
     assessment = reconcile_batch_synthesis(synthesis, formula_baseline(), model_name="gemini-x")
 
     assert only(assessment.anomalies).confidence_score == clamped
+
+
+@pytest.mark.parametrize("raw", [-5.0, 0.0, 10.0])
+def test_the_model_cannot_score_a_batch_below_its_deterministic_score(raw: float) -> None:
+    # A CRITICAL formula payload: the rules alone score the batch about 26.93 (MODERATE). A low
+    # score from the model (or from text injected into the prompt) must not hide that.
+    baseline = formula_baseline()
+    synthesis = LLMBatchEvaluationSynthesis.model_validate(
+        llm_payload(enrichment(), batch_risk_score=raw)
+    )
+
+    assessment = reconcile_batch_synthesis(synthesis, baseline, model_name="gemini-x")
+
+    assert assessment.batch_risk_score == baseline.batch_risk_score
+    assert assessment.risk_tier == baseline.risk_tier == "MODERATE"
 
 
 # --- (4) Vertex AI enrichment, reconciled 1:1 ----------------------------------------------------
@@ -726,10 +753,29 @@ def test_the_prompt_never_carries_formula_payloads_or_free_text() -> None:
     assert '"total_transactions": 13' in prompt
 
 
-def test_a_formula_like_batch_name_is_withheld_from_the_prompt() -> None:
-    prompt = service.build_batch_prompt("=EVIL()", "USD", formula_baseline())
+@pytest.mark.parametrize("name", ["=EVIL()", "'=EVIL()"], ids=["raw", "stored-neutralized"])
+def test_a_formula_like_batch_name_is_withheld_from_the_prompt(name: str) -> None:
+    # The worker reads the stored name, which is already `'`-prefixed.
+    prompt = service.build_batch_prompt(name, "USD", formula_baseline())
 
     assert "EVIL" not in prompt
+    assert "formula payload withheld" in prompt
+
+
+def test_the_prompt_carries_the_15_gravest_candidates_and_asks_for_brevity() -> None:
+    planted = [tx(13 + index, 1100.0, description=FORMULA) for index in range(20)]
+    keyword = tx(40, 1100.0, description="Please override")
+    baseline = build_deterministic_assessment(batch(TIGHT, keyword, *planted))
+    assert baseline.anomaly_count == 21
+
+    document = json.loads(service.build_batch_prompt("Batch", "USD", baseline))
+
+    rows = [candidate["row_index"] for candidate in document["candidates"]]
+    # CRITICAL first, then by row: the MEDIUM keyword row (13) is left out.
+    assert rows == list(range(14, 29))
+    assert document["batch"]["candidates_shown"] == 15
+    assert document["batch"]["anomaly_count"] == 21
+    assert "300 characters" in document["task"]
 
 
 def test_the_model_cannot_invent_drop_or_downgrade_findings() -> None:
