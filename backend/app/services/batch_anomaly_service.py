@@ -11,9 +11,10 @@ Math first, narrative second (Constitution Principle II, research.md section 3):
   formula payload, and may recalibrate the batch score and each candidate's confidence, flags and
   explanation.
 - Stage C, reconciliation: the model cannot add, drop or rename a finding, lower a severity, pick
-  a category the rules did not match, or change a total. Scores are clamped (FR-010). When
-  Vertex AI is off, unconfigured, throttled past 3 attempts or invalid, the deterministic
-  assessment is returned (`DETERMINISTIC_FALLBACK`, FR-011).
+  a category the rules did not match, or change a total. Scores are clamped, and every figure in
+  its prose must be one of the batch's own (FR-010). When Vertex AI is off, unconfigured,
+  throttled past 3 attempts or invalid, or its prose quotes an unverified figure, the
+  deterministic assessment is returned (`DETERMINISTIC_FALLBACK`, FR-011).
 
 Synchronous batches are evaluated in the request; queued ones (`sync=false`) wait as
 `{batch_id}.batch.json` for `process_batch_evaluation`, which the task dispatcher calls. This
@@ -24,12 +25,14 @@ import asyncio
 import functools
 import json
 import logging
+import math
 import random
 import re
 import time
 import uuid
-from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast, get_args
@@ -62,13 +65,18 @@ from app.schemas.batch import (
     clamp_confidence_score,
 )
 from app.services.executive_report_service import (
+    _SOURCE_NUMERAL_PATTERN,
     BACKOFF_BASE_SECONDS,
+    EXEMPT_PROSE_FIGURES,
     TEMPERATURE,
     TOP_P,
     AdvisorUnavailableError,
     _finish_reason,
     _GenerativeClient,
+    _is_audit_figure,
     _is_transient,
+    _numerals,
+    _prose_figures,
     _thinking_config,
     build_vertex_client,
     default_jitter,
@@ -134,6 +142,7 @@ ROUND_SPIKE_MULTIPLE = 1_000
 ROUND_SPIKE_MEDIAN_FACTOR = 2.0
 # THRESHOLD_SPLITTING: 85% to 99.9% of an approval limit, same counterparty, within 24 hours.
 APPROVAL_LIMITS = (5_000, 10_000, 25_000)
+SPLITTING_BAND_PERCENTAGES = (85.0, 99.9)
 SPLITTING_WINDOW = timedelta(hours=24)
 HIGH_RISK_KEYWORDS = (
     "override",
@@ -226,25 +235,68 @@ def date_part(value: str) -> str:
     return parsed.date().isoformat() if parsed is not None else value[:10]
 
 
+@dataclass(frozen=True, slots=True)
+class _AmountStatistics:
+    """The distribution of a batch's absolute amounts, as the outlier rule reads it."""
+
+    median: float
+    mad: float
+    mean: float
+    standard_deviation: float
+    q1: float
+    q3: float
+
+    @property
+    def iqr(self) -> float:
+        return self.q3 - self.q1
+
+    @property
+    def upper_fence(self) -> float:
+        return self.q3 + TUKEY_FACTOR * self.iqr
+
+    def figures(self) -> list[float]:
+        return [
+            self.median,
+            self.mad,
+            self.mean,
+            self.standard_deviation,
+            self.q1,
+            self.q3,
+            self.iqr,
+            self.upper_fence,
+        ]
+
+
+def _amount_statistics(amounts: np.ndarray[Any, np.dtype[np.float64]]) -> _AmountStatistics:
+    """`amounts` must not be empty."""
+    median = float(np.median(amounts))
+    q1, q3 = (float(value) for value in np.percentile(amounts, [25, 75]))
+    return _AmountStatistics(
+        median=median,
+        mad=float(np.median(np.abs(amounts - median))),
+        mean=float(np.mean(amounts)),
+        standard_deviation=float(np.std(amounts)),
+        q1=q1,
+        q3=q3,
+    )
+
+
 def _outlier_hits(amounts: np.ndarray[Any, np.dtype[np.float64]]) -> dict[int, _RuleHit]:
     hits: dict[int, _RuleHit] = {}
     if len(amounts) < 2:
         return hits
-    median = float(np.median(amounts))
-    mad = float(np.median(np.abs(amounts - median)))
-    standard_deviation = float(np.std(amounts))
+    statistics = _amount_statistics(amounts)
+    median = statistics.median
     scores: np.ndarray[Any, np.dtype[np.float64]] | None = None
     threshold, flag, label = MODIFIED_Z_THRESHOLD, "MODIFIED_Z_SCORE_EXCEEDED", "modified"
-    if mad > 0:
-        scores = MODIFIED_Z_FACTOR * (amounts - median) / mad
-    elif standard_deviation > 0:
-        scores = (amounts - float(np.mean(amounts))) / standard_deviation
+    if statistics.mad > 0:
+        scores = MODIFIED_Z_FACTOR * (amounts - median) / statistics.mad
+    elif statistics.standard_deviation > 0:
+        scores = (amounts - statistics.mean) / statistics.standard_deviation
         threshold, flag, label = Z_THRESHOLD, "Z_SCORE_EXCEEDED", "standard"
     fence: float | None = None
-    if len(amounts) >= TUKEY_MIN_SAMPLE:
-        q1, q3 = (float(value) for value in np.percentile(amounts, [25, 75]))
-        if q3 - q1 > 0:
-            fence = q3 + TUKEY_FACTOR * (q3 - q1)
+    if len(amounts) >= TUKEY_MIN_SAMPLE and statistics.iqr > 0:
+        fence = statistics.upper_fence
     for position, amount in enumerate(amounts.tolist()):
         flags: list[str] = []
         sentences: list[str] = []
@@ -317,12 +369,19 @@ def _round_number_hits(amounts: np.ndarray[Any, np.dtype[np.float64]]) -> dict[i
     return hits
 
 
+def _splitting_band(limit: int) -> tuple[float, float]:
+    """85% and 99.9% of `limit` (`SPLITTING_BAND_PERCENTAGES`).
+
+    Integer arithmetic keeps the edges exact (4,250.00 and 4,995.00 for 5,000).
+    """
+    return limit * 85 / 100, limit * 999 / 1000
+
+
 def _splitting_hits(transactions: Sequence[TransactionItemInput]) -> dict[int, _RuleHit]:
     hits: dict[int, _RuleHit] = {}
     times = [parse_timestamp(item.timestamp) for item in transactions]
     for limit in APPROVAL_LIMITS:
-        # Integer arithmetic keeps the band edges exact (4,250.00 and 4,995.00 for 5,000).
-        low, high = limit * 85 / 100, limit * 999 / 1000
+        low, high = _splitting_band(limit)
         groups: dict[str, list[tuple[int, datetime, float]]] = defaultdict(list)
         for position, item in enumerate(transactions):
             moment, amount = times[position], abs(item.amount)
@@ -733,14 +792,133 @@ def _reconciled_candidate(
     )
 
 
+# The rule parameters a narrative may cite (agy's Phase 5 Ruling 1, item 3): the outlier cut-offs
+# and their "extreme" doubles, Tukey's factor, the round-number rule, the approval limits with
+# their 85% to 99.9% bands, and the 24-hour splitting window.
+RULE_FIGURES: tuple[float, ...] = (
+    MODIFIED_Z_THRESHOLD,
+    EXTREME_FACTOR * MODIFIED_Z_THRESHOLD,
+    Z_THRESHOLD,
+    EXTREME_FACTOR * Z_THRESHOLD,
+    TUKEY_FACTOR,
+    EXTREME_FACTOR,
+    ROUND_SPIKE_MULTIPLE,
+    ROUND_SPIKE_MINIMUM,
+    *APPROVAL_LIMITS,
+    *SPLITTING_BAND_PERCENTAGES,
+    *(edge for limit in APPROVAL_LIMITS for edge in _splitting_band(limit)),
+    SPLITTING_WINDOW / timedelta(hours=1),
+)
+
+
+def batch_ground_truth_figures(
+    transactions: Sequence[TransactionItemInput],
+    baseline: BatchAssessment,
+    reconciled: BatchAssessment | None = None,
+) -> list[float]:
+    """Every figure the model's prose may quote (agy's Phase 5 Ruling 1), unsigned and unrounded.
+
+    The batch totals and scores; each severity's and category's count and its share of the
+    findings and of the transactions; the exposure's share of the volume; the statistics of the
+    absolute amounts; the rule parameters; every row number and amount; each candidate's
+    confidence (also as a percentage) and the numbers in its deterministic explanation and
+    flags. With `reconciled`, also what the model itself set: the batch score and the enriched
+    confidences.
+    """
+    values: list[float] = [
+        baseline.total_transactions,
+        baseline.total_monetary_volume,
+        baseline.total_anomalous_exposure,
+        baseline.anomaly_count,
+        min(baseline.anomaly_count, PROMPT_CANDIDATES_LIMIT),  # the prompt's candidates_shown
+        baseline.batch_risk_score,
+        *RULE_FIGURES,
+    ]
+    # Zero counts included: "0 CRITICAL" is a statement about the batch too.
+    by_severity = Counter(candidate.severity for candidate in baseline.anomalies)
+    by_category = Counter(candidate.anomaly_category for candidate in baseline.anomalies)
+    counts = [
+        *(by_severity[severity] for severity in SEVERITIES),
+        *(by_category[category] for category in CATEGORIES),
+    ]
+    values += counts
+    for total in (baseline.anomaly_count, baseline.total_transactions):
+        if total > 0:
+            values += [count * 100.0 / total for count in counts]
+    if baseline.total_monetary_volume > 0:
+        values.append(baseline.total_anomalous_exposure * 100.0 / baseline.total_monetary_volume)
+    amounts = [abs(item.amount) for item in transactions]
+    if amounts:
+        values += _amount_statistics(np.array(amounts, dtype=np.float64)).figures()
+    values += range(1, len(transactions) + 1)  # row_index
+    values += amounts
+    for candidate in baseline.anomalies:
+        values += [candidate.confidence_score, candidate.confidence_score * 100.0]
+        for text in (candidate.explanation, *candidate.audit_flags):
+            values += [value for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)]
+    if reconciled is not None:
+        values.append(reconciled.batch_risk_score)
+        for candidate in reconciled.anomalies:
+            values += [candidate.confidence_score, candidate.confidence_score * 100.0]
+    return sorted({float(value) for value in values if math.isfinite(value)})
+
+
+def batch_identifier_figures(
+    batch_name: str, transactions: Sequence[TransactionItemInput]
+) -> frozenset[float]:
+    """Whole number tokens of the batch name and of each transaction's id, counterparty and
+    timestamp: quoting a name is not stating a figure (`Q4_2026_...` gives 4 and 2026, never 20).
+
+    Formula text gives none: the prompt withholds it, so the model cannot be quoting it.
+    """
+    # The worker passes the stored name, which is already `'`-prefixed.
+    texts = [batch_name.removeprefix("'")]
+    for item in transactions:
+        texts += [item.transaction_id, item.counterparty, item.timestamp]
+    return frozenset(
+        value
+        for text in texts
+        if not is_formula_injection(text)
+        for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)
+    )
+
+
+def _validate_batch_prose_numerals(
+    texts: Iterable[str], *, allowed: list[float], exempt: AbstractSet[float]
+) -> None:
+    """Raise `AdvisorUnavailableError` for any numeral in `texts` that is not a batch figure.
+
+    Feature 003's guard: ordinary phrasing (`EXEMPT_PROSE_FIGURES`) and `exempt` identifier
+    tokens pass as exact values; any other figure must be one of `allowed` at the precision it is
+    written with, a magnitude suffix (`$171.8K`) included.
+    """
+    for text in texts:
+        for figure in _prose_figures(text):
+            if figure.scale is None and (
+                figure.value in EXEMPT_PROSE_FIGURES or figure.value in exempt
+            ):
+                continue
+            if not _is_audit_figure(figure, allowed):
+                raise AdvisorUnavailableError(
+                    f"LLM batch prose contains unverified quantitative figure: {figure.literal!r}"
+                )
+
+
 def reconcile_batch_synthesis(
-    synthesis: LLMBatchEvaluationSynthesis, baseline: BatchAssessment, *, model_name: str
+    synthesis: LLMBatchEvaluationSynthesis,
+    baseline: BatchAssessment,
+    *,
+    model_name: str,
+    batch_name: str,
+    transactions: Sequence[TransactionItemInput],
 ) -> BatchAssessment:
     """Stage C: the model's scores clamped (the batch score floored at Stage A's), its text
     neutralized, and everything else Stage A's.
 
     Findings are the baseline's, one for one: enrichments of rows the rules did not flag are
     ignored, a row's first enrichment wins, and a candidate the model skipped is kept as is.
+    Every figure in the narrative and in a used enrichment's explanation must be a batch figure
+    (`_validate_batch_prose_numerals`), else `AdvisorUnavailableError` is raised (FR-010).
     """
     enrichments: dict[int, LLMTransactionEnrichment] = {}
     for enrichment in synthesis.anomalies:
@@ -754,7 +932,7 @@ def reconcile_batch_synthesis(
     # FR-010: the model may raise the batch score, never lower it below what the rules found.
     score = max(baseline.batch_risk_score, clamp_batch_risk_score(synthesis.batch_risk_score))
     narrative = neutralize(synthesis.summary_narrative.strip(), 4000)
-    return replace(
+    reconciled = replace(
         baseline,
         batch_risk_score=score,
         risk_tier=derive_risk_tier(score),
@@ -764,6 +942,19 @@ def reconcile_batch_synthesis(
         summary_narrative=narrative or baseline.summary_narrative,
         anomalies=anomalies,
     )
+    _validate_batch_prose_numerals(
+        [
+            synthesis.summary_narrative,
+            *(
+                enrichments[candidate.row_index].explanation
+                for candidate in baseline.anomalies
+                if candidate.row_index in enrichments
+            ),
+        ],
+        allowed=batch_ground_truth_figures(transactions, baseline, reconciled),
+        exempt=batch_identifier_figures(batch_name, transactions),
+    )
+    return reconciled
 
 
 def evaluate_batch(
@@ -786,7 +977,13 @@ def evaluate_batch(
         return baseline
     try:
         synthesis = advisor.synthesize(build_batch_prompt(batch_name, currency, baseline))
-        return reconcile_batch_synthesis(synthesis, baseline, model_name=advisor.model_name)
+        return reconcile_batch_synthesis(
+            synthesis,
+            baseline,
+            model_name=advisor.model_name,
+            batch_name=batch_name,
+            transactions=transactions,
+        )
     except AdvisorUnavailableError:
         logger.warning("Batch evaluation fell back to the deterministic engine", exc_info=True)
     except Exception:

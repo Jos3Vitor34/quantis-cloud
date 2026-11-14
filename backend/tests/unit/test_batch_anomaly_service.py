@@ -1178,16 +1178,20 @@ def test_the_allow_list_holds_candidate_confidences_and_deterministic_numerals()
     before = ground_truth(transactions)
     after = ground_truth(transactions, reconciled)
 
-    # The baseline confidence, as a score and as a percentage; the z-score in the explanation.
-    for figure in (0.85, 85.0, 2302.88):
+    # The baseline confidence, and the z-score written in the deterministic explanation.
+    for figure in (0.85, 2302.88):
         assert holds(before, figure), figure
     # The enriched confidence (0.91) only once the candidate was enriched.
     assert not holds(before, 0.91)
     assert not holds(before, 91.0)
     assert holds(after, 0.91)
     assert holds(after, 91.0)
-    # The split window's sum is written only in the deterministic explanation.
-    assert holds(ground_truth(nasty_batch()), 9700.0)
+    # A baseline confidence as a percentage: 78 (threshold splitting) is no rule parameter,
+    # unlike 85. The split window's sum is written only in the deterministic explanation.
+    splitting = ground_truth(nasty_batch())
+    assert holds(splitting, 0.78)
+    assert holds(splitting, 78.0)
+    assert holds(splitting, 9700.0)
 
 
 GROUNDED_NARRATIVES = [
