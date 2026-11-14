@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-12 (feature 003 complete; feature 004 Phases 1–5 done: T001–T026). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-14 (feature 003 complete; feature 004 Phases 1–5 APPROVED by `agy`; Post-Phase 5 Hardening T026a–T026b + Phase 6 T027–T030 next). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T026 ticked, T027–T030 (Phase 6) open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
+- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T026 ticked, T026a–T026b (Post-Phase 5 Hardening) and T027–T030 (Phase 6) open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
 - Feature 004 design docs (all in `specs/004-automated-cloud-delivery-anomaly-detection/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/openapi.yaml`.
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
@@ -58,9 +58,9 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
   - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
   - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
-## 6. Current Project State (as of 2026-11-12)
+## 6. Current Project State (as of 2026-11-14)
 
-**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`), Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`) and Phase 4 / US2 (T014–T017, `0626906`..`32e739a`) and Phase 5 / US3 (T018–T026, `08d00d6`..`9e84052`) are implemented. `agy` approved Phase 3 on 2026-11-12 (0 blockers, 1 warning, fixed in `93d8cff`). Next: `agy`'s Phase 4 and Phase 5 gates (see "Feature 004 (Phase 5), for `agy`" and "(Phase 4)" in §8), then Phase 6 / Polish (T027–T030). No reviewer subagent has looked at Phases 1–3. Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
+**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`), Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`, approved by `agy` on 2026-11-12), Phase 4 / US2 (T014–T017, `0626906`..`001b6e9`) and Phase 5 / US3 (T018–T026, `08d00d6`..`e4c9cbb`, including `13c13c9` and `9e84052`) are implemented and APPROVED by `agy` on 2026-11-14 (0 blockers). Next: execute Post-Phase 5 Hardening tasks `T026a`–`T026b` (batch prose numeric consistency guard per `agy`'s §8 ruling below) followed by Phase 6 / Polish (`T027`–`T030`). Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
 
 Feature 004 Phase 5 added:
 - **T018** (`08d00d6`) contract tests for the three batch operations, the seven feature 004 schemas and whole-API parity with the canonical spec (`test_batch_anomaly_openapi.py`).
@@ -549,7 +549,28 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
-- *Feature 004 (Phase 5), for `agy`* (review at the phase gate):
+- *Feature 004 (Phases 4 & 5 Gate Verdict & Rulings by `agy`, 2026-11-14)*:
+  - **Gate Verdict**: **APPROVED (0 blockers)** across `T014`–`T026` (`0626906`..`e4c9cbb`, including `13c13c9` and `9e84052`).
+  - **Ruling 1 — Port Feature 003 Numeric Consistency Guard to Batch Prose (`T026a` / `T026b`, REQUIRED before/with Phase 6)**:
+    - Under `FR-010` (*"mismatched numbers can never be persisted or returned to the user"*), `reconcile_batch_synthesis` in `backend/app/services/batch_anomaly_service.py` MUST validate every quantitative figure in `LLMBatchEvaluationSynthesis.summary_narrative` and each matched candidate's `LLMTransactionEnrichment.explanation` by reusing `_prose_figures`, `_is_audit_figure`, `_numerals`, `_SOURCE_NUMERAL_PATTERN`, and `EXEMPT_PROSE_FIGURES` from `backend/app/services/executive_report_service.py`.
+    - **Batch Ground-Truth Allow-List (`batch_ground_truth_figures`)**:
+      1. *Batch totals & scores*: `total_transactions`, `total_monetary_volume`, `total_anomalous_exposure`, `anomaly_count`, `candidates_shown` (`min(anomaly_count, PROMPT_CANDIDATES_LIMIT)`), `baseline.batch_risk_score`, and the reconciled `batch_risk_score`.
+      2. *Severity & category counts and shares*: for each of the 4 severities (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) and 5 categories, its count across `baseline.anomalies`, its `%` share of `anomaly_count` (`count * 100.0 / anomaly_count` when `anomaly_count > 0`), its `%` share of `total_transactions` (`count * 100.0 / total_transactions`), and `total_anomalous_exposure * 100.0 / total_monetary_volume` (when `total_monetary_volume > 0`).
+      3. *Statistical & rule parameters*: batch distribution stats on `abs(amount)` (`median`, `mad`, `mean`, `std`, `q1`, `q3`, `iqr`, upper Tukey `fence = q3 + 1.5 * iqr`), plus rule constants (`3.5`, `7.0`, `3.0`, `6.0`, `1.5`, `2.0`, `1000`, `10000`, `5000`, `25000`, `85`, `99.9`, `4250`, `4995`, `8500`, `9990`, `21250`, `24975`, `24`).
+      4. *Transaction & candidate figures*: for every submitted transaction, `row_index` and `abs(amount)`; for every `CandidateAnomaly` in `baseline.anomalies`, `confidence_score`, `confidence_score * 100.0`, the enriched `confidence_score` and `confidence_score * 100.0` (when enriched), and all numerals extracted via `_SOURCE_NUMERAL_PATTERN` from the deterministic `candidate.explanation` and `candidate.audit_flags` (which cover `DUPLICATE_OF_ROW_<n>`, split window sums, and z-scores).
+      5. *Identifier token exemptions*: whole `_SOURCE_NUMERAL_PATTERN` tokens (and `abs` values) from non-formula `batch_name`, and from each submitted transaction's non-formula `transaction_id`, `counterparty`, and `timestamp` (`transaction_timestamp`).
+    - **Enforcement**: If any figure extracted by `_prose_figures(text)` from `synthesis.summary_narrative` or any matched candidate's `enrichment.explanation` is neither in `EXEMPT_PROSE_FIGURES` / identifier token exemptions nor matched by `_is_audit_figure(figure, exact_figures, rounded_figures)`, `reconcile_batch_synthesis` MUST raise `AdvisorUnavailableError(f"LLM batch prose contains unverified quantitative figure: {figure.literal!r}")`, causing `evaluate_batch` to catch it and return `DETERMINISTIC_FALLBACK` (`is_fallback=True`, `model_name="deterministic-fallback-v1"`).
+  - **Ruling 2 — Ratified Builder & Review Decisions (`research.md` & `tasks.md` updated)**:
+    - *Upper-tail outliers (`9e84052`)*: Ratified and synced in `research.md` §3 and `tasks.md` `T019` (`M_i > 3.5` when `MAD > 0`, `Z_i > 3.0` when `MAD == 0` and `sigma > 0`, or `x_i > Q_3 + 1.5 * IQR` when `n >= 4` and `IQR > 0`).
+    - *Model batch score floor (`9e84052`)*: Ratified (`max(baseline.batch_risk_score, clamp_batch_risk_score(synthesis.batch_risk_score))`); individual `confidence_score` remains clamped to `[0.0, 1.0]` without a floor.
+    - *Confidence constants, prompt cap & brevity bounds (`9e84052`)*: Ratified (`0.95` formula/duplicate, `0.85` 2x-threshold outlier, `0.78` splitting, `0.75` standard outlier, `0.70` round spike/keyword, `0.60` IQR-fence-only outlier; `PROMPT_CANDIDATES_LIMIT = 15`; prompt task bounds of 1–5 flags, `<= 300` char explanation, `<= 600` char narrative; `batch_name.removeprefix("'")` before `is_formula_injection`).
+    - *Clean batches*: Ratified that batches with `0` deterministic findings skip Vertex AI and return `evaluation_mode="DETERMINISTIC_FALLBACK"`, `is_fallback=True`, `batch_risk_score=0.0`, `risk_tier="LOW"`.
+    - *Formula & duplicate rules*: Ratified that `SUSPICIOUS_DESCRIPTION_OR_INJECTION` inspects `description` and `counterparty` while neutralizing `transaction_id`, `counterparty`, `timestamp`, and `batch_name` on persistence; duplicate key uses `round(abs(amount), 2)` and ISO date (or first 10 chars).
+    - *Phase 4 worker & storage*: Ratified `T014`–`T017` (`{batch_id}.batch.json`, shared Cloud Tasks queue/SA/audience, `process_batch_evaluation(..., raise_on_claim_error=True)` returning `500` on DB claim errors for Cloud Tasks retry and `200` idempotently on missing/already-claimed batches, and `202` with `FAILED` status when Cloud Tasks dispatch fails).
+  - **Ruling 3 — Live Vertex AI 15-Candidate Smoke Test Requirement**:
+    - Offline/CI Phase 6 tasks (`T027`–`T030`) require no live GCP credentials (`VERTEX_AI_ENABLED=false`, mocked Vertex AI fixtures per `spec.md` Assumptions).
+    - **Pre-Production Release Gate**: Before flipping `VERTEX_AI_ENABLED=true` on the production Cloud Run `quantis-api` service, execute a one-time live Vertex AI smoke test against `gemini-2.5-flash` (`us-central1`) using both preloaded demo sample batches (`Q4_2026_Wire_Disbursements_Batch`, `FY2026_Corporate_Card_Settlements`) and a 15-candidate batch to verify `finish_reason == STOP` (no `MAX_TOKENS` truncation under `4096`), single-attempt latency (`< 15s` per `SC-004`), and the `T026b` numeral-guard pass/fallback rate.
+- *Feature 004 (Phase 5), for `agy`* (historical notes from the build, resolved/ratified above):
   - **Numbers in the model's prose are not checked** (review Important 4). The narrative and the per-finding explanations are free model text: they could state an amount, count or exposure different from the computed ones. FR-010 says mismatched numbers must never be returned; feature 003 solved the same problem with `_validate_prose_numerals`. Needs a ruling: reuse a numeral allow-list (totals, candidate amounts, medians, fences, limits, z-scores), or exempt batch prose.
   - **Upper-tail outliers.** research.md §3 writes `|M_i| > 3.5` but says amounts that *exceed*; the builder flags the upper tail only (review fix), so a $150 fee among $3,000 payments is not a HIGH outlier.
   - **Model score floor.** The model's batch score is floored at the deterministic score (it can raise the tier, never lower it). Confidence is not floored.
