@@ -1576,10 +1576,11 @@ def test_a_narrative_must_quote_the_reconciled_severity_shares() -> None:
 def test_category_counts_cover_every_matched_rule_and_the_reconciled_primary_one() -> None:
     # Five formula rows that share a counterparty, amount and date: all five are primarily
     # SUSPICIOUS, and rows 14 to 17 also match DUPLICATE (4 of the 5 findings, 80%; 4 of the 17
-    # transactions, 23.53%).
+    # transactions, 23.53%). At 1,000.00 they leave every other row inside the fences.
     same = {"counterparty": "Acme Corp", "timestamp": "2026-10-05T09:00:00Z"}
-    planted = [tx(13 + index, 1100.0, description=FORMULA, **same) for index in range(5)]
+    planted = [tx(13 + index, 1000.0, description=FORMULA, **same) for index in range(5)]
     transactions = batch(TIGHT, *planted)
+    assert build_deterministic_assessment(transactions).anomaly_count == 5
     switched = enrichment(14, anomaly_category="DUPLICATE_TRANSACTION")
 
     before = ground_truth(transactions)

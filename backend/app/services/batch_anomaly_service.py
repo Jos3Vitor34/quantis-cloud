@@ -240,6 +240,8 @@ def date_part(value: str) -> str:
 class _AmountStatistics:
     """The distribution of a batch's absolute amounts, as the outlier rule reads it."""
 
+    minimum: float
+    maximum: float
     median: float
     mad: float
     mean: float
@@ -257,6 +259,8 @@ class _AmountStatistics:
 
     def figures(self) -> list[float]:
         return [
+            self.minimum,
+            self.maximum,
             self.median,
             self.mad,
             self.mean,
@@ -273,6 +277,8 @@ def _amount_statistics(amounts: np.ndarray[Any, np.dtype[np.float64]]) -> _Amoun
     median = float(np.median(amounts))
     q1, q3 = (float(value) for value in np.percentile(amounts, [25, 75]))
     return _AmountStatistics(
+        minimum=float(np.min(amounts)),
+        maximum=float(np.max(amounts)),
         median=median,
         mad=float(np.median(np.abs(amounts - median))),
         mean=float(np.mean(amounts)),
@@ -803,7 +809,8 @@ def _reconciled_candidate(
 
 # The rule parameters a narrative may cite (agy's Phase 5 Ruling 1, item 3): the outlier cut-offs
 # and their "extreme" doubles, Tukey's factor, the round-number rule, the approval limits with
-# their 85% to 99.9% bands, and the 24-hour splitting window.
+# their 85% to 99.9% bands, and the 24-hour splitting window. Ruling 1a (T026c) adds the risk
+# tier floors (20 / 50 / 75).
 RULE_FIGURES: tuple[float, ...] = (
     MODIFIED_Z_THRESHOLD,
     EXTREME_FACTOR * MODIFIED_Z_THRESHOLD,
@@ -817,7 +824,9 @@ RULE_FIGURES: tuple[float, ...] = (
     *(per_mille / 10 for per_mille in SPLITTING_BAND_PER_MILLE),
     *(edge for limit in APPROVAL_LIMITS for edge in _splitting_band(limit)),
     SPLITTING_WINDOW / timedelta(hours=1),
+    *(floor for floor, _ in RISK_TIER_FLOORS),
 )
+_IDENTIFIER_FIELDS = ("transaction_id", "counterparty", "transaction_timestamp")
 
 
 def batch_ground_truth_figures(
@@ -825,70 +834,93 @@ def batch_ground_truth_figures(
     baseline: BatchAssessment,
     reconciled: BatchAssessment | None = None,
 ) -> list[float]:
-    """Every figure the model's prose may quote (agy's Phase 5 Ruling 1), unsigned and unrounded.
+    """Every figure the model's prose may quote (agy's Phase 5 Ruling 1 and Ruling 1a), unsigned
+    and unrounded: what the rules computed and the prompt showed, never what the model set.
 
-    The batch totals and scores; each severity's and category's count and its share of the
-    findings and of the transactions; the exposure's share of the volume; the statistics of the
-    absolute amounts; the rule parameters; every row number and amount; each candidate's
-    confidence (also as a percentage) and the numbers in its deterministic explanation and
-    flags. With `reconciled`, also what the model itself set: the batch score and the enriched
-    confidences.
+    - The batch totals and the deterministic score; the anomaly rate and its clean complement;
+      the exposure's share of the volume; the rule parameters.
+    - Each severity's and category's count (as the primary rule, and among every matched rule)
+      with its share of the findings and of the transactions. With `reconciled` these count the
+      findings as they are returned, after the model raised a severity or picked another matched
+      rule; nothing else is read from `reconciled`.
+    - The statistics of the absolute amounts, the smallest and the largest included.
+    - For each flagged transaction only: its row number and amount, the amount's share of the
+      volume and of the exposure and its multiple of the median, its deterministic confidence
+      (also as a percentage) and the numbers in its deterministic explanation and flags.
     """
+    total, anomaly_count = baseline.total_transactions, baseline.anomaly_count
+    volume, exposure = baseline.total_monetary_volume, baseline.total_anomalous_exposure
     values: list[float] = [
-        baseline.total_transactions,
-        baseline.total_monetary_volume,
-        baseline.total_anomalous_exposure,
-        baseline.anomaly_count,
-        min(baseline.anomaly_count, PROMPT_CANDIDATES_LIMIT),  # the prompt's candidates_shown
+        total,
+        volume,
+        exposure,
+        anomaly_count,
+        min(anomaly_count, PROMPT_CANDIDATES_LIMIT),  # the prompt's candidates_shown
         baseline.batch_risk_score,
         *RULE_FIGURES,
     ]
+    findings = reconciled.anomalies if reconciled is not None else baseline.anomalies
+    by_severity = Counter(finding.severity for finding in findings)
+    by_primary = Counter(finding.anomaly_category for finding in findings)
+    by_matched = Counter(category for finding in findings for category in finding.categories)
     # Zero counts included: "0 CRITICAL" is a statement about the batch too.
-    by_severity = Counter(candidate.severity for candidate in baseline.anomalies)
-    by_category = Counter(candidate.anomaly_category for candidate in baseline.anomalies)
     counts = [
         *(by_severity[severity] for severity in SEVERITIES),
-        *(by_category[category] for category in CATEGORIES),
+        *(by_primary[category] for category in CATEGORIES),
+        *(by_matched[category] for category in CATEGORIES),
     ]
     values += counts
-    for total in (baseline.anomaly_count, baseline.total_transactions):
-        if total > 0:
-            values += [count * 100.0 / total for count in counts]
-    if baseline.total_monetary_volume > 0:
-        values.append(baseline.total_anomalous_exposure * 100.0 / baseline.total_monetary_volume)
-    amounts = [abs(item.amount) for item in transactions]
-    if amounts:
-        values += _amount_statistics(np.array(amounts, dtype=np.float64)).figures()
-    values += range(1, len(transactions) + 1)  # row_index
-    values += amounts
+    for whole in (anomaly_count, total):
+        if whole > 0:
+            values += [count * 100.0 / whole for count in counts]
+    if total > 0:
+        values += [anomaly_count * 100.0 / total, (total - anomaly_count) * 100.0 / total]
+    if volume > 0:
+        values.append(exposure * 100.0 / volume)
+    median = 0.0
+    if transactions:
+        statistics = _amount_statistics(
+            np.array([abs(item.amount) for item in transactions], dtype=np.float64)
+        )
+        values += statistics.figures()
+        median = statistics.median
     for candidate in baseline.anomalies:
-        values += [candidate.confidence_score, candidate.confidence_score * 100.0]
+        amount = abs(candidate.amount)
+        values += [
+            candidate.row_index,
+            amount,
+            candidate.confidence_score,
+            candidate.confidence_score * 100.0,
+        ]
+        values += [amount * 100.0 / whole for whole in (volume, exposure) if whole > 0]
+        if median > 0:
+            values.append(amount / median)
         for text in (candidate.explanation, *candidate.audit_flags):
             values += [value for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)]
-    if reconciled is not None:
-        values.append(reconciled.batch_risk_score)
-        for candidate in reconciled.anomalies:
-            values += [candidate.confidence_score, candidate.confidence_score * 100.0]
     return sorted({float(value) for value in values if math.isfinite(value)})
 
 
 def batch_identifier_figures(
-    batch_name: str, transactions: Sequence[TransactionItemInput]
+    batch_name: str, anomalies: Sequence[CandidateAnomaly]
 ) -> frozenset[float]:
-    """Whole number tokens of the batch name and of each transaction's id, counterparty and
-    timestamp: quoting a name is not stating a figure (`Q4_2026_...` gives 4 and 2026, never 20).
+    """Whole number tokens of the batch name and of each flagged transaction's id, counterparty
+    and timestamp: quoting a name is not stating a figure (`Q4_2026_...` gives 4 and 2026, never
+    20).
 
-    Formula text gives none: the prompt withholds it, so the model cannot be quoting it.
+    Only what the prompt shows: unflagged transactions give none, and neither does formula text,
+    which the prompt withholds, so the model cannot be quoting either.
     """
     # The worker passes the stored name, which is already `'`-prefixed.
-    texts = [batch_name.removeprefix("'")]
-    for item in transactions:
-        texts += [item.transaction_id, item.counterparty, item.timestamp]
+    name = batch_name.removeprefix("'")
+    texts = [] if is_formula_injection(name) else [name]
+    for candidate in anomalies:
+        texts += [
+            cast(str, getattr(candidate, field_name))
+            for field_name in _IDENTIFIER_FIELDS
+            if field_name not in candidate.formula_fields
+        ]
     return frozenset(
-        value
-        for text in texts
-        if not is_formula_injection(text)
-        for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)
+        value for text in texts for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)
     )
 
 
@@ -926,9 +958,10 @@ def reconcile_batch_synthesis(
 
     Findings are the baseline's, one for one: enrichments of rows the rules did not flag are
     ignored, a row's first enrichment wins, and a candidate the model skipped is kept as is.
-    Every figure in the narrative and in a used enrichment's explanation must be a batch figure
-    (`_validate_batch_prose_numerals`), else `AdvisorUnavailableError` is raised (FR-010). An
-    explanation too short to be used is not checked: it is not returned.
+    Every figure in the model's text that is returned must be a batch figure
+    (`_validate_batch_prose_numerals`), else `AdvisorUnavailableError` is raised (FR-010): the
+    narrative, each used enrichment's explanation, and each model flag a finding keeps. What is
+    not returned is not checked: an explanation too short to be used, or a flag past the bound.
     """
     enrichments: dict[int, LLMTransactionEnrichment] = {}
     for enrichment in synthesis.anomalies:
@@ -961,9 +994,15 @@ def reconcile_batch_synthesis(
                 if candidate.row_index in enrichments
                 and _model_explanation(enrichments[candidate.row_index]) is not None
             ),
+            # A finding's flags are the deterministic ones, then those of the model that fit.
+            *(
+                flag
+                for candidate, finding in zip(baseline.anomalies, anomalies, strict=True)
+                for flag in finding.audit_flags[len(candidate.audit_flags) :]
+            ),
         ],
         allowed=batch_ground_truth_figures(transactions, baseline, reconciled),
-        exempt=batch_identifier_figures(batch_name, transactions),
+        exempt=batch_identifier_figures(batch_name, baseline.anomalies),
     )
     return reconciled
 
