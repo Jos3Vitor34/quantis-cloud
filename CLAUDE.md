@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-14 (feature 003 complete; feature 004 Phases 1–5 APPROVED by `agy`; Post-Phase 5 Hardening T026a–T026b + Phase 6 T027–T030 next). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-14 (feature 003 complete; feature 004 fully implemented: Phases 1–5 APPROVED by `agy`, Post-Phase 5 Hardening T026a–T026b and Phase 6 T027–T030 done and awaiting `agy`'s sign-off). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -13,7 +13,7 @@
 - Governance: `.specify/memory/constitution.md` (v1.0.0, ratified 2026-10-24)
 - Domain Invariants: `specs/domain.md`
 - API Contracts: `specs/openapi.yaml` is canonical. `specs/001-auth-and-demo-session/contracts/openapi.yaml` is its exact `/api/v1/auth/*` subset (its `ErrorResponse.error_code` enum lists only the auth codes); `tests/contract/test_auth_openapi.py` enforces that. The 002 contract copy is byte-identical to the canonical spec (checked by T040).
-- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has T001–T026 ticked, T026a–T026b (Post-Phase 5 Hardening) and T027–T030 (Phase 6) open). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
+- Active Tasks: `specs/004-automated-cloud-delivery-anomaly-detection/tasks.md` (features 001, 002 and 003 are complete; 004 has every task ticked: T001–T030 plus T026a–T026b). The 004 contract copy is byte-identical to the canonical spec. The 003 copy is its exact 001 + 002 + 003 subset (checked by `test_executive_reporting_openapi.py`), and the 002 copy its exact 001 + 002 subset (`test_audits_openapi.py`).
 - Feature 004 design docs (all in `specs/004-automated-cloud-delivery-anomaly-detection/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `contracts/openapi.yaml`.
 - Feature design docs (all in `specs/001-auth-and-demo-session/`): `spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `checklists/requirements.md`
 
@@ -60,7 +60,43 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-11-14)
 
-**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`), Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`, approved by `agy` on 2026-11-12), Phase 4 / US2 (T014–T017, `0626906`..`001b6e9`) and Phase 5 / US3 (T018–T026, `08d00d6`..`e4c9cbb`, including `13c13c9` and `9e84052`) are implemented and APPROVED by `agy` on 2026-11-14 (0 blockers). Next: execute Post-Phase 5 Hardening tasks `T026a`–`T026b` (batch prose numeric consistency guard per `agy`'s §8 ruling below) followed by Phase 6 / Polish (`T027`–`T030`). Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
+**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`), Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`, approved by `agy` on 2026-11-12), Phase 4 / US2 (T014–T017, `0626906`..`001b6e9`) and Phase 5 / US3 (T018–T026, `08d00d6`..`e4c9cbb`, including `13c13c9` and `9e84052`) are implemented and APPROVED by `agy` on 2026-11-14 (0 blockers). Post-Phase 5 Hardening (`T026a`–`T026b`, `345c004`, `d7a8a86`, review fix `dc2964b`) and Phase 6 / Polish (`T027`–`T030`, verification only) are done: feature 004 is fully implemented (32 / 32 tasks). Next: `agy`'s sign-off on the hardening and on Phase 6, and rulings on the guard's open items in §8. Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
+
+Feature 004 Post-Phase 5 Hardening (T026a–T026b, the batch prose numeral guard, FR-010):
+- **T026a** (`345c004`, Red: 108 failures) section (6) of `tests/unit/test_batch_anomaly_service.py`.
+- **T026b** (`d7a8a86`) in `services/batch_anomaly_service.py`:
+  - `reconcile_batch_synthesis(synthesis, baseline, *, model_name, batch_name, transactions)`: the two new keyword arguments are required, because the ruled allow-list needs every submitted row. `evaluate_batch` is its only caller.
+  - `batch_ground_truth_figures(transactions, baseline, reconciled=None) -> list[float]` is Ruling 1's allow-list, unsigned and unrounded:
+    - totals, `candidates_shown` and the baseline score;
+    - severity and primary-category counts over `baseline.anomalies`, with their shares of the findings and of the transactions, and the exposure's share of the volume;
+    - the statistics of the absolute amounts (`_amount_statistics`, shared with `_outlier_hits`);
+    - `RULE_FIGURES` (the 19 ruled constants, derived from the rule constants);
+    - every row number and `abs(amount)`;
+    - each candidate's confidence (also ×100) and the numerals of its deterministic explanation and flags;
+    - with `reconciled`, the reconciled score and the enriched confidences.
+  - `batch_identifier_figures(batch_name, transactions)`: whole `_SOURCE_NUMERAL_PATTERN` tokens of the batch name (after `removeprefix("'")`) and of every transaction's id, counterparty and timestamp. Formula text gives none.
+  - `_validate_batch_prose_numerals(texts, *, allowed, exempt)` reads the model's raw `summary_narrative` and the explanation of each enrichment that is used (a row's first enrichment, on a flagged row, at least 10 characters once trimmed). An unverified figure raises `AdvisorUnavailableError("LLM batch prose contains unverified quantitative figure: '<literal>'")`.
+  - The fallback warning now ends with the reason, so a refused figure can be told from an outage in the logs.
+  - `SPLITTING_BAND_PER_MILLE = (850, 999)` is the one source of the splitting band (`_splitting_band`, and the 85 / 99.9 in `RULE_FIGURES`).
+- The ruling writes `_is_audit_figure(figure, exact_figures, rounded_figures)`; the real helper takes `(figure, allowed)` and is called that way.
+- **Review** (reviewer subagent, `345c004..d7a8a86`): nothing critical, no implementation bug, no behaviour change from the refactor (3,000 random batches compared with the previous module). Important 1 (two test gaps) and minors 3, 4 and 5 are fixed in `dc2964b`. Its findings about the ruling itself are in §8.
+
+Hardening gates: 225 tests in the unit module; 52 mutations of the guard, all caught.
+
+Feature 004 Phase 6 (T027–T030, verification only; no source change was needed):
+- **T027**: the four contract modules pass (271 tests). The 004 copy is byte-identical to the canonical spec. An independent script (every `$ref` inlined, prose dropped, `const` read as a one-value `enum`) compared the generated document with `specs/openapi.yaml`: 18 operations on each side, 0 structural differences, and `ErrorCode` the only generated-only schema. The 001 / 002 / 003 copies hold 6 / 10 / 13 operations, each identical to the canonical operation apart from the error-code enum, which is an ordered subset (9 / 13 / 15 of 17 codes).
+- **T028**: `ruff check`, `ruff format --check` (93 files) and `mypy app tests` (88 files) are clean.
+- **T029**: eslint and tsc are clean; 238 vitest tests pass (15 files). Frontend sources are unchanged since Phase 5.
+- **T030**:
+  - `pytest --cov=app --cov-report=term-missing`: 2165 tests pass (1 POSIX-only skip) in about 105 s; 95% coverage overall, 93% for `batch_anomaly_service.py`. One earlier full run hit the known `*.XLSX.tmp` flake in `test_audit_endpoints.py` (see "Flaky test" below); the module passed when re-run.
+  - Loopback: tests, the CI service container and `.env.example` connect to `127.0.0.1`; the quickstart and the OpenAPI `servers` say `http://localhost:8000`. The only `localhost` in code is the browser side, as in feature 003 Phase 6: the frontend's default `API_BASE_URL` and the default `CORS_ORIGINS`.
+  - Quickstart Scenarios 1–3 against live uvicorn + Postgres with `VERTEX_AI_ENABLED=false` (run again after the review fix): 31 of 31 checks passed.
+    - Health took 6 ms; the documented sync batch 32 ms (201, ELEVATED 54.74, 6 transactions, volume 171805.0, TXN-005 `AMOUNT_OUTLIER` HIGH and TXN-006 `DUPLICATE_TRANSACTION` HIGH, `DETERMINISTIC_FALLBACK`); the queued one was acknowledged in 23 ms and completed with the same result.
+    - A standard user got 404 with the documented body for a demo user's batch and for a sample, and an empty list.
+    - The worker route answered 401 `AUTH_TOKEN_INVALID` with no token, a forged token and a Quantis access token.
+    - The 11th submission got 429 with `Retry-After`.
+  - Scenario 1, step 2 (workflow contents) is covered by `tests/unit/test_cicd_workflows.py`.
+- Not done in Phase 6: a browser pass (no UI change since Phase 5's 9 of 9), any run on GitHub, and any live Vertex AI call (so the guard has never seen real model output; Ruling 3's smoke test is still owed before `VERTEX_AI_ENABLED=true`).
 
 Feature 004 Phase 5 added:
 - **T018** (`08d00d6`) contract tests for the three batch operations, the seven feature 004 schemas and whole-API parity with the canonical spec (`test_batch_anomaly_openapi.py`).
@@ -570,8 +606,20 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
   - **Ruling 3 — Live Vertex AI 15-Candidate Smoke Test Requirement**:
     - Offline/CI Phase 6 tasks (`T027`–`T030`) require no live GCP credentials (`VERTEX_AI_ENABLED=false`, mocked Vertex AI fixtures per `spec.md` Assumptions).
     - **Pre-Production Release Gate**: Before flipping `VERTEX_AI_ENABLED=true` on the production Cloud Run `quantis-api` service, execute a one-time live Vertex AI smoke test against `gemini-2.5-flash` (`us-central1`) using both preloaded demo sample batches (`Q4_2026_Wire_Disbursements_Batch`, `FY2026_Corporate_Card_Settlements`) and a 15-candidate batch to verify `finish_reason == STOP` (no `MAX_TOKENS` truncation under `4096`), single-attempt latency (`< 15s` per `SC-004`), and the `T026b` numeral-guard pass/fallback rate.
+- *Feature 004 (T026a–T026b and Phase 6), for `agy`* (open after the hardening; none was changed by the builder):
+  - **Model `audit_flags` are outside the guard** (reviewer R1). Ruling 1 names the narrative and the explanations only. A model flag is free text of up to 120 characters, stored and shown: `"Exposure 9,999,999.00 USD"` as a flag is returned. FR-010 covers anything returned, so a prompt injection only has to aim at the flags.
+  - **The model can back a figure with its own score or confidence** (R2). Ruling 1 allow-lists the reconciled score and the enriched confidences, so a score of 47.3 makes "47.3% of the batch volume is exposed" pass, and a confidence of 0.37 makes "37% of the volume" pass.
+  - **Counts are the baseline's** (R7). After the model raises a severity (which Stage C allows), "3 of the 5 findings (60%) are HIGH" passes while the returned findings hold 4, and "4 of the 5 (80%)" is refused. The builder counted by primary `anomaly_category` and baseline severity, the literal reading; counts by all matched `categories` are not in the list either.
+  - **Every row, amount and identifier is allowed, not only the 15 candidates the prompt shows** (R4). In a batch of N rows every whole number from 1 to N passes, so "12 transactions were flagged" passes in the 13-row test batch; time-of-day tokens of any timestamp are exempt too. Feature 003 limits these to the findings in the prompt.
+  - **Exemptions inherited from feature 003** (R3): 0–10, 100, the remediation timeframes and Benford's shares pass unchecked, though a batch has no Benford analysis and its finding counts are usually 10 or fewer. "9 transactions were flagged, 7 of them CRITICAL" passes on a one-finding batch.
+  - **Rule constants with suffix rounding** (R5): "$5K", "$25K" or "85% of the volume" pass in any batch.
+  - **Formats the feature 003 reader does not see** (R6; inherited): `9.999.999,00`, `5 000 000`, `1e9`, `47txns`, `No.47`, number words.
+  - **Grounded phrasings that fall back** (R8; they will weigh on the fallback rate of Ruling 3's smoke test): the anomaly rate ("5 of 60 transactions (8.3%)") and its complement, one candidate's share of the volume or of the exposure, a multiple of the median ("about 69 times"), a payment's percentage of an approval limit, the tier thresholds (20 / 50 / 75), and round approximations ("approximately 203,000 USD"; "$203K" passes).
+  - **Numbers the prompt itself gives** (R9): the length in `[formula payload withheld: 36 characters]`, and an identifier token cut by the prompt's 64-character limit.
+  - **Not pinned by a test** (they are open questions above): primary-category and baseline-severity counts. `candidates_shown` and the numerals of the deterministic flags cannot be pinned: each is always also a row number, a constant or a number in an explanation.
+  - **Documentation drift in the feature 004 docs**: GEMINI.md says 17 operations (there are 18); quickstart.md names the branch `004-automated-cloud-delivery-anomaly-detection` (it is `feature/004-ci-cd-cloud-deployment-vertex-ai`) and says Node 20+ (`frontend/package.json` needs >= 22.12).
 - *Feature 004 (Phase 5), for `agy`* (historical notes from the build, resolved/ratified above):
-  - **Numbers in the model's prose are not checked** (review Important 4). The narrative and the per-finding explanations are free model text: they could state an amount, count or exposure different from the computed ones. FR-010 says mismatched numbers must never be returned; feature 003 solved the same problem with `_validate_prose_numerals`. Needs a ruling: reuse a numeral allow-list (totals, candidate amounts, medians, fences, limits, z-scores), or exempt batch prose.
+  - **Numbers in the model's prose are not checked** (review Important 4; resolved by T026a/T026b under Ruling 1). The narrative and the per-finding explanations are free model text: they could state an amount, count or exposure different from the computed ones. FR-010 says mismatched numbers must never be returned; feature 003 solved the same problem with `_validate_prose_numerals`.
   - **Upper-tail outliers.** research.md §3 writes `|M_i| > 3.5` but says amounts that *exceed*; the builder flags the upper tail only (review fix), so a $150 fee among $3,000 payments is not a HIGH outlier.
   - **Model score floor.** The model's batch score is floored at the deterministic score (it can raise the tier, never lower it). Confidence is not floored.
   - **Builder-chosen numbers** (the spec gives none): outlier MEDIUM 0.75 / LOW 0.6, "extreme" at twice the cut-off; keyword MEDIUM 0.7; round spike MEDIUM 0.7; 15 prompt candidates; the brevity limits in the prompt's task text (1–5 flags, 300 / 600 characters).
