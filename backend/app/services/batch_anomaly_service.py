@@ -105,6 +105,7 @@ RISK_TIER_FLOORS: tuple[tuple[float, BatchRiskTier], ...] = (
 
 MAX_AUDIT_FLAGS = 10
 MAX_AUDIT_FLAG_LENGTH = 120
+MIN_EXPLANATION_LENGTH = 10
 MAX_EXPLANATION_LENGTH = 1500
 MAX_TRANSACTION_ID_LENGTH = 128
 MAX_COUNTERPARTY_LENGTH = 255
@@ -142,7 +143,7 @@ ROUND_SPIKE_MULTIPLE = 1_000
 ROUND_SPIKE_MEDIAN_FACTOR = 2.0
 # THRESHOLD_SPLITTING: 85% to 99.9% of an approval limit, same counterparty, within 24 hours.
 APPROVAL_LIMITS = (5_000, 10_000, 25_000)
-SPLITTING_BAND_PERCENTAGES = (85.0, 99.9)
+SPLITTING_BAND_PER_MILLE = (850, 999)
 SPLITTING_WINDOW = timedelta(hours=24)
 HIGH_RISK_KEYWORDS = (
     "override",
@@ -370,11 +371,12 @@ def _round_number_hits(amounts: np.ndarray[Any, np.dtype[np.float64]]) -> dict[i
 
 
 def _splitting_band(limit: int) -> tuple[float, float]:
-    """85% and 99.9% of `limit` (`SPLITTING_BAND_PERCENTAGES`).
+    """85% and 99.9% of `limit`.
 
     Integer arithmetic keeps the edges exact (4,250.00 and 4,995.00 for 5,000).
     """
-    return limit * 85 / 100, limit * 999 / 1000
+    low, high = SPLITTING_BAND_PER_MILLE
+    return limit * low / 1000, limit * high / 1000
 
 
 def _splitting_hits(transactions: Sequence[TransactionItemInput]) -> dict[int, _RuleHit]:
@@ -608,7 +610,7 @@ class LLMTransactionEnrichment(BaseModel):
     # Finite only; clamped to [0.0, 1.0] by reconciliation.
     confidence_score: float = Field(allow_inf_nan=False)
     audit_flags: list[str] = Field(min_length=1, max_length=MAX_AUDIT_FLAGS)
-    explanation: str = Field(min_length=10, max_length=MAX_EXPLANATION_LENGTH)
+    explanation: str = Field(min_length=MIN_EXPLANATION_LENGTH, max_length=MAX_EXPLANATION_LENGTH)
 
 
 class LLMBatchEvaluationSynthesis(BaseModel):
@@ -768,6 +770,13 @@ def _model_flags(flags: Sequence[str]) -> list[str]:
     return [neutralize(flag, MAX_AUDIT_FLAG_LENGTH) for flag in cleaned if flag]
 
 
+def _model_explanation(enrichment: LLMTransactionEnrichment) -> str | None:
+    """The model's explanation as it is returned (trimmed, neutralized, cut), or None when it is
+    too short to use and the deterministic one is kept."""
+    explanation = neutralize(enrichment.explanation.strip(), MAX_EXPLANATION_LENGTH)
+    return explanation if len(explanation) >= MIN_EXPLANATION_LENGTH else None
+
+
 def _reconciled_candidate(
     candidate: CandidateAnomaly, enrichment: LLMTransactionEnrichment
 ) -> CandidateAnomaly:
@@ -779,7 +788,7 @@ def _reconciled_candidate(
     )
     severity = min(candidate.severity, enrichment.severity, key=SEVERITY_RANK.__getitem__)
     categories = (category, *(other for other in candidate.categories if other != category))
-    explanation = neutralize(enrichment.explanation.strip(), MAX_EXPLANATION_LENGTH)
+    explanation = _model_explanation(enrichment)
     return replace(
         candidate,
         anomaly_category=category,
@@ -788,7 +797,7 @@ def _reconciled_candidate(
         confidence_score=clamp_confidence_score(enrichment.confidence_score),
         # The deterministic rules stay on record ahead of the model's flags.
         audit_flags=_bounded_flags([*candidate.audit_flags, *_model_flags(enrichment.audit_flags)]),
-        explanation=explanation if len(explanation) >= 10 else candidate.explanation,
+        explanation=explanation if explanation is not None else candidate.explanation,
     )
 
 
@@ -805,7 +814,7 @@ RULE_FIGURES: tuple[float, ...] = (
     ROUND_SPIKE_MULTIPLE,
     ROUND_SPIKE_MINIMUM,
     *APPROVAL_LIMITS,
-    *SPLITTING_BAND_PERCENTAGES,
+    *(per_mille / 10 for per_mille in SPLITTING_BAND_PER_MILLE),
     *(edge for limit in APPROVAL_LIMITS for edge in _splitting_band(limit)),
     SPLITTING_WINDOW / timedelta(hours=1),
 )
@@ -918,7 +927,8 @@ def reconcile_batch_synthesis(
     Findings are the baseline's, one for one: enrichments of rows the rules did not flag are
     ignored, a row's first enrichment wins, and a candidate the model skipped is kept as is.
     Every figure in the narrative and in a used enrichment's explanation must be a batch figure
-    (`_validate_batch_prose_numerals`), else `AdvisorUnavailableError` is raised (FR-010).
+    (`_validate_batch_prose_numerals`), else `AdvisorUnavailableError` is raised (FR-010). An
+    explanation too short to be used is not checked: it is not returned.
     """
     enrichments: dict[int, LLMTransactionEnrichment] = {}
     for enrichment in synthesis.anomalies:
@@ -949,6 +959,7 @@ def reconcile_batch_synthesis(
                 enrichments[candidate.row_index].explanation
                 for candidate in baseline.anomalies
                 if candidate.row_index in enrichments
+                and _model_explanation(enrichments[candidate.row_index]) is not None
             ),
         ],
         allowed=batch_ground_truth_figures(transactions, baseline, reconciled),
@@ -984,8 +995,11 @@ def evaluate_batch(
             batch_name=batch_name,
             transactions=transactions,
         )
-    except AdvisorUnavailableError:
-        logger.warning("Batch evaluation fell back to the deterministic engine", exc_info=True)
+    except AdvisorUnavailableError as exc:
+        # The reason is in the message, so a refused figure can be told from an outage.
+        logger.warning(
+            "Batch evaluation fell back to the deterministic engine: %s", exc, exc_info=True
+        )
     except Exception:
         logger.exception("Unexpected error on the Vertex AI batch path; using the fallback")
     return baseline

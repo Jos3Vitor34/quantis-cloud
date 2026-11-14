@@ -10,6 +10,7 @@ else the deterministic assessment is returned.
 
 import ast
 import json
+import logging
 import re
 import subprocess
 import sys
@@ -1246,6 +1247,8 @@ UNVERIFIED_NARRATIVES = [
     pytest.param("The review scores the batch 71.3.", "71.3", id="score"),
     pytest.param("Confidence is 92% after review.", "92", id="confidence"),
     pytest.param("The September 2027 payments need review.", "2027", id="year"),
+    # 5 is ordinary phrasing; 5 million is a figure.
+    pytest.param("Exposure is $5M.", "5M", id="exempt-number-with-a-suffix"),
 ]
 
 
@@ -1279,6 +1282,28 @@ def test_an_explanation_quoting_only_batch_figures_is_kept() -> None:
 def test_an_unverified_figure_in_an_explanation_is_refused(explanation: str, literal: str) -> None:
     with pytest.raises(AdvisorUnavailableError, match=unverified(literal)):
         reconcile(outlier_payload(explanation=explanation), outlier_batch())
+
+
+def test_every_used_explanation_is_checked_not_only_the_first() -> None:
+    transactions = batch(TIGHT, tx(13, OUTLIER_AMOUNT), tx(14, 1100.0, description=FORMULA))
+    payload = llm_payload(
+        outlier_enrichment(13),
+        enrichment(14, explanation="The payment of 250,000.00 has no supporting invoice."),
+        summary_narrative=PLAIN_NARRATIVE,
+    )
+
+    with pytest.raises(AdvisorUnavailableError, match=unverified("250,000.00")):
+        reconcile(payload, transactions)
+
+
+def test_an_explanation_too_short_to_be_used_is_not_checked() -> None:
+    # Under 10 characters once trimmed: the deterministic explanation is returned instead.
+    transactions = outlier_batch()
+    baseline = build_deterministic_assessment(transactions)
+
+    assessment = reconcile(outlier_payload(explanation="   4321    "), transactions)
+
+    assert only(assessment.anomalies).explanation == only(baseline.anomalies).explanation
 
 
 def test_prose_the_reconciliation_ignores_is_not_checked() -> None:
@@ -1344,9 +1369,13 @@ def test_whole_number_tokens_of_a_transactions_identifiers_are_exempt(
     identifier: dict[str, str],
 ) -> None:
     narrative = "The entry marked 77123 needs review."
+    # Row 3 is not flagged: every submitted transaction counts, not only the candidates.
+    transactions = outlier_batch()
+    transactions[2] = tx(3, 1150.0, **identifier)
 
-    assessment = reconcile(outlier_payload(narrative), outlier_batch(**identifier))
+    assessment = reconcile(outlier_payload(narrative), transactions)
 
+    assert assessment.anomaly_count == 1
     assert assessment.summary_narrative == narrative
     with pytest.raises(AdvisorUnavailableError, match=unverified("77123")):
         reconcile(outlier_payload(narrative), outlier_batch())
@@ -1397,6 +1426,21 @@ def test_a_grounded_enrichment_is_kept_by_the_evaluation() -> None:
     assert assessment.is_fallback is False
     assert assessment.summary_narrative == narrative
     assert only(assessment.anomalies).explanation == explanation
+
+
+def test_a_refused_figure_is_named_in_the_fallback_log(caplog: pytest.LogCaptureFixture) -> None:
+    # The guard's fallback rate must be measurable apart from Vertex AI outages.
+    refused = outlier_payload("Exposure totals 9,999,999.00 USD across the batch.")
+    advisor, _ = advisor_for([json.dumps(refused)])
+
+    with caplog.at_level(logging.WARNING, logger=service.logger.name):
+        evaluate(outlier_batch(), advisor)
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "LLM batch prose contains unverified quantitative figure: '9,999,999.00'" in message
+        for message in messages
+    ), messages
 
 
 def test_the_evaluation_exempts_the_batch_names_numbers() -> None:
