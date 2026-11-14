@@ -1,7 +1,7 @@
 # Phase 0 Research: Automated Quality & Cloud Delivery Pipeline, Scalable Runtime & Intelligent Financial Anomaly Detection
 
 **Feature**: `004-automated-cloud-delivery-anomaly-detection`  
-**Branch**: `004-automated-cloud-delivery-anomaly-detection`  
+**Branch**: `feature/004-ci-cd-cloud-deployment-vertex-ai`  
 **Date**: 2026-11-09  
 **Status**: Complete (All clarifications and technical decisions resolved)
 
@@ -19,7 +19,7 @@
       - Runs mandatory static gates: `ruff check .`, `ruff format --check .`, and `mypy app tests`.
       - Applies Alembic migrations (`alembic upgrade head`) against the ephemeral test database and executes the full `pytest` suite (`pytest --cov=app --cov-report=term-missing --cov-report=xml`) verifying contract parity (`specs/openapi.yaml`), unit logic, and integration flows.
     - **Frontend Quality, Type-Check & Test Job (`frontend-ci`)**:
-      - Provisions Node.js `20` (`actions/setup-node@v4` with `npm` cache).
+      - Provisions Node.js `22` (`>= 22.12`, `actions/setup-node@v4` with `npm` cache).
       - Runs `npm ci`, `npm run lint` (`eslint`), `npx tsc --noEmit`, `npx vitest run`, and `npm run build` to verify production bundle integrity.
   - **2. Continuous Delivery Pipeline (`.github/workflows/cd.yml`)**:
     - Triggers on `push` to `main` and `workflow_dispatch` (per Clarification #2), serialized via `concurrency: { group: cd-production, cancel-in-progress: false }` so concurrent merges never interleave deployments (Edge Case #2).
@@ -91,7 +91,7 @@
       - **Stage C — Post-Inference Clamping, Deterministic Floor & 1:1 Reconciliation (`FR-010`)**:
         - Pydantic v2 validators and service reconciliation clamp `batch_risk_score` to `[0.0, 100.0]` and floor it at `deterministic_batch_risk_score` ($\max(\text{deterministic\_batch\_risk\_score}, \text{clamp}(s, 0.0, 100.0))$) so the model may elevate batch risk but never downgrade a batch below its deterministic rule severity; each entry's `confidence_score` is clamped to `[0.0, 1.0]`.
         - Reconciles `total_transactions`, `total_monetary_volume`, `total_anomalous_exposure`, and `anomaly_count` 100% against the deterministic calculations so the LLM can never invent transaction IDs, drop deterministic findings, downgrade candidate severities, or misstate dollar totals.
-        - Validates all quantitative numerals appearing in the model's `summary_narrative` and enriched candidate `explanation` prose against the batch's deterministic ground-truth allow-list (reusing Feature 003's written-precision numeral guard `_prose_figures` / `_is_audit_figure` from `executive_report_service.py`); any unverified numeral raises `AdvisorUnavailableError` and triggers deterministic fallback.
+        - Validates all quantitative numerals appearing in the model's `summary_narrative`, enriched candidate `explanation` prose, and surviving model-supplied `audit_flags` strings against the batch's deterministic ground-truth allow-list (reusing Feature 003's written-precision numeral guard `_prose_figures` / `_is_audit_figure` from `executive_report_service.py`), using post-reconciliation severity/category counts (`reconciled.anomalies` plus all-matched `candidate.categories`), the derived batch anomaly rate (`anomaly_count * 100.0 / total_transactions` and its clean complement), candidate `%` shares of volume/exposure and median multiples, risk tier floor thresholds (`20.0`, `50.0`, `75.0`), batch amount `min`/`max` + distribution statistics, and restricting candidate `row_index`, `abs(amount)`, and identifier token exemptions strictly to flagged `baseline.anomalies` while excluding model-generated `reconciled.batch_risk_score` and enriched `confidence_score` from self-authorizing unrelated prose figures; any unverified numeral raises `AdvisorUnavailableError` and triggers deterministic fallback.
         - If Vertex AI is disabled (`VERTEX_AI_ENABLED=false` in `ENV=local`/CI) or fails after 3 retries, the service returns the deterministic baseline assessment with `evaluation_mode = "DETERMINISTIC_FALLBACK"` and `is_fallback = true`.
 - **Rationale**:
   - Satisfies `FR-008`–`FR-011`, `SC-004`, Clarification #1, Clarification #3, and Clarification #5 while maintaining 100% mathematical determinism (Constitution Principle II) and offline testability.

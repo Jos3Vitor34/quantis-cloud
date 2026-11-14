@@ -2,7 +2,7 @@
 
 **Status**: Active | **Methodology**: Spec-Driven Development (SDD) & Strict Red-Green-Refactor TDD  
 **Constitution Version**: `1.0.0` ([`.specify/memory/constitution.md`](.specify/memory/constitution.md))  
-**Active Feature**: `004-automated-cloud-delivery-anomaly-detection` ([`specs/004-automated-cloud-delivery-anomaly-detection/`](specs/004-automated-cloud-delivery-anomaly-detection/), branch `feature/004-ci-cd-cloud-deployment-vertex-ai` — Phases 1–5 Complete & Approved; Post-Phase 5 Hardening `T026a`–`T026b` & Phase 6 `T027`–`T030` Active)
+**Active Feature**: `004-automated-cloud-delivery-anomaly-detection` ([`specs/004-automated-cloud-delivery-anomaly-detection/`](specs/004-automated-cloud-delivery-anomaly-detection/), branch `feature/004-ci-cd-cloud-deployment-vertex-ai` — Phases 1–6 & `T026a`–`T026b` Complete & Approved; Pre-Smoke-Test Numeral Guard Refinement `T026c` & Ruling 3 Live Vertex AI Smoke Test Active)
 
 ---
 
@@ -107,19 +107,31 @@ quantis-cloud/
 │   │   │   └── requirements.md
 │   │   └── contracts/
 │   │       └── openapi.yaml   # Feature 002 OpenAPI 3.1 contract (exact 001+002 subset of specs/openapi.yaml)
-│   └── 003-executive-reporting-engine/
-│       ├── spec.md            # Feature 003 requirements, user stories, & clarifications
-│       ├── plan.md            # Technical architecture, structure, & Constitution check
-│       ├── research.md        # Phase 0 Vertex AI, OpenPyXL, Cloud Tasks & GCS decisions
-│       ├── data-model.md      # ERD, ExecutiveReport JSONB & export_storage_key extensions
+│   ├── 003-executive-reporting-engine/
+│   │   ├── spec.md            # Feature 003 requirements, user stories, & clarifications
+│   │   ├── plan.md            # Technical architecture, structure, & Constitution check
+│   │   ├── research.md        # Phase 0 Vertex AI, OpenPyXL, Cloud Tasks & GCS decisions
+│   │   ├── data-model.md      # ERD, ExecutiveReport JSONB & export_storage_key extensions
+│   │   ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
+│   │   ├── tasks.md           # 39 dependency-ordered TDD implementation tasks (T001–T035 + T017a–b + T031a–b)
+│   │   ├── checklists/
+│   │   │   └── requirements.md
+│   │   └── contracts/
+│   │       └── openapi.yaml   # Feature 003 OpenAPI 3.1 contract (exact 001+002+003 subset of specs/openapi.yaml)
+│   └── 004-automated-cloud-delivery-anomaly-detection/
+│       ├── spec.md            # Feature 004 requirements, user stories, & clarifications
+│       ├── plan.md            # Technical architecture, WIF IAM, & Constitution check
+│       ├── research.md        # Phase 0 CI/CD, Cloud Tasks, & Vertex AI batch anomaly decisions
+│       ├── data-model.md      # ERD, TransactionBatchEvaluation & FlaggedTransactionAnomaly tables
 │       ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
-│       ├── tasks.md           # 39 dependency-ordered TDD implementation tasks (T001–T035 + T017a–b + T031a–b)
+│       ├── tasks.md           # 33 dependency-ordered TDD implementation tasks (T001–T030 + T026a–c)
 │       ├── checklists/
 │       │   └── requirements.md
 │       └── contracts/
-│           └── openapi.yaml   # Feature 003 OpenAPI 3.1 contract (byte-identical to specs/openapi.yaml)
-├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Features 001, 002 & 003 complete)
-├── frontend/                  # React + TypeScript + Vite + Tailwind (Features 001, 002 & 003 complete)
+│           └── openapi.yaml   # Feature 004 OpenAPI 3.1 contract (byte-identical to specs/openapi.yaml, 18 operations)
+├── .github/workflows/         # Automated CI (ci.yml) & keyless WIF CD (cd.yml) pipelines
+├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Features 001–004 complete)
+├── frontend/                  # React + TypeScript + Vite + Tailwind (Features 001–004 complete)
 ├── sample_data/               # Reference datasets with intentional anomalies for demo/tests
 ├── .env.example               # Environment variables template
 ├── .pre-commit-config.yaml    # Gitleaks & Ruff hooks
@@ -161,16 +173,16 @@ quantis-cloud/
 - **Feature `001-auth-and-demo-session` (`T001`–`T051` + `T039a`–`T039b`)**: 100% Complete & Signed Off (53/53 tasks).
 - **Feature `002-spreadsheet-audit-engine` (`T001`–`T043` + `T022a`–`T022b` + `T029a`–`T029b`)**: 100% Complete & Signed Off (47/47 tasks).
 - **Feature `003-executive-reporting-engine` (`T001`–`T035` + `T017a`–`T017b` + `T031a`–`T031b`)**: 100% Complete & Signed Off (39/39 tasks).
-- **Feature `004-automated-cloud-delivery-anomaly-detection` (`T001`–`T030` + `T026a`–`T026b` — `26 / 32` tasks complete, Phases 1–5 Approved)**:
-  - **Phase 1: Setup (`T001`–`T002` — Complete & Approved)**: Added `google-cloud-aiplatform>=1.70.0`, `pytest-cov>=5.0.0`, and `BATCH_EVALUATION_RATE_LIMIT_PER_HOUR=10` in `.env.example`.
+- **Feature `004-automated-cloud-delivery-anomaly-detection` (`T001`–`T030` + `T026a`–`T026c` — `32 / 33` tasks complete, Phases 1–6 & `T026a`–`T026b` Approved)**:
+  - **Phase 1: Setup (`T001`–`T002` — Complete & Approved)**: Added `google-cloud-aiplatform>=1.70.0`, `pytest-cov>=6.0.0`, and `BATCH_EVALUATION_RATE_LIMIT_PER_HOUR=10` in `.env.example`.
   - **Phase 2: Foundational (`T003`–`T008` — Complete & Approved)**: Extended `Settings`, `ErrorCode` (`BATCH_EVALUATION_NOT_FOUND`, `BATCH_EVALUATION_RATE_LIMITED`), `TransactionBatchEvaluation` & `FlaggedTransactionAnomaly` models + Alembic migration `0004`, Pydantic v2 schemas (`clamp_batch_risk_score`, `clamp_confidence_score`), and TypeScript interfaces.
   - **Phase 3: User Story 1 — CI/CD Pipelines & Readiness Probe (`T009`–`T013` — Complete & Approved)**: Implemented `GET /api/v1/health`, `.github/workflows/ci.yml` (`secret-scan`, `backend-ci`, `frontend-ci`), and `.github/workflows/cd.yml` (WIF auth, SHA-tagged image builds, Neon direct-host migration gate, `--no-traffic` candidate smoke tests, traffic shift).
   - **Phase 4: User Story 2 — Scalable Cloud Runtime, Artifact Storage & Async Queuing (`T014`–`T017` — Complete & Approved)**: Extended `StorageProvider` with `batch_key(batch_id)` (`{uuid}.batch.json`, `"application/json"`), extended `TaskDispatcher` with `dispatch_batch_evaluation`, and added OIDC-verified worker route `POST /api/v1/internal/tasks/batch-evaluations/{batch_id}`.
   - **Phase 5: User Story 3 — Intelligent Batch Financial Anomaly Detection & Risk Scoring (`T018`–`T026` — Complete & Approved)**: Implemented `batch_anomaly_service.py` (upper-tail `AMOUNT_OUTLIER`, `DUPLICATE_TRANSACTION`, `ROUND_NUMBER_SPIKE`, `THRESHOLD_SPLITTING`, `SUSPICIOUS_DESCRIPTION_OR_INJECTION`, `VertexAIBatchAdvisor` with 3-attempt backoff and `DETERMINISTIC_FALLBACK`, batch risk score floored at deterministic baseline and clamped to `[0.0, 100.0]`, confidence clamped to `[0.0, 1.0]`, 2 preloaded demo sample batches), `/api/v1/batches*` endpoints, `10/hr/IP` rate limiting, and `BatchAnomalyPanel.tsx`.
-  - **Post-Phase 5 Hardening (`T026a`–`T026b` — Pending)**: Port Feature 003's numeric consistency guard (`_validate_batch_prose_numerals`) to validate numbers in `summary_narrative` and per-finding `explanation` against deterministic batch ground-truth figures (`FR-010`).
-  - **Phase 6: Polish & Cross-Cutting Concerns (`T027`–`T030` — Pending)**: Full-stack OpenAPI 3.1 parity (`17` operations), static analysis gates (`ruff`, `mypy`, `eslint`, `tsc`), full `pytest --cov=app` + `vitest` suite, and E2E Quickstart sign-off.
+  - **Post-Phase 5 Hardening (`T026a`–`T026b` — Complete & Approved; `T026c` — Active)**: Ported Feature 003's numeric consistency guard (`_validate_batch_prose_numerals`, `345c004`, `d7a8a86`, `dc2964b`). `T026c` refines the guard before the live Vertex AI smoke test (extending to surviving model `audit_flags`, excluding model-generated `batch_risk_score`/`confidence_score` and raw `1..N` unflagged row indices/amounts/identifiers, using post-reconciliation severity/category counts, and adding the derived batch anomaly rate `%`, candidate shares, median multiples, batch `min`/`max`, and risk tier floors `20.0`/`50.0`/`75.0`).
+  - **Phase 6: Polish & Cross-Cutting Concerns (`T027`–`T030` — Complete & Approved)**: Full-stack OpenAPI 3.1 parity (`18` operations and `17` `ErrorCode` values across all 4 contract suites, `271` contract tests), static analysis gates (`ruff`, `mypy`, `eslint`, `tsc`), full `pytest --cov=app` (`2,165` passed, `95%` coverage) + `vitest` (`238` passed) suite, and E2E Quickstart sign-off (`31 / 31` checks).
 - **Next Active Phase**:
-  - Hand off `T026a`–`T026b` and Phase 6 (`T027`–`T030`) to Claude Code (`claude`) for execution, followed by final Feature 004 sign-off and PR merge.
+  - Execute `T026c` (pre-smoke-test numeral guard refinement), then run the Ruling 3 one-time live Vertex AI (`gemini-2.5-flash`) smoke test before flipping `VERTEX_AI_ENABLED=true` in production.
 
 ---
 

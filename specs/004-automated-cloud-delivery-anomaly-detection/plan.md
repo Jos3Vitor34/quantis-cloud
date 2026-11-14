@@ -1,6 +1,6 @@
 # Implementation Plan: Automated Quality & Cloud Delivery Pipeline, Scalable Runtime & Intelligent Financial Anomaly Detection
 
-**Branch**: `004-automated-cloud-delivery-anomaly-detection` | **Date**: 2026-11-09 | **Spec**: [spec.md](./spec.md)
+**Branch**: `feature/004-ci-cd-cloud-deployment-vertex-ai` | **Date**: 2026-11-09 | **Spec**: [spec.md](./spec.md)
 
 **Input**: Feature specification from `/specs/004-automated-cloud-delivery-anomaly-detection/spec.md`
 
@@ -10,7 +10,7 @@ Implement the automated CI/CD quality and keyless cloud delivery workflows (`.gi
 
 ## Technical Context
 
-**Language/Version**: Python 3.12 (Backend `quantis-api`), TypeScript 5.x / Node.js 20+ (Frontend `quantis-web`), GitHub Actions YAML (`.github/workflows/`)
+**Language/Version**: Python 3.12 (Backend `quantis-api`), TypeScript 5.x / Node.js 22+ (`>= 22.12`, Frontend `quantis-web`), GitHub Actions YAML (`.github/workflows/`)
 
 **Primary Dependencies**:
 - **Backend**: FastAPI, Pydantic v2 (strict schemas + clamped validators `[0.0, 100.0]` and `[0.0, 1.0]`), `pydantic-settings`, SQLAlchemy 2.0 (Async + `postgresql.JSONB`), `asyncpg`, Alembic, `pandas`, `numpy`, `openpyxl`, `google-cloud-aiplatform` & `google-genai` (Vertex AI Gemini 2.5 Flash structured outputs with bounded exponential backoff), `google-cloud-storage` (GCS 30-day lifecycle & Signed URLs v4), `google-cloud-tasks` & `google-auth` (Cloud Tasks OIDC dispatch & verification)
@@ -44,7 +44,7 @@ Implement the automated CI/CD quality and keyless cloud delivery workflows (`.gi
 **Scale/Scope**:
 - 2 new GitHub Actions workflows (`.github/workflows/ci.yml` and `.github/workflows/cd.yml`)
 - 1 new Alembic migration (`0004_create_transaction_batch_evaluations.py`) creating `transaction_batch_evaluations` and `flagged_transaction_anomalies`
-- 5 new REST API operations (`GET /api/v1/health`, `POST /api/v1/batches`, `GET /api/v1/batches`, `GET /api/v1/batches/{batch_id}`, `POST /api/v1/internal/tasks/batch-evaluations/{batch_id}`) and 6 new OpenAPI component schemas (`HealthResponse`, `TransactionItemInput`, `TransactionBatchCreateRequest`, `FlaggedTransactionAnomalyResponse`, `TransactionBatchEvaluationSummaryResponse`, `TransactionBatchEvaluationResponse`, `TransactionBatchEvaluationListResponse`)
+- 5 new REST API operations (`GET /api/v1/health`, `POST /api/v1/batches`, `GET /api/v1/batches`, `GET /api/v1/batches/{batch_id}`, `POST /api/v1/internal/tasks/batch-evaluations/{batch_id}`, bringing the platform total to 18 OpenAPI operations and 17 `ErrorCode` values) and 7 new OpenAPI component schemas (`HealthResponse`, `TransactionItemInput`, `TransactionBatchCreateRequest`, `FlaggedTransactionAnomalyResponse`, `TransactionBatchEvaluationSummaryResponse`, `TransactionBatchEvaluationResponse`, `TransactionBatchEvaluationListResponse`)
 - Full React workspace upgrade (`BatchAnomalyPanel.tsx`, integration in `WorkspacePage.tsx`, and Vitest test coverage)
 
 ## Constitution Check

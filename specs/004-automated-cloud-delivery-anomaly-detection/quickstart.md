@@ -1,7 +1,7 @@
 # Quickstart & Validation Guide: Automated Quality & Cloud Delivery Pipeline, Scalable Runtime & Intelligent Financial Anomaly Detection
 
 **Feature**: `004-automated-cloud-delivery-anomaly-detection`  
-**Branch**: `004-automated-cloud-delivery-anomaly-detection`  
+**Branch**: `feature/004-ci-cd-cloud-deployment-vertex-ai`  
 **Canonical Contracts**: [data-model.md](./data-model.md) | [contracts/openapi.yaml](./contracts/openapi.yaml) | [specs/domain.md](../../specs/domain.md) | [specs/openapi.yaml](../../specs/openapi.yaml)
 
 ---
@@ -9,7 +9,7 @@
 ## 1. Prerequisites
 
 - **Python**: `3.12+` (with `google-cloud-aiplatform`, `google-genai`, `google-cloud-storage`, `google-cloud-tasks`, `google-auth`, `pandas`, `numpy`, `openpyxl`, `pytest-cov`, and `python-multipart` installed in the project virtual environment)
-- **Node.js**: `20+` (for frontend TypeScript type-checking, linting, and Vitest component tests)
+- **Node.js**: `22+` (`>= 22.12`, for frontend TypeScript type-checking, linting, and Vitest component tests)
 - **Docker & Docker Compose**: Required for local PostgreSQL 16 instance
 - **Environment Configuration**: Verify `.env` in the repository root includes the Feature 004 batch anomaly evaluation and health check defaults (matching `.env.example`, using `127.0.0.1` for runtime loopback connections):
   - `ENV=local`
