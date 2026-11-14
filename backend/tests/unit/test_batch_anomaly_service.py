@@ -5,7 +5,9 @@ model scores, (4) Vertex AI enrichment reconciled 1:1 with the deterministic fig
 bounded backoff that degrades to the deterministic assessment. Vertex AI is always a fake client.
 
 T026a adds (6): every figure in the model's prose must be one of the batch's own figures (FR-010),
-else the deterministic assessment is returned.
+else the deterministic assessment is returned. T026c narrows "the batch's own" to what the rules
+computed and the prompt showed (never the model's own scores, nor unflagged rows), follows the
+reconciled findings for counts, adds the derived rates and shares, and checks the model's flags.
 """
 
 import ast
@@ -1090,9 +1092,9 @@ def test_the_allow_list_holds_the_batch_totals_and_scores() -> None:
     # total_transactions, volume, exposure, anomaly_count / candidates_shown, baseline score.
     for figure in (13.0, 184_960.25, 171_810.25, 1.0, 38.22):
         assert holds(before, figure), figure
-    # The reconciled score (the model's 64.5) is a figure only once it is the batch's score.
+    # The model's own score (64.5) is never a figure: it could back any number in its prose.
     assert not holds(before, 64.5)
-    assert holds(after, 64.5)
+    assert not holds(after, 64.5)
 
 
 def test_the_allow_list_holds_severity_and_category_counts_and_shares() -> None:
@@ -1152,6 +1154,10 @@ RULED_CONSTANTS = (
     21250.0,
     24975.0,
     24.0,
+    # Ruling 1a (T026c), item 5c: the risk tier floors.
+    20.0,
+    50.0,
+    75.0,
 )
 
 
@@ -1160,15 +1166,41 @@ def test_the_allow_list_holds_the_rule_constants(constant: float) -> None:
     assert constant in ground_truth([tx(1, 137.0)])
 
 
-def test_the_allow_list_holds_every_row_and_unsigned_amount() -> None:
-    transactions = [*spread_batch(), tx(7, -777.5)]
+def test_the_allow_list_holds_the_smallest_and_largest_amounts_of_a_clean_batch_only() -> None:
+    figures = ground_truth(spread_batch())
 
-    figures = ground_truth(transactions)
+    assert 1005.0 in figures
+    assert 1300.0 in figures
+    # No other amount, and no row number: the prompt shows the model none of them. (Rows 1 to
+    # 3 and 6 are also a count, rule parameters and the total.)
+    for amount in (1010.0, 1040.0, 1100.0, 1190.0):
+        assert amount not in figures, amount
+    for row_index in (4.0, 5.0):
+        assert row_index not in figures, row_index
 
-    for row_index in range(1, 8):
-        assert float(row_index) in figures
-    for amount in (1005.0, 1010.0, 1040.0, 1100.0, 1190.0, 1300.0, 777.5):
-        assert amount in figures
+
+def test_the_allow_list_holds_rows_and_amounts_of_flagged_transactions_only() -> None:
+    # Flagged: rows 13, 14, 16, 17, 18 and 19 (19 is also the total). Row 15 is quoted by row
+    # 16's duplicate finding.
+    figures = ground_truth(nasty_batch())
+
+    for row_index in (13.0, 14.0, 16.0, 17.0, 18.0):
+        assert row_index in figures, row_index
+    for row_index in (11.0, 12.0):
+        assert row_index not in figures, row_index
+    # Row 17's 4,900.00 is no statistic, total or quoted number: it is there as its amount.
+    assert 4900.0 in figures
+    # Unflagged amounts are not, except the smallest (2,910.00) and the largest (the outlier).
+    for amount in (4930.0, 6950.0):
+        assert amount not in figures, amount
+    assert 2910.0 in figures
+    assert 250000.0 in figures
+
+
+def test_a_flagged_negative_amount_is_held_unsigned() -> None:
+    figures = ground_truth(batch(TIGHT, tx(13, 1150.0), tx(14, -OUTLIER_AMOUNT)))
+
+    assert OUTLIER_AMOUNT in figures
     assert all(figure >= 0 for figure in figures)
 
 
@@ -1182,11 +1214,10 @@ def test_the_allow_list_holds_candidate_confidences_and_deterministic_numerals()
     # The baseline confidence, and the z-score written in the deterministic explanation.
     for figure in (0.85, 2302.88):
         assert holds(before, figure), figure
-    # The enriched confidence (0.91) only once the candidate was enriched.
-    assert not holds(before, 0.91)
-    assert not holds(before, 91.0)
-    assert holds(after, 0.91)
-    assert holds(after, 91.0)
+    # The enriched confidence (0.91) is the model's own number, never a figure.
+    for figures in (before, after):
+        assert not holds(figures, 0.91)
+        assert not holds(figures, 91.0)
     # A baseline confidence as a percentage: 78 (threshold splitting) is no rule parameter,
     # unlike 85. The split window's sum is written only in the deterministic explanation.
     splitting = ground_truth(nasty_batch())
@@ -1202,7 +1233,7 @@ GROUNDED_NARRATIVES = [
     pytest.param("Exposure of $171.8K is 92.9% of the batch volume.", id="suffix-and-share"),
     pytest.param("About $172K of the $185K batch (93%) is exposed.", id="whole-precision"),
     pytest.param("Roughly $0.17M of the $0.185M batch is exposed.", id="millions"),
-    pytest.param("The rules scored the batch 38.22; the review raises it to 64.5.", id="scores"),
+    pytest.param("The rules scored the batch 38.22, in the MODERATE tier.", id="rules-score"),
     pytest.param(
         "Row 13 is 171,810.25 against a median of 1,100.00, a MAD of 50 and a fence of 1,300.",
         id="statistics",
@@ -1213,8 +1244,17 @@ GROUNDED_NARRATIVES = [
     pytest.param(
         "Its modified z-score of 2,302.88 is far beyond the 3.5 cut-off.", id="rule-figures"
     ),
-    pytest.param("Confidence is 85% under the rules and 91% after review (0.91).", id="confidence"),
-    pytest.param("Typical payments in the batch are 1,000.00 to 1,200.00.", id="other-amounts"),
+    pytest.param("Confidence is 85% under the rules (0.85).", id="rules-confidence"),
+    pytest.param("Payments in the batch range from 1,000.00 to 171,810.25.", id="extremes"),
+    pytest.param(
+        "1 of 13 transactions (7.7%) was flagged; the other 92.3% matched no rule.",
+        id="anomaly-rate-and-complement",
+    ),
+    pytest.param("Row 13 is about 156 times the batch median.", id="median-multiple"),
+    pytest.param(
+        "A score of 38.22 sits between the 20 and 50 tier floors, well under 75.",
+        id="tier-floors",
+    ),
     pytest.param(
         "Splitting is watched from 85% to 99.9% of the 5,000, 10,000 and 25,000 limits "
         "(4,250 to 4,995).",
@@ -1245,7 +1285,16 @@ UNVERIFIED_NARRATIVES = [
     pytest.param("47 transactions were flagged.", "47", id="count"),
     pytest.param("The outlier is 171,810.99 USD.", "171,810.99", id="beyond-one-cent"),
     pytest.param("The review scores the batch 71.3.", "71.3", id="score"),
-    pytest.param("Confidence is 92% after review.", "92", id="confidence"),
+    pytest.param("Confidence is 88% after review.", "88", id="confidence"),
+    # The model's own batch score (64.5) and enriched confidence (0.91) back nothing.
+    pytest.param("The review raises the batch score to 64.5.", "64.5", id="model-score"),
+    pytest.param("Confidence is 91% after review.", "91", id="model-confidence-percent"),
+    pytest.param("Its confidence after review is 0.91.", "0.91", id="model-confidence"),
+    # Rows the rules did not flag are not in the prompt: 1,200.00 is rows 4 and 9.
+    pytest.param(
+        "Typical payments in the batch are 1,000.00 to 1,200.00.", "1,200.00", id="unflagged-amount"
+    ),
+    pytest.param("Rows 11 and 12 look routine.", "11", id="unflagged-row"),
     pytest.param("The September 2027 payments need review.", "2027", id="year"),
     # 5 is ordinary phrasing; 5 million is a figure.
     pytest.param("Exposure is $5M.", "5M", id="exempt-number-with-a-suffix"),
@@ -1256,6 +1305,21 @@ UNVERIFIED_NARRATIVES = [
 def test_an_unverified_figure_in_the_narrative_is_refused(narrative: str, literal: str) -> None:
     with pytest.raises(AdvisorUnavailableError, match=unverified(literal)):
         reconcile(outlier_payload(narrative), outlier_batch())
+
+
+def test_the_model_cannot_back_a_figure_with_its_own_score_or_confidence() -> None:
+    # T026c: a score of 71.3 or a confidence of 0.37 must not make "71.3%" or "37%" pass.
+    scored = llm_payload(
+        outlier_enrichment(),
+        batch_risk_score=71.3,
+        summary_narrative="About 71.3% of the volume sits with one vendor.",
+    )
+    confident = outlier_payload("About 37% of the volume is unusual.", confidence_score=0.37)
+
+    with pytest.raises(AdvisorUnavailableError, match=unverified("71.3")):
+        reconcile(scored, outlier_batch())
+    with pytest.raises(AdvisorUnavailableError, match=unverified("37")):
+        reconcile(confident, outlier_batch())
 
 
 def test_an_explanation_quoting_only_batch_figures_is_kept() -> None:
@@ -1311,8 +1375,8 @@ def test_prose_the_reconciliation_ignores_is_not_checked() -> None:
     wild = "An invented exposure of 9,999,999.00 across 4,321 payments."
     payload = outlier_payload(
         PLAIN_NARRATIVE,
-        outlier_enrichment(99, explanation=wild),
-        outlier_enrichment(13, explanation=wild),
+        outlier_enrichment(99, explanation=wild, audit_flags=[wild]),
+        outlier_enrichment(13, explanation=wild, audit_flags=[wild]),
     )
 
     assessment = reconcile(payload, outlier_batch())
@@ -1369,16 +1433,31 @@ def test_whole_number_tokens_of_a_transactions_identifiers_are_exempt(
     identifier: dict[str, str],
 ) -> None:
     narrative = "The entry marked 77123 needs review."
-    # Row 3 is not flagged: every submitted transaction counts, not only the candidates.
-    transactions = outlier_batch()
-    transactions[2] = tx(3, 1150.0, **identifier)
 
-    assessment = reconcile(outlier_payload(narrative), transactions)
+    # Row 13 is the flagged one: the prompt shows the model its identifiers.
+    assessment = reconcile(outlier_payload(narrative), outlier_batch(**identifier))
 
     assert assessment.anomaly_count == 1
     assert assessment.summary_narrative == narrative
     with pytest.raises(AdvisorUnavailableError, match=unverified("77123")):
         reconcile(outlier_payload(narrative), outlier_batch())
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        pytest.param({"transaction_id": "REF 77123"}, id="transaction_id"),
+        pytest.param({"counterparty": "Depot 77123"}, id="counterparty"),
+        pytest.param({"timestamp": "77123 (ledger day)"}, id="timestamp"),
+    ],
+)
+def test_an_unflagged_transactions_identifiers_exempt_nothing(identifier: dict[str, str]) -> None:
+    # Row 3 is not flagged, so the prompt never shows it: the model cannot be quoting it.
+    transactions = outlier_batch()
+    transactions[2] = tx(3, 1150.0, **identifier)
+
+    with pytest.raises(AdvisorUnavailableError, match=unverified("77123")):
+        reconcile(outlier_payload("The entry marked 77123 needs review."), transactions)
 
 
 @pytest.mark.parametrize("name", ["transaction_id", "counterparty", "timestamp"])
@@ -1415,7 +1494,7 @@ def test_an_unverified_figure_in_an_explanation_degrades_to_the_deterministic_fa
 def test_a_grounded_enrichment_is_kept_by_the_evaluation() -> None:
     narrative = (
         "1 of 13 transactions was flagged: $171.8K of exposure, 92.9% of the batch volume, "
-        "against typical payments of 1,200.00."
+        "against a typical payment of 1,100.00."
     )
     explanation = "The amount 171,810.25 is far above the batch median of 1,100.00."
     advisor, _ = advisor_for([json.dumps(outlier_payload(narrative, explanation=explanation))])
@@ -1453,6 +1532,205 @@ def test_the_evaluation_exempts_the_batch_names_numbers() -> None:
 
     assert evaluated("Payroll 4471").summary_narrative == narrative
     assert_is_the_deterministic_fallback(evaluated("Payroll run"), transactions)
+
+
+# --- (6, T026c) Counts of the reconciled findings, derived rates and shares, model flags ----------
+
+
+def raised_to_high() -> dict[str, Any]:
+    """Row 14 of `nasty_batch` (override wording, MEDIUM) as the model may raise it."""
+    return enrichment(14, severity="HIGH")
+
+
+def test_severity_shares_follow_the_reconciled_findings() -> None:
+    # 6 findings, 4 of them HIGH (66.67%). With row 14 raised, the returned table holds 5 HIGH
+    # (83.33%), and the narrative must agree with that table, not with the rules' own.
+    transactions = nasty_batch()
+    reconciled = reconcile(llm_payload(raised_to_high()), transactions)
+
+    before = ground_truth(transactions)
+    after = ground_truth(transactions, reconciled)
+
+    assert holds(before, 66.67)
+    assert not holds(before, 83.33)
+    assert holds(after, 83.33)
+    assert not holds(after, 66.67)
+    # Of the 19 transactions: 4 before (21.05%), 5 after (26.32%).
+    assert holds(after, 26.32)
+    assert not holds(after, 21.05)
+
+
+def test_a_narrative_must_quote_the_reconciled_severity_shares() -> None:
+    transactions = nasty_batch()
+    current = "5 of the 6 findings (83.3%) are HIGH."
+    stale = "4 of the 6 findings (66.7%) are HIGH."
+
+    kept = reconcile(llm_payload(raised_to_high(), summary_narrative=current), transactions)
+
+    assert kept.summary_narrative == current
+    assert [finding.severity for finding in kept.anomalies].count("HIGH") == 5
+    with pytest.raises(AdvisorUnavailableError, match=unverified("66.7")):
+        reconcile(llm_payload(raised_to_high(), summary_narrative=stale), transactions)
+
+
+def test_category_counts_cover_every_matched_rule_and_the_reconciled_primary_one() -> None:
+    # Five formula rows that share a counterparty, amount and date: all five are primarily
+    # SUSPICIOUS, and rows 14 to 17 also match DUPLICATE (4 of the 5 findings, 80%; 4 of the 17
+    # transactions, 23.53%).
+    same = {"counterparty": "Acme Corp", "timestamp": "2026-10-05T09:00:00Z"}
+    planted = [tx(13 + index, 1100.0, description=FORMULA, **same) for index in range(5)]
+    transactions = batch(TIGHT, *planted)
+    switched = enrichment(14, anomaly_category="DUPLICATE_TRANSACTION")
+
+    before = ground_truth(transactions)
+    after = ground_truth(transactions, reconcile(llm_payload(switched), transactions))
+
+    for figures in (before, after):
+        assert holds(figures, 80.0)
+        assert holds(figures, 23.53)
+    # Once the model files row 14 as a duplicate, 1 of the 17 transactions is primarily one.
+    assert not holds(before, 5.88)
+    assert holds(after, 5.88)
+
+
+def test_the_allow_list_holds_the_anomaly_rate_and_its_clean_complement() -> None:
+    # 6 of 19 transactions flagged: 31.58%, so 68.42% clean.
+    figures = ground_truth(nasty_batch())
+
+    assert holds(figures, 31.579)
+    assert holds(figures, 68.421)
+
+
+def test_the_allow_list_holds_each_candidates_shares_and_median_multiple() -> None:
+    # Volume 333,530.00, exposure 273,480.00, median 4,800.00.
+    figures = ground_truth(nasty_batch())
+
+    # Row 19 (250,000.00): share of the volume, share of the exposure, multiple of the median.
+    for figure in (74.956, 91.414, 52.083):
+        assert holds(figures, figure), figure
+    # Row 13 (5,940.00).
+    for figure in (1.781, 2.172, 1.2375):
+        assert holds(figures, figure), figure
+
+
+def test_the_allow_list_survives_a_flagged_batch_of_zero_amounts() -> None:
+    # No volume, no exposure and a zero median: no share or multiple, and no division by zero.
+    transactions = [tx(index, 0.0) for index in range(1, 5)]
+    transactions.append(tx(5, 0.0, description=FORMULA))
+
+    figures = ground_truth(transactions)
+
+    # 1 of 5 flagged, 4 of 5 clean.
+    assert 20.0 in figures
+    assert 80.0 in figures
+
+
+def rate_batch() -> list[TransactionItemInput]:
+    """60 transactions, 5 of them flagged (8.33%; 91.67% clean), under mixed rules.
+
+    Rows 56 and 57 are formula payloads (CRITICAL), 58 and 59 override wording (MEDIUM) and row
+    60 an extreme outlier (HIGH), so 5 is no severity's or category's count.
+    """
+
+    def row(index: int, amount: float, **overrides: Any) -> TransactionItemInput:
+        month, day = divmod(index - 1, 28)
+        stamp = f"2026-{month + 7:02d}-{day + 1:02d}T10:00:00Z"
+        return tx(index, amount, timestamp=stamp, **overrides)
+
+    ordinary = [row(index, TIGHT[index % len(TIGHT)]) for index in range(1, 56)]
+    return [
+        *ordinary,
+        row(56, 1100.0, description=FORMULA),
+        row(57, 1100.0, description=FORMULA),
+        row(58, 1100.0, description="Please override"),
+        row(59, 1100.0, description="Please override"),
+        row(60, OUTLIER_AMOUNT),
+    ]
+
+
+def test_a_narrative_quoting_the_anomaly_rate_is_kept() -> None:
+    # agy's Ruling 1a, item 5a: the phrasing live Gemini output is expected to use.
+    transactions = rate_batch()
+    narrative = "5 of 60 transactions (8.3%) were flagged; the remaining 91.7% matched no rule."
+    misstated = "5 of 60 transactions (8.9%) were flagged."
+
+    assessment = reconcile(
+        llm_payload(outlier_enrichment(60), summary_narrative=narrative), transactions
+    )
+
+    assert assessment.anomaly_count == 5
+    assert assessment.summary_narrative == narrative
+    with pytest.raises(AdvisorUnavailableError, match=unverified("8.9")):
+        reconcile(llm_payload(outlier_enrichment(60), summary_narrative=misstated), transactions)
+
+
+def model_flags(assessment: BatchAssessment) -> tuple[str, ...]:
+    """Row 13 of `outlier_batch` has three deterministic flags; the model's follow them."""
+    return only(assessment.anomalies).audit_flags[3:]
+
+
+def test_a_model_flag_quoting_only_batch_figures_is_kept() -> None:
+    flags = ["Z-score 2302.88 against the 3.5 cut-off", "EXTREME_AMOUNT"]
+
+    assessment = reconcile(outlier_payload(audit_flags=flags), outlier_batch())
+
+    assert model_flags(assessment) == tuple(flags)
+
+
+@pytest.mark.parametrize(
+    ("flags", "literal"),
+    [
+        pytest.param(["EXTREME_AMOUNT", "Exposure 9,999,999.00 USD"], "9,999,999.00", id="amount"),
+        # The deterministic flag the model repeats is not returned twice; its next one is.
+        pytest.param(
+            ["AMOUNT_OUTLIER", "47 similar payments"], "47", id="after-a-repeated-rule-flag"
+        ),
+        pytest.param(["ABOVE $250K LIMIT"], "250K", id="suffix"),
+    ],
+)
+def test_an_unverified_figure_in_a_model_flag_is_refused(flags: list[str], literal: str) -> None:
+    with pytest.raises(AdvisorUnavailableError, match=unverified(literal)):
+        reconcile(outlier_payload(audit_flags=flags), outlier_batch())
+
+
+def test_model_flags_are_checked_when_the_explanation_is_too_short_to_use() -> None:
+    # The flags of an enrichment are returned even when its explanation is not.
+    payload = outlier_payload(explanation="   brief    ", audit_flags=["47 similar payments"])
+
+    with pytest.raises(AdvisorUnavailableError, match=unverified("47")):
+        reconcile(payload, outlier_batch())
+
+
+def test_only_the_model_flags_that_survive_the_ten_flag_bound_are_checked() -> None:
+    wild = "Exposure 9,999,999.00 USD"
+    fillers = [f"REVIEW_NOTE_{letter}" for letter in "ABCDEFG"]
+
+    # Three deterministic flags and seven of the model's make ten: the eighth is not returned.
+    dropped = reconcile(outlier_payload(audit_flags=[*fillers, wild]), outlier_batch())
+
+    assert model_flags(dropped) == tuple(fillers)
+    # As the tenth flag it is returned, so it is checked.
+    with pytest.raises(AdvisorUnavailableError, match=unverified("9,999,999.00")):
+        reconcile(outlier_payload(audit_flags=[*fillers[:6], wild]), outlier_batch())
+
+
+def test_an_unverified_figure_in_a_model_flag_degrades_to_the_deterministic_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    transactions = outlier_batch()
+    refused = outlier_payload(audit_flags=["Exposure 9,999,999.00 USD"])
+    advisor, client = advisor_for([json.dumps(refused), json.dumps(outlier_payload())])
+
+    with caplog.at_level(logging.WARNING, logger=service.logger.name):
+        assessment = evaluate(transactions, advisor)
+
+    assert len(client.models.calls) == 1
+    assert_is_the_deterministic_fallback(assessment, transactions)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(
+        "LLM batch prose contains unverified quantitative figure: '9,999,999.00'" in message
+        for message in messages
+    ), messages
 
 
 # --- Demo samples ---------------------------------------------------------------------------------
