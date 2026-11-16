@@ -619,6 +619,11 @@ class LLMTransactionEnrichment(BaseModel):
     explanation: str = Field(min_length=MIN_EXPLANATION_LENGTH, max_length=MAX_EXPLANATION_LENGTH)
 
 
+def _without_max_items(schema: dict[str, Any]) -> None:
+    # Vertex AI's structured-output grammar rejects `maxItems` on nested object arrays.
+    schema.pop("maxItems", None)
+
+
 class LLMBatchEvaluationSynthesis(BaseModel):
     """Vertex AI's `response_schema`. Internal only: the public payload is
     `TransactionBatchEvaluationResponse`, and every total is taken from Stage A.
@@ -629,7 +634,7 @@ class LLMBatchEvaluationSynthesis(BaseModel):
     summary_narrative: str = Field(min_length=10, max_length=4000)
     anomalies: list[LLMTransactionEnrichment] = Field(
         max_length=MAX_BATCH_TRANSACTIONS,
-        json_schema_extra=lambda s: s.pop("maxItems", None),
+        json_schema_extra=_without_max_items,
     )
 
 
