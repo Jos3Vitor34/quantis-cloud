@@ -69,6 +69,10 @@ def first_set(*values: str | None) -> str:
     return next((value.strip() for value in values if value and value.strip()), "")
 
 
+def resolve_model(flag: str | None) -> str:
+    return first_set(flag, os.environ.get("VERTEX_MODEL_NAME"), MODEL)
+
+
 def resolve_location(flag: str | None) -> str:
     return first_set(
         flag,
@@ -200,6 +204,7 @@ class RecordingModels:
 
 class RecordingClient:
     def __init__(self, inner: Any) -> None:
+        self._inner = inner
         self.models = RecordingModels(inner.models)
 
 
@@ -259,6 +264,7 @@ def refused_figures(
     batch_name: str,
     transactions: list[TransactionItemInput],
     baseline: svc.BatchAssessment,
+    model_name: str = MODEL,
 ) -> dict[str, Any]:
     """Diagnostics only: every figure the guard would refuse in a recorded reply, by text.
 
@@ -292,7 +298,7 @@ def refused_figures(
         reconciled = svc.reconcile_batch_synthesis(
             synthesis,
             baseline,
-            model_name=MODEL,
+            model_name=model_name,
             batch_name=batch_name,
             transactions=transactions,
         )
@@ -361,7 +367,9 @@ def run(
         "batch_risk_score": assessment.batch_risk_score,
         "risk_tier": assessment.risk_tier,
         "service_log": capture.messages,
-        "guard": refused_figures(last_text, name, transactions, baseline),
+        "guard": refused_figures(
+            last_text, name, transactions, baseline, settings.VERTEX_MODEL_NAME
+        ),
         "raw_reply": last_text,
     }
     reasons = [a.get("finish_reason") for a in attempts]
@@ -391,6 +399,11 @@ def main() -> int:
         help=f"Vertex AI location (default: VERTEX_AI_LOCATION, GCP_LOCATION, {DEFAULT_LOCATION}).",
     )
     parser.add_argument(
+        "--model",
+        default=None,
+        help=f"Vertex AI model name (default: VERTEX_MODEL_NAME, {MODEL}).",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Use a canned reply instead of Vertex AI; needs no credentials or network.",
@@ -399,6 +412,7 @@ def main() -> int:
     args = parser.parse_args()
 
     location = resolve_location(args.location)
+    model = resolve_model(args.model)
     if args.dry_run:
         project, credentials = first_set(args.project_id) or "dry-run", "none (dry run)"
     else:
@@ -407,7 +421,7 @@ def main() -> int:
         except NotConfiguredError as exc:
             print(f"Not configured: {exc}", file=sys.stderr)
             return EXIT_NOT_CONFIGURED
-    print(f"project: {project}\nlocation: {location}\nmodel: {MODEL}\ncredentials: {credentials}")
+    print(f"project: {project}\nlocation: {location}\nmodel: {model}\ncredentials: {credentials}")
     # The database URL and the JWT key are required by Settings and never used here.
     settings = Settings(
         ENV="local",
@@ -416,17 +430,18 @@ def main() -> int:
         VERTEX_AI_ENABLED=True,
         GCP_PROJECT_ID=project,
         GCP_LOCATION=location,
-        VERTEX_MODEL_NAME=MODEL,
+        VERTEX_MODEL_NAME=model,
     )
     batches = [
         (sample.batch_name, sample.currency, sample.transactions()) for sample in svc.SAMPLE_BATCHES
     ]
     batches.append(("Synthetic_15_Candidate_Smoke_Batch", "USD", synthetic_batch()))
 
-    results = [
-        run(name, currency, transactions, settings, dry_run=args.dry_run)
-        for name, currency, transactions in batches
-    ]
+    results = []
+    for index, (name, currency, transactions) in enumerate(batches):
+        if index > 0 and not args.dry_run:
+            time.sleep(3.0)
+        results.append(run(name, currency, transactions, settings, dry_run=args.dry_run))
     for result in results:
         print(f"\n=== {result['batch']} ===")
         print(

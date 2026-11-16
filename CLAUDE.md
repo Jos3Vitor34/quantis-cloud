@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-14 (features 001–004 100% complete & APPROVED by `agy` on 2026-11-14 across all 33/33 Feature 004 tasks including `T026a`–`T026c`; the Ruling 3 live Vertex AI smoke test has NOT run yet: this host has no Google credentials). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-11-16 (features 001–004 100% complete & APPROVED by `agy` across all 33/33 Feature 004 tasks including `T026a`–`T026c`, plus Ruling 3 live Vertex AI smoke test verified 3/3 batches on GCP project `quantis-cloud-jvf` with `gemini-3.5-flash` at `location=global`). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).

@@ -2,7 +2,7 @@
 
 **Status**: Active | **Methodology**: Spec-Driven Development (SDD) & Strict Red-Green-Refactor TDD  
 **Constitution Version**: `1.0.0` ([`.specify/memory/constitution.md`](.specify/memory/constitution.md))  
-**Active Feature**: `004-automated-cloud-delivery-anomaly-detection` ([`specs/004-automated-cloud-delivery-anomaly-detection/`](specs/004-automated-cloud-delivery-anomaly-detection/), branch `feature/004-ci-cd-cloud-deployment-vertex-ai` — 100% Complete & Signed Off Across All 33/33 Tasks (`T001`–`T030` + `T026a`–`T026c`); Ruling 3 Live Vertex AI Smoke Test Ready for Pre-Production Execution)
+**Active Feature**: `004-automated-cloud-delivery-anomaly-detection` ([`specs/004-automated-cloud-delivery-anomaly-detection/`](specs/004-automated-cloud-delivery-anomaly-detection/), branch `feature/004-ci-cd-cloud-deployment-vertex-ai` — 100% Complete, Signed Off & Live Vertex AI Smoke Test Passed (`33/33` Tasks + Ruling 3 Verified `3/3` Batches on `quantis-cloud-jvf`))
 
 ---
 
