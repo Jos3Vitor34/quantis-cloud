@@ -2,6 +2,8 @@ import { useId, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent, FormEvent } from "react";
 
 import { TextField } from "./TextField";
+import { ProvenanceTag } from "./ui/Badges";
+import { buttonClass, LINK } from "./ui/controls";
 import { useAuth } from "../context/AuthContext";
 import { uploadAuditSpreadsheet } from "../services/auditApi";
 import { describeError } from "../services/describeError";
@@ -133,13 +135,13 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
       onSubmit={(event) => {
         void handleSubmit(event);
       }}
-      className="max-w-2xl"
+      className="p-4"
     >
-      <h2 id={headingId} className="font-display text-2xl font-semibold">
+      <h3 id={headingId} className="font-display text-h3 font-semibold">
         Audit a spreadsheet
-      </h2>
-      <p className="mt-2 max-w-[60ch] leading-relaxed">
-        Upload a ledger or export to check it for duplicate rows, outliers, formula injection and
+      </h3>
+      <p className="mt-1 text-ui text-ink-2">
+        Check a ledger or export for duplicate rows, outliers, formula injection and
         Benford&rsquo;s Law deviations.
       </p>
 
@@ -155,15 +157,12 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
         }}
         onDrop={handleDrop}
         data-dragging={dragging || undefined}
-        className="mt-6 rounded-lg border-2 border-dashed border-ink/40 bg-white/60 px-5 py-8 text-center transition-colors has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-pen data-dragging:border-solid data-dragging:border-pen data-dragging:bg-white motion-reduce:transition-none"
+        className="mt-4 rounded-md border border-dashed border-rule-strong bg-sunken px-4 py-6 text-center transition-colors duration-120 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-pen data-dragging:border-solid data-dragging:border-pen data-dragging:bg-pen-tint motion-reduce:transition-none"
       >
-        <p className="font-display text-lg">Drop a .csv or .xlsx file here</p>
-        <p className="mt-1">
+        <p className="font-display text-prose">Drop a .csv or .xlsx file here</p>
+        <p className="mt-1 text-ui text-ink-2">
           or{" "}
-          <label
-            htmlFor={inputId}
-            className="cursor-pointer font-medium text-pen underline underline-offset-4 hover:text-pen-deep"
-          >
+          <label htmlFor={inputId} className={`cursor-pointer ${LINK}`}>
             choose a file
           </label>
         </p>
@@ -177,19 +176,17 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
           onChange={handleInputChange}
           className="sr-only"
         />
-        <p id={limitId} className="mt-4 text-sm">
-          <span className={isDemo ? "rounded-sm bg-flag px-1.5 py-0.5 font-medium" : undefined}>
-            {limitText}
-          </span>
+        <p id={limitId} className="mt-3 text-ui text-ink-3">
+          {isDemo ? <ProvenanceTag tone="highlight">{limitText}</ProvenanceTag> : limitText}
         </p>
         {file !== null && (
-          <p className="mt-4 font-medium break-all">
+          <p className="mt-3 text-ui font-medium break-all">
             Selected: {file.name} ({formatSize(file.size)})
           </p>
         )}
       </div>
 
-      <div className="mt-6">
+      <div className="mt-4">
         <TextField
           id={`${inputId}-keys`}
           label="Key columns (optional)"
@@ -207,18 +204,18 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
         // aria-disabled instead of `disabled` keeps keyboard focus on the button.
         aria-disabled={pending}
         aria-busy={pending}
-        className="mt-6 rounded-md bg-pen px-6 py-3 text-base font-medium text-white hover:bg-pen-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
+        className={`mt-4 ${buttonClass({ variant: "primary", block: true })}`}
       >
         {pending ? "Uploading…" : "Start audit"}
       </button>
 
       {error !== null && (
-        <p role="alert" className="mt-4 max-w-[60ch] font-medium text-error">
+        <p role="alert" className="mt-3 text-ui font-medium text-error">
           {error}
         </p>
       )}
       {uploaded !== null && (
-        <p role="status" className="mt-4 max-w-[60ch] font-medium">
+        <p role="status" className="mt-3 text-ui font-medium">
           {uploaded.filename} was uploaded. The audit is {STATUS_WORDS[uploaded.status]}.
         </p>
       )}

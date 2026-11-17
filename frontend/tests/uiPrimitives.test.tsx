@@ -9,7 +9,16 @@ import {
   StatusMark,
   tierRank,
 } from "../src/components/ui/Badges";
-import { Cell, DataTable, HeaderCell, Row, TableRegion } from "../src/components/ui/DataTable";
+import {
+  Cell,
+  DataTable,
+  HeaderCell,
+  Row,
+  RowHeaderCell,
+  TableRegion,
+} from "../src/components/ui/DataTable";
+import { KeyFigure, splitMinorUnits } from "../src/components/ui/KeyFigure";
+import { MasterDetail } from "../src/components/ui/MasterDetail";
 import { Identifier, Inset, Panel } from "../src/components/ui/Surface";
 
 /** FRONTEND_DESIGN.md §4: three badge grammars that never share a style. */
@@ -204,12 +213,96 @@ describe("DataTable", () => {
     expect(screen.getByRole("cell", { name: "Outlier" })).toHaveClass("text-left");
   });
 
+  it("renders a row header with the row's density and a medium weight", () => {
+    render(
+      <TableRegion label="Profile table">
+        <DataTable caption="Profile" density="compact">
+          <tbody>
+            <Row>
+              <RowHeaderCell>amount_usd</RowHeaderCell>
+              <Cell numeric>4</Cell>
+            </Row>
+          </tbody>
+        </DataTable>
+      </TableRegion>,
+    );
+    const header = screen.getByRole("rowheader", { name: "amount_usd" });
+    expect(header).toHaveAttribute("scope", "row");
+    expect(header).toHaveClass("py-1", "px-3", "text-ui", "font-medium", "text-left");
+    expect(screen.getByRole("row", { name: "amount_usd 4" })).toBeInTheDocument();
+  });
+
   it("divides rows with a hairline and highlights only interactive rows", () => {
     renderTable();
     const [, plain, interactive] = screen.getAllByRole("row");
     expect(plain).toHaveClass("border-b", "border-rule");
     expect(plain?.className).not.toMatch(/hover:/);
     expect(interactive).toHaveClass("hover:bg-sunken");
+  });
+});
+
+/** FRONTEND_DESIGN.md §2 and §7: the carried total. */
+describe("KeyFigure", () => {
+  it.each([
+    ["$143,000.00", ["$143,000", ".00", ""]],
+    ["€1,250.50", ["€1,250", ".50", ""]],
+    ["10.00 NOTCODE", ["10", ".00", " NOTCODE"]],
+    ["−$5,291.86", ["−$5,291", ".86", ""]],
+    ["¥1,250", ["¥1,250", "", ""]],
+    ["92.55", ["92", ".55", ""]],
+    ["1,250", ["1,250", "", ""]],
+  ])("splits %s into whole, minor units and suffix", (value, parts) => {
+    expect(splitMinorUnits(value)).toEqual(parts);
+  });
+
+  it("sets the minor units smaller, keeps the whole text and rules it twice", () => {
+    render(<KeyFigure value="$143,000.00" data-testid="total" />);
+    const figure = screen.getByTestId("total");
+    expect(figure).toHaveTextContent(/^\$143,000\.00$/);
+    expect(figure).toHaveClass(
+      "font-display",
+      "text-figure",
+      "tabular-nums",
+      "lining-nums",
+      "border-b-4",
+      "border-double",
+      "border-ink",
+    );
+    expect(screen.getByText(".00")).toHaveClass("text-[0.6em]", "text-ink-2");
+  });
+
+  it("can drop the rule and use the smaller step", () => {
+    render(<KeyFigure value="$9.10" ruled={false} size="h2" data-testid="plain" />);
+    const figure = screen.getByTestId("plain");
+    expect(figure).toHaveClass("text-h2");
+    expect(figure).not.toHaveClass("border-double");
+  });
+});
+
+/** FRONTEND_DESIGN.md §6. */
+describe("MasterDetail", () => {
+  it("is a named region with a rail before the detail, side by side from lg", () => {
+    render(
+      <MasterDetail
+        title="Transaction batches"
+        description="Screen payments."
+        rail={<p>The list</p>}
+      >
+        <p>The detail</p>
+      </MasterDetail>,
+    );
+    const region = screen.getByRole("region", { name: "Transaction batches" });
+    expect(within(region).getByRole("heading", { level: 2, name: "Transaction batches" })).toHaveClass(
+      "font-display",
+      "text-h2",
+    );
+    expect(within(region).getByText("Screen payments.")).toHaveClass("text-ink-2");
+    const rail = within(region).getByText("The list").parentElement;
+    const detail = within(region).getByText("The detail").parentElement;
+    expect(rail).toHaveClass("rounded-lg", "border", "border-rule", "bg-surface");
+    expect(rail?.parentElement).toHaveClass("grid", "lg:grid-cols-[280px_minmax(0,1fr)]");
+    expect(detail).toHaveClass("min-w-0");
+    expect(rail?.compareDocumentPosition(detail as Node)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   });
 });
 

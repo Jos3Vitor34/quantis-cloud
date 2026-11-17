@@ -19,6 +19,7 @@ import {
   summaryOf,
   WIRE_SAMPLE_ID,
 } from "./batchFixtures";
+import { fullText } from "./textMatchers";
 
 const DEMO_URL = `${API_BASE_URL}/api/v1/auth/demo`;
 const LOGIN_URL = `${API_BASE_URL}/api/v1/auth/login`;
@@ -209,8 +210,8 @@ describe("transaction batch anomaly panel", () => {
     expect(meter).toHaveAttribute("aria-valuetext", "92.55 out of 100, critical risk");
     expect(within(detail).getByText("Critical risk")).toBeVisible();
     expect(within(detail).getByText(/rules engine/i)).toBeVisible();
-    expect(within(detail).getByText("$202,556.80")).toBeVisible();
-    expect(within(detail).getByText("$348,088.33")).toBeVisible();
+    expect(within(detail).getByText(fullText("$202,556.80"))).toBeVisible();
+    expect(within(detail).getByText(fullText("$348,088.33"))).toBeVisible();
   });
 
   it("shows each flagged transaction with its severity, confidence, flags and explanation", async () => {

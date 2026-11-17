@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 
 import { TextField } from "../components/TextField";
+import { buttonClass, LINK } from "../components/ui/controls";
 import { useAuth } from "../context/AuthContext";
 import { ApiError, registerUser } from "../services/authApi";
 import { describeError } from "../services/describeError";
@@ -79,19 +80,16 @@ export function RegisterPage() {
     <main className="mx-auto max-w-md px-4 py-10 sm:px-6 md:py-16">
       <Link
         to="/"
-        className="font-display text-xl font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
+        className="font-display text-h3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
       >
         Quantis Cloud
       </Link>
-      <h1 className="mt-12 font-display text-4xl leading-tight font-semibold text-balance">
+      <h1 className="mt-12 font-display text-figure font-semibold tracking-[-0.01em] text-balance">
         Create your account
       </h1>
-      <p className="mt-4 leading-relaxed">
+      <p className="mt-4 text-prose text-ink-2">
         Keep your audits across sessions. Prefer to look around first? The{" "}
-        <Link
-          to="/"
-          className="font-medium underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
-        >
+        <Link to="/" className={LINK}>
           1-click demo
         </Link>{" "}
         needs no account.
@@ -101,7 +99,7 @@ export function RegisterPage() {
         onSubmit={(event) => {
           void handleSubmit(event);
         }}
-        className="mt-8 space-y-5"
+        className="mt-8 space-y-5 rounded-lg border border-rule bg-surface p-4 md:p-6"
       >
         <TextField
           ref={emailRef}
@@ -129,7 +127,7 @@ export function RegisterPage() {
           // aria-disabled instead of `disabled` keeps keyboard focus on the button.
           aria-disabled={pending}
           aria-busy={pending}
-          className="rounded-md bg-pen px-6 py-3 text-base font-medium text-white hover:bg-pen-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
+          className={buttonClass({ variant: "primary" })}
         >
           {pending ? "Creating account…" : "Create account"}
         </button>
@@ -139,12 +137,9 @@ export function RegisterPage() {
           </p>
         )}
       </form>
-      <p className="mt-8">
+      <p className="mt-8 text-ui text-ink-2">
         Already have an account?{" "}
-        <Link
-          to="/"
-          className="font-medium underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
-        >
+        <Link to="/" className={LINK}>
           Sign in
         </Link>
       </p>

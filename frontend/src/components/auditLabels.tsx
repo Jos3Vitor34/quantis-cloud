@@ -1,5 +1,12 @@
 import { Fragment } from "react";
 
+import {
+  JudgementChip,
+  lifecycleOf,
+  ProvenanceTag,
+  severityRank,
+  StatusMark,
+} from "./ui/Badges";
 import type { AnomalySeverity, AnomalyType, AuditJobStatus } from "../types/audit";
 
 /**
@@ -49,33 +56,27 @@ export const STATUS_LABELS: Record<AuditJobStatus, string> = {
   FAILED: "Failed",
 };
 
-const SEVERITY_STYLES: Record<AnomalySeverity, string> = {
-  CRITICAL: "bg-error text-white",
-  HIGH: "bg-alarm text-error",
-  MEDIUM: "bg-flag text-ink",
-  LOW: "bg-white text-ink ring-1 ring-inset ring-rule",
-};
-
-/** The severity in words on a tint that ranks it; never colour alone. */
+/** The severity in words on a tint that ranks it, with a rank glyph; never colour alone. */
 export function SeverityBadge({ severity }: { severity: AnomalySeverity }) {
+  return <JudgementChip rank={severityRank(severity)}>{SEVERITY_LABELS[severity]}</JudgementChip>;
+}
+
+/** A read-only sample (audit or batch) included with demo sessions. */
+export function SampleBadge({
+  title = "A read-only sample included with demo sessions",
+}: {
+  title?: string;
+}) {
   return (
-    <span
-      className={`inline-block rounded-sm px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${SEVERITY_STYLES[severity]}`}
-    >
-      {SEVERITY_LABELS[severity]}
-    </span>
+    <ProvenanceTag tone="highlight" title={title}>
+      Sample
+    </ProvenanceTag>
   );
 }
 
-export function SampleBadge() {
-  return (
-    <span
-      title="A read-only sample audit included with demo sessions"
-      className="inline-block rounded-sm bg-flag px-1.5 py-0.5 text-xs font-medium"
-    >
-      Sample
-    </span>
-  );
+/** Where an audit job is: a glyph and a word. */
+export function AuditStatusMark({ status }: { status: AuditJobStatus }) {
+  return <StatusMark state={lifecycleOf(status)}>{STATUS_LABELS[status]}</StatusMark>;
 }
 
 const integer = new Intl.NumberFormat("en-US");
@@ -86,4 +87,9 @@ export function formatCount(value: number): string {
 
 export function formatPercent(ratio: number): string {
   return `${(ratio * 100).toFixed(1)}%`;
+}
+
+/** Figures print a true minus sign (U+2212), which lines up with the plus and the digits. */
+export function withTrueMinus(formatted: string): string {
+  return formatted.replace(/^-/, "−");
 }

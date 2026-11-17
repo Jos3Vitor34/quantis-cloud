@@ -6,18 +6,31 @@ import type { AnomalyFilters } from "../components/AnomalyTable";
 import { AuditUploadForm } from "../components/AuditUploadForm";
 import { BatchAnomalyPanel } from "../components/BatchAnomalyPanel";
 import {
+  AuditStatusMark,
   Breakable,
   formatCount,
   formatPercent,
   SampleBadge,
   SEVERITIES,
   SeverityBadge,
-  STATUS_LABELS,
+  withTrueMinus,
 } from "../components/auditLabels";
 import { BenfordChart } from "../components/BenfordChart";
 import { DemoSessionBanner } from "../components/DemoSessionBanner";
 import { ExecutiveReportPanel } from "../components/ExecutiveReportPanel";
 import type { ExecutiveReportLoader } from "../components/ExecutiveReportPanel";
+import { buttonClass, RAIL_HEADING, RAIL_ITEM } from "../components/ui/controls";
+import {
+  Cell,
+  DataTable,
+  HeaderCell,
+  Row,
+  RowHeaderCell,
+  TableRegion,
+} from "../components/ui/DataTable";
+import { PAGE_WIDTH } from "../components/ui/layout";
+import { MasterDetail } from "../components/ui/MasterDetail";
+import { Inset, Panel } from "../components/ui/Surface";
 import { useAuth } from "../context/AuthContext";
 import {
   auditExportFilename,
@@ -55,7 +68,7 @@ const dateFormat = new Intl.DateTimeFormat("en-US", {
 const decimal = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 
 function formatNumber(value: number | null): string {
-  return value === null ? "–" : decimal.format(value);
+  return value === null ? "–" : withTrueMinus(decimal.format(value));
 }
 
 /** One report request: which job, which filters, which page. */
@@ -85,56 +98,50 @@ function JobList({
 }) {
   const headingId = useId();
   return (
-    <nav aria-labelledby={headingId}>
-      <h2 id={headingId} className="font-display text-2xl font-semibold">
+    <nav aria-labelledby={headingId} className="pb-2">
+      <h3 id={headingId} className={RAIL_HEADING}>
         Audits
-      </h2>
+      </h3>
       {error !== null && (
-        <p role="alert" className="mt-4 font-medium text-error">
+        <p role="alert" className="px-4 pb-2 text-ui font-medium text-error">
           {error}
         </p>
       )}
-      {error === null && jobs === null && <p className="mt-4">Loading your audits…</p>}
+      {error === null && jobs === null && (
+        <p className="px-4 pb-2 text-ui text-ink-2">Loading your audits…</p>
+      )}
       {jobs?.length === 0 && (
-        <p className="mt-4 max-w-[40ch]">No audits yet. Upload a spreadsheet to start one.</p>
+        <p className="px-4 pb-2 text-ui text-ink-2">
+          No audits yet. Upload a spreadsheet to start one.
+        </p>
       )}
       {jobs !== null && jobs.length > 0 && (
-        <ul className="mt-4 border-t border-rule">
+        <ul>
           {jobs.map((job) => {
             const selected = job.id === selectedId;
             return (
-              <li key={job.id} className="border-b border-rule">
+              <li key={job.id}>
                 <button
                   type="button"
                   aria-current={selected ? "true" : undefined}
                   onClick={() => {
                     onSelect(job.id);
                   }}
-                  className="block w-full border-l-4 border-transparent py-3 pr-2 pl-3 text-left hover:bg-white/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-[current=true]:border-pen aria-[current=true]:bg-white"
+                  className={RAIL_ITEM}
                 >
-                  <span className="block font-medium [overflow-wrap:anywhere]">
+                  <span className="block text-ui font-medium [overflow-wrap:anywhere]">
                     <Breakable text={job.filename} />
                   </span>
-                  <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                  <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-label">
                     {job.is_sample && <SampleBadge />}
-                    <span className="inline-flex items-center gap-1.5">
-                      {ACTIVE_STATUSES.has(job.status) && (
-                        <span
-                          aria-hidden="true"
-                          className="inline-block h-2 w-2 rounded-full bg-pen motion-safe:animate-pulse"
-                        />
-                      )}
-                      <span className={job.status === "FAILED" ? "font-medium text-error" : ""}>
-                        {STATUS_LABELS[job.status]}
-                      </span>
-                    </span>
+                    <AuditStatusMark status={job.status} />
                     {job.status === "COMPLETED" && (
-                      <span>
+                      <span className="text-ink-2 tabular-nums">
                         {formatCount(job.anomaly_count)}{" "}
                         {job.anomaly_count === 1 ? "finding" : "findings"}
                       </span>
                     )}
-                    <span className="text-ink/70">{dateFormat.format(new Date(job.created_at))}</span>
+                    <span className="text-ink-3">{dateFormat.format(new Date(job.created_at))}</span>
                   </span>
                 </button>
               </li>
@@ -148,9 +155,9 @@ function JobList({
 
 function Figure({ term, value }: { term: string; value: string }) {
   return (
-    <div className="border-l-2 border-rule pl-3">
-      <dt className="text-sm">{term}</dt>
-      <dd className="font-display text-2xl tabular-nums">{value}</dd>
+    <div>
+      <dt className="text-label text-ink-3">{term}</dt>
+      <dd className="mt-1 font-display text-h2 tabular-nums lining-nums">{value}</dd>
     </div>
   );
 }
@@ -162,10 +169,10 @@ function SeverityCounts({ summary }: { summary: AuditMetadataSummary }) {
   }
   return (
     <div className="mt-5">
-      <p className="text-sm font-medium">Findings by severity</p>
+      <p className="text-label font-medium text-ink-3">Findings by severity</p>
       <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
         {present.map((level) => (
-          <li key={level} className="inline-flex items-center gap-2 tabular-nums">
+          <li key={level} className="inline-flex items-center gap-2 text-ui tabular-nums">
             <SeverityBadge severity={level} />
             {formatCount(summary.anomaly_counts_by_severity[level] ?? 0)}
           </li>
@@ -177,60 +184,40 @@ function SeverityCounts({ summary }: { summary: AuditMetadataSummary }) {
 
 function ColumnTable({ columns }: { columns: ColumnProfile[] }) {
   return (
-    <div
-      tabIndex={0}
-      role="region"
-      aria-label="Column profile table"
-      className="mt-4 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
-    >
-      <table className="w-full min-w-[40rem] text-left text-sm tabular-nums">
-        <caption className="sr-only">Column profile</caption>
+    <TableRegion label="Column profile table" className="mt-3">
+      <DataTable caption="Column profile" density="compact" className="min-w-[40rem]">
         <thead>
-          <tr className="border-b-2 border-ink/70">
-            <th scope="col" className="py-2 pr-3 font-semibold">
-              Column
-            </th>
-            <th scope="col" className="py-2 pr-3 font-semibold">
-              Type
-            </th>
-            <th scope="col" className="py-2 pr-3 text-right font-semibold">
-              Missing
-            </th>
-            <th scope="col" className="py-2 pr-3 text-right font-semibold">
-              Distinct
-            </th>
-            <th scope="col" className="py-2 pr-3 text-right font-semibold">
-              Median
-            </th>
-            <th scope="col" className="py-2 pr-3 text-right font-semibold">
-              Min
-            </th>
-            <th scope="col" className="py-2 text-right font-semibold">
-              Max
-            </th>
+          <tr>
+            <HeaderCell>Column</HeaderCell>
+            <HeaderCell>Type</HeaderCell>
+            <HeaderCell numeric>Missing</HeaderCell>
+            <HeaderCell numeric>Distinct</HeaderCell>
+            <HeaderCell numeric>Median</HeaderCell>
+            <HeaderCell numeric>Min</HeaderCell>
+            <HeaderCell numeric>Max</HeaderCell>
           </tr>
         </thead>
         <tbody>
           {columns.map((column) => (
-            <tr key={column.name} className="border-b border-rule">
-              <th scope="row" className="py-2 pr-3 font-medium break-words">
+            <Row key={column.name}>
+              <RowHeaderCell className="break-words">
                 <Breakable text={column.name} />
-              </th>
-              <td className="py-2 pr-3 capitalize">{column.inferred_type.toLowerCase()}</td>
-              <td className="py-2 pr-3 text-right">
+              </RowHeaderCell>
+              <Cell className="text-ink-2 capitalize">{column.inferred_type.toLowerCase()}</Cell>
+              <Cell numeric>
                 {column.missing_count === 0
                   ? "0"
                   : `${formatCount(column.missing_count)} (${formatPercent(column.missing_ratio)})`}
-              </td>
-              <td className="py-2 pr-3 text-right">{formatCount(column.unique_count)}</td>
-              <td className="py-2 pr-3 text-right">{formatNumber(column.median)}</td>
-              <td className="py-2 pr-3 text-right">{formatNumber(column.min_value)}</td>
-              <td className="py-2 text-right">{formatNumber(column.max_value)}</td>
-            </tr>
+              </Cell>
+              <Cell numeric>{formatCount(column.unique_count)}</Cell>
+              <Cell numeric>{formatNumber(column.median)}</Cell>
+              <Cell numeric>{formatNumber(column.min_value)}</Cell>
+              <Cell numeric>{formatNumber(column.max_value)}</Cell>
+            </Row>
           ))}
         </tbody>
-      </table>
-    </div>
+      </DataTable>
+    </TableRegion>
   );
 }
 
@@ -277,23 +264,21 @@ function ExportWorkbookButton({
   }
 
   return (
-    <div className="mt-4">
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-        <button
-          type="button"
-          aria-disabled={pending}
-          onClick={start}
-          className="rounded-md bg-pen px-5 py-2.5 text-sm font-medium text-white hover:bg-pen-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
-        >
-          {pending ? "Preparing the workbook…" : "Download Highlighted Excel (.xlsx)"}
-        </button>
-        <p className="max-w-[46ch] text-sm leading-snug text-ink/80">
-          A workpaper for offline review: KPI dashboard, the data grid with flagged cells
-          highlighted and annotated, and the findings log.
-        </p>
-      </div>
+    <div className="flex flex-col items-start gap-2 sm:items-end">
+      <button
+        type="button"
+        aria-disabled={pending}
+        onClick={start}
+        className={buttonClass({ variant: "primary" })}
+      >
+        {pending ? "Preparing the workbook…" : "Download Highlighted Excel (.xlsx)"}
+      </button>
+      <p className="max-w-[40ch] text-label text-ink-3 sm:text-right">
+        A workpaper for offline review: KPI dashboard, the data grid with flagged cells
+        highlighted and annotated, and the findings log.
+      </p>
       {error !== null && (
-        <p role="alert" className="mt-2 max-w-[60ch] font-medium text-error">
+        <p role="alert" className="max-w-[40ch] text-ui font-medium text-error sm:text-right">
           {error}
         </p>
       )}
@@ -336,24 +321,32 @@ function ReportView({
 
   return (
     <section aria-labelledby={headingId} className="min-w-0">
-      <div className="flex flex-wrap items-center gap-3">
-        <h2 id={headingId} className="font-display text-2xl font-semibold [overflow-wrap:anywhere]">
-          <Breakable text={job.filename} />
-        </h2>
-        {job.is_sample && <SampleBadge />}
-      </div>
-      {job.status === "COMPLETED" && (
-        <ExportWorkbookButton key={job.id} job={job} download={downloadExport} />
-      )}
+      <header className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
+        <div className="min-w-0">
+          <h3 id={headingId} className="font-display text-h1 font-semibold [overflow-wrap:anywhere]">
+            <Breakable text={job.filename} />
+          </h3>
+          <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ui text-ink-2">
+            <AuditStatusMark status={job.status} />
+            {job.is_sample && <SampleBadge />}
+            <span className="text-ink-3">
+              Uploaded {dateFormat.format(new Date(job.created_at))}
+            </span>
+          </p>
+        </div>
+        {job.status === "COMPLETED" && (
+          <ExportWorkbookButton key={job.id} job={job} download={downloadExport} />
+        )}
+      </header>
 
       {/* One live region for the whole lifecycle, so the change to complete or failed is read out. */}
       <div role="status" aria-label="Audit status">
         {ACTIVE_STATUSES.has(job.status) && (
-          <div className="mt-4">
+          <div className="mt-6">
             <p className="font-medium">
               {job.status === "PENDING" ? "The audit is pending." : "The audit is running."}
             </p>
-            <p className="mt-1 max-w-[60ch]">
+            <p className="mt-1 max-w-[60ch] text-ink-2">
               {pollStopped
                 ? "It is taking longer than expected, so this page stopped checking."
                 : "This page checks for results every few seconds."}
@@ -367,9 +360,11 @@ function ReportView({
           </p>
         )}
         {job.status === "FAILED" && (
-          <div className="mt-4">
+          <div className="mt-6">
             <p className="font-medium text-error">The audit failed.</p>
-            <p className="mt-1 max-w-[60ch]">{job.error_message ?? "No reason was recorded."}</p>
+            <p className="mt-1 max-w-[60ch] text-ink-2">
+              {job.error_message ?? "No reason was recorded."}
+            </p>
           </div>
         )}
       </div>
@@ -378,7 +373,7 @@ function ReportView({
         <button
           type="button"
           onClick={onCheckAgain}
-          className="mt-3 rounded-md border border-ink/40 bg-white px-4 py-2 text-sm font-medium hover:border-pen hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
+          className={`mt-3 ${buttonClass({ variant: "secondary" })}`}
         >
           Check again
         </button>
@@ -391,60 +386,68 @@ function ReportView({
       )}
 
       {job.status === "COMPLETED" && report === null && error === null && (
-        <p className="mt-4">Loading the report…</p>
+        <p className="mt-6 text-ink-2">Loading the report…</p>
       )}
 
       {job.status === "COMPLETED" && report !== null && (
         <>
-          <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
-            <Figure term="Rows" value={formatCount(job.row_count ?? 0)} />
-            <Figure term="Columns" value={formatCount(job.column_count ?? 0)} />
-            <Figure term="Findings" value={formatCount(job.anomaly_count)} />
-            <Figure term="Format" value={job.file_format} />
-          </dl>
+          <Panel as="div" className="mt-6">
+            <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
+              <Figure term="Rows" value={formatCount(job.row_count ?? 0)} />
+              <Figure term="Columns" value={formatCount(job.column_count ?? 0)} />
+              <Figure term="Findings" value={formatCount(job.anomaly_count)} />
+              <Figure term="Format" value={job.file_format} />
+            </dl>
+            {summary !== null && (
+              <>
+                <SeverityCounts summary={summary} />
+                <p className="mt-4 max-w-[70ch] text-ui text-ink-2">
+                  {summary.sheet_name !== null && <>Audited sheet: {summary.sheet_name}. </>}
+                  {summary.key_columns_used.length > 0
+                    ? `Duplicates matched on ${summary.key_columns_used.join(", ")}.`
+                    : "No key columns were found, so only exact duplicates were checked."}
+                  {summary.total_detected_anomalies > summary.persisted_anomaly_count &&
+                    ` The report keeps the ${formatCount(summary.persisted_anomaly_count)} most severe of ${formatCount(summary.total_detected_anomalies)} findings.`}
+                </p>
+              </>
+            )}
+          </Panel>
+
           {summary !== null && (
             <>
-              <SeverityCounts summary={summary} />
-              <p className="mt-4 max-w-[70ch] text-sm leading-relaxed">
-                {summary.sheet_name !== null && <>Audited sheet: {summary.sheet_name}. </>}
-                {summary.key_columns_used.length > 0
-                  ? `Duplicates matched on ${summary.key_columns_used.join(", ")}.`
-                  : "No key columns were found, so only exact duplicates were checked."}
-                {summary.total_detected_anomalies > summary.persisted_anomaly_count &&
-                  ` The report keeps the ${formatCount(summary.persisted_anomaly_count)} most severe of ${formatCount(summary.total_detected_anomalies)} findings.`}
-              </p>
-
-              <div className="mt-10">
+              <div className="mt-6">
                 <ExecutiveReportPanel jobId={job.id} loadReport={loadExecutiveReport} />
               </div>
 
-              <h3 className="mt-10 font-display text-xl font-semibold">Benford&rsquo;s Law</h3>
-              <p className="mt-1 max-w-[65ch] text-sm leading-relaxed">
-                In natural financial data about 30% of amounts start with a 1 and under 5% with a
-                9. A large gap from that pattern can point to invented or manipulated figures.
-              </p>
-              <div className="mt-4 space-y-8">
-                {tested.map((analysis) => (
-                  <BenfordChart key={analysis.column_name} analysis={analysis} />
-                ))}
-              </div>
-              {tested.length === 0 && (
-                <p className="mt-4">No numeric column had enough values to test.</p>
-              )}
-              {untested.length > 0 && (
-                <p className="mt-4 max-w-[65ch] text-sm">
-                  Not tested (too few positive values, or an ID, date or sequence column):{" "}
-                  {untested.map((analysis) => analysis.column_name).join(", ")}.
+              <Panel as="div" className="mt-6">
+                <h4 className="font-display text-h2 font-semibold">Benford&rsquo;s Law</h4>
+                <p className="mt-1 max-w-[65ch] text-ui text-ink-2">
+                  In natural financial data about 30% of amounts start with a 1 and under 5% with
+                  a 9. A large gap from that pattern can point to invented or manipulated figures.
                 </p>
-              )}
+                <div className="mt-5 space-y-8">
+                  {tested.map((analysis) => (
+                    <BenfordChart key={analysis.column_name} analysis={analysis} />
+                  ))}
+                </div>
+                {tested.length === 0 && (
+                  <p className="mt-4 text-prose">No numeric column had enough values to test.</p>
+                )}
+                {untested.length > 0 && (
+                  <p className="mt-4 max-w-[65ch] text-ui text-ink-3">
+                    Not tested (too few positive values, or an ID, date or sequence column):{" "}
+                    {untested.map((analysis) => analysis.column_name).join(", ")}.
+                  </p>
+                )}
+              </Panel>
 
-              <h3 className="mt-10 font-display text-xl font-semibold">Columns</h3>
+              <h4 className="mt-8 font-display text-h2 font-semibold">Columns</h4>
               <ColumnTable columns={summary.columns} />
             </>
           )}
 
-          <h3 className="mt-10 font-display text-xl font-semibold">Findings</h3>
-          <div className="mt-4">
+          <h4 className="mt-8 font-display text-h2 font-semibold">Findings</h4>
+          <div className="mt-3">
             <AnomalyTable
               anomalies={report.anomalies}
               total={report.total_anomalies}
@@ -675,14 +678,22 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
   const reportLoading = completed && shown?.key !== currentKey;
 
   return (
-    <>
-      <div className="mt-10 border-t border-rule pt-8">
-        <AuditUploadForm isDemo={isDemo} onUploaded={handleUploaded} />
-      </div>
-      <div className="mt-12 grid gap-10 border-t border-rule pt-8 lg:grid-cols-[17rem_minmax(0,1fr)]">
-        <JobList jobs={jobs} error={listError} selectedId={selectedId} onSelect={select} />
-        {selectedJob !== null && (
-          <ReportView
+    <MasterDetail
+      title="Spreadsheet audits"
+      description="Upload a ledger or export, then read its findings, Benford test and executive summary."
+      rail={
+        <>
+          <JobList jobs={jobs} error={listError} selectedId={selectedId} onSelect={select} />
+          <AuditUploadForm isDemo={isDemo} onUploaded={handleUploaded} />
+        </>
+      }
+    >
+      {selectedJob === null ? (
+        <Inset className="text-ui text-ink-2">
+          The report of the audit you select appears here.
+        </Inset>
+      ) : (
+        <ReportView
             job={selectedJob}
             report={shown?.report ?? null}
             loading={reportLoading}
@@ -698,9 +709,8 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
             loadExecutiveReport={loadExecutiveReport}
             downloadExport={downloadExport}
           />
-        )}
-      </div>
-    </>
+      )}
+    </MasterDetail>
   );
 }
 
@@ -728,30 +738,34 @@ export function WorkspacePage() {
   return (
     <>
       {session.user.is_demo && <DemoSessionBanner startedAt={session.user.created_at} />}
-      <main className="mx-auto max-w-6xl px-4 py-10 sm:px-6">
-        <div className="flex items-baseline justify-between gap-4">
-          <p className="font-display text-xl font-semibold">Quantis Cloud</p>
+      <header className="border-b border-rule bg-surface px-4 sm:px-6">
+        <div className={`${PAGE_WIDTH} flex h-12 items-center justify-between gap-4`}>
+          <p className="font-display text-h3 font-semibold">Quantis Cloud</p>
           <button
             type="button"
             onClick={handleSignOut}
             // aria-disabled instead of `disabled` keeps keyboard focus on the button.
             aria-disabled={signingOut}
             aria-busy={signingOut}
-            className="text-sm underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
+            className="shrink-0 text-ui text-ink-2 underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
           >
             {signingOut ? busyLabel : idleLabel}
           </button>
         </div>
-        <h1 className="mt-12 font-display text-3xl font-semibold">
+      </header>
+      <main className={`${PAGE_WIDTH} px-4 py-8 sm:px-6`}>
+        <h1 className="font-display text-figure font-semibold">
           {session.user.is_demo ? "Sample audit workspace" : "Your workspace"}
         </h1>
-        <p className="mt-4 max-w-[60ch] leading-relaxed">
-          Signed in as <span className="font-medium break-all">{session.user.email}</span>.
+        <p className="mt-2 max-w-[65ch] text-prose text-ink-2">
+          Signed in as <span className="font-medium break-all text-ink">{session.user.email}</span>.
           {session.user.is_demo &&
             " Two sample audits are ready to explore, and you can upload your own spreadsheet."}
         </p>
-        <AuditWorkspace isDemo={session.user.is_demo} />
-        <BatchAnomalyPanel />
+        <div className="mt-8 space-y-12">
+          <AuditWorkspace isDemo={session.user.is_demo} />
+          <BatchAnomalyPanel />
+        </div>
       </main>
     </>
   );

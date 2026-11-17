@@ -91,6 +91,19 @@ export function HeaderCell({ numeric = false, children, className }: CellProps) 
   );
 }
 
+/** The first cell of a body row when it names the row (a column, a digit). */
+export function RowHeaderCell({ children, className }: Omit<CellProps, "numeric">) {
+  const density = useContext(DensityContext);
+  return (
+    <th
+      scope="row"
+      className={cx("align-top text-left text-ui font-medium", CELL_PADDING[density], className)}
+    >
+      {children}
+    </th>
+  );
+}
+
 export function Cell({ numeric = false, children, className }: CellProps) {
   const density = useContext(DensityContext);
   return (

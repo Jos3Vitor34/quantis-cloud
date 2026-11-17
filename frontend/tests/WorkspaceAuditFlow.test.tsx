@@ -568,6 +568,29 @@ describe("audit reports in the workspace", () => {
     );
   });
 
+  it("lays each workspace out as a rail of list and form beside the selected item", async () => {
+    routeFetch(fetchMock, {
+      [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [TRAVEL, PAYABLES], total: 2 }),
+      [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, FINDINGS),
+    });
+    await openDemoWorkspace();
+
+    const audits = within(screen.getByRole("region", { name: "Spreadsheet audits" }));
+    const list = audits.getByRole("navigation", { name: "Audits" });
+    const form = audits.getByRole("form", { name: /audit a spreadsheet/i });
+    const report = await audits.findByRole("region", { name: TRAVEL.filename });
+    // The rail holds the list, then the form; the selected report follows the rail.
+    expect(list.parentElement).toBe(form.parentElement);
+    expect(list.compareDocumentPosition(form)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(list.parentElement?.contains(report)).toBe(false);
+    expect(form.compareDocumentPosition(report)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(within(report).getByText("Complete")).toBeVisible();
+
+    const batches = within(screen.getByRole("region", { name: "Transaction batches" }));
+    expect(batches.getByRole("navigation", { name: /evaluated batches/i })).toBeVisible();
+    expect(batches.getByRole("form", { name: /evaluate a transaction batch/i })).toBeVisible();
+  });
+
   it("polls a running audit every 1.5 seconds until it completes", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const running = fixtureJob({

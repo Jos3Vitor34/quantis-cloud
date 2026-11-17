@@ -7,6 +7,7 @@ import type { ExecutiveReportLoader } from "../src/components/ExecutiveReportPan
 import { ApiError } from "../src/services/authApi";
 import type { ExecutiveReportResponse } from "../src/types/audit";
 import { executiveReport } from "./auditFixtures";
+import { fullText } from "./textMatchers";
 
 const JOB_ID = "0b9f8a5e-6c1d-4e2f-8a3b-9c4d5e6f7a8b";
 const OTHER_JOB_ID = "7c1e2d3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
@@ -81,7 +82,7 @@ describe("ExecutiveReportPanel", () => {
     await renderLoaded();
 
     const exposure = screen.getByRole("group", { name: /financial exposure/i });
-    expect(within(exposure).getByText("$143,000.00")).toBeInTheDocument();
+    expect(within(exposure).getByText(fullText("$143,000.00"))).toBeInTheDocument();
     expect(exposure).toHaveTextContent(/outliers in the amount column/i);
   });
 
@@ -95,7 +96,7 @@ describe("ExecutiveReportPanel", () => {
     );
 
     const exposure = screen.getByRole("group", { name: /financial exposure/i });
-    expect(within(exposure).getByText("€1,250.50")).toBeInTheDocument();
+    expect(within(exposure).getByText(fullText("€1,250.50"))).toBeInTheDocument();
   });
 
   it("falls back to the bare code when the currency is not one Intl knows", async () => {
@@ -104,7 +105,14 @@ describe("ExecutiveReportPanel", () => {
     );
 
     const exposure = screen.getByRole("group", { name: /financial exposure/i });
-    expect(within(exposure).getByText("10.00 NOTCODE")).toBeInTheDocument();
+    expect(within(exposure).getByText(fullText("10.00 NOTCODE"))).toBeInTheDocument();
+  });
+
+  it("prints a negative exposure with a true minus sign", async () => {
+    await renderLoaded(executiveReport({ total_calculated_financial_exposure: -75 }));
+
+    const exposure = screen.getByRole("group", { name: /financial exposure/i });
+    expect(within(exposure).getByText(fullText("−$75.00"))).toBeInTheDocument();
   });
 
   it("says when there is no monetary column", async () => {

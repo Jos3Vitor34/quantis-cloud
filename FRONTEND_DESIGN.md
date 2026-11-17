@@ -142,6 +142,7 @@ These rules apply to `AnomalyTable`, the flagged transactions in `BatchAnomalyPa
 └───────────────┴──────────────────────────────────────────────────────┘
 ```
 
+- **As built (stage 3):** each workspace is its own master-detail region (`components/ui/MasterDetail.tsx`): "Spreadsheet audits", then "Transaction batches", each with a 280px rail (the list, then the form that adds an item) beside its detail pane. A single shared rail would need one selection across audits and batches. That would drop the separate auto-selection and polling each workspace has today, so the two stay independent. The 48px header holds the wordmark and the sign-out action.
 - **Rail:** the audit and batch lists, newest first, under sentence-case group names in `ink-3`. Rows are two lines of 56px: the name in `ink` (`Breakable`), and the status glyph and date in `ink-3`. The selected row gets `bg-pen-tint` and `aria-current="true"`, with no side stripe. The upload and evaluate actions are pinned at the bottom of the rail.
 - **Main:** left-aligned throughout. The view header is the title, an `ink-2` meta line, and meta actions right-aligned in `ink-3`. Below it come the carried total, the counts as chips, then panels stacked with a 16px gap. Prose blocks stay within 65ch.
 - **< 1024px:** one column. The rail becomes a `<details>` or select-style list above the detail; the header keeps the wordmark and session actions only. At 390px there is no horizontal page scroll (CLAUDE.md §5), and 16px side padding.
@@ -153,7 +154,8 @@ These rules apply to `AnomalyTable`, the flagged transactions in `BatchAnomalyPa
 | File | Change |
 | :--- | :--- |
 | `src/index.css`, `src/main.tsx` | **Done (stage 2):** the §3 tokens, type scale and self-hosted fonts; existing names kept. |
-| `components/ui/{Badges,DataTable,Surface}.tsx` | **Done (stage 2):** `StatusMark`, `JudgementChip`, `ProvenanceTag`; `TableRegion`, `DataTable`, `HeaderCell`, `Cell`, `Row`; `Panel`, `Inset`, `Identifier`. Not used by any page yet. |
+| `components/ui/{Badges,DataTable,Surface}.tsx` | **Done (stage 2):** `StatusMark`, `JudgementChip`, `ProvenanceTag`; `TableRegion`, `DataTable`, `HeaderCell`, `Cell`, `Row`; `Panel`, `Inset`, `Identifier`. |
+| `components/ui/{KeyFigure,MasterDetail}.tsx`, `controls.ts`, `layout.ts` | **Done (stage 3):** the carried total (`splitMinorUnits`), the workspace layout, `buttonClass` / `FIELD` / `LINK` / `RAIL_ITEM`, and `PAGE_WIDTH`; `RowHeaderCell` added to `DataTable.tsx`. Every component and page below is migrated. |
 | `components/auditLabels.tsx` | `SeverityBadge` → judgement chip with the rank glyph; add `StatusMark`; `SampleBadge` → provenance tag. |
 | `components/AnomalyTable.tsx` | §5 frame, header and density; `Muted` loses italics and uses `ink-3`. |
 | `components/BatchAnomalyPanel.tsx` | `RiskScale`: frame `rule-strong`, tier bands use the judgement tints, the marker stays an ink stroke (no glow), the figure moves to the `figure` step. The exposure becomes the carried total. |

@@ -10,6 +10,10 @@ import {
   SEVERITY_LABELS,
   SeverityBadge,
 } from "./auditLabels";
+import { buttonClass, FIELD, FIELD_LABEL } from "./ui/controls";
+import { cx } from "./ui/cx";
+import { Cell, DataTable, HeaderCell, Row, TableRegion } from "./ui/DataTable";
+import { Identifier } from "./ui/Surface";
 import type { AnomalyResponse, AnomalySeverity, AnomalyType } from "../types/audit";
 
 export interface AnomalyFilters {
@@ -30,13 +34,25 @@ export interface AnomalyTableProps extends AnomalyFilters {
   busy?: boolean;
 }
 
-const SELECT_CLASS =
-  "mt-1 block w-full rounded-md border border-ink/40 bg-white px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-pen sm:w-60";
-const PAGE_BUTTON_CLASS =
-  "rounded-md border border-ink/40 bg-white px-3 py-1.5 text-sm font-medium hover:border-pen hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:border-ink/40 aria-disabled:hover:text-ink";
+// FIELD sets `w-full`; the breakpoint width only applies from `sm`, so the two never compete.
+const SELECT_CLASS = cx(FIELD, "sm:w-60");
+const PAGE_BUTTON_CLASS = buttonClass({
+  variant: "secondary",
+  size: "sm",
+  disabledCursor: "not-allowed",
+});
 
+/** Placeholders for cells a finding does not have: tertiary ink, never italic. */
 function Muted({ children }: { children: ReactNode }) {
-  return <span className="text-ink/70 italic">{children}</span>;
+  return <span className="text-ink-3">{children}</span>;
+}
+
+/** A value the engine neutralized with a leading apostrophe is a payload: set it as one. */
+function ObservedValue({ value }: { value: string }) {
+  if (value === "") {
+    return <Muted>Blank</Muted>;
+  }
+  return value.startsWith("'") ? <Identifier>{value}</Identifier> : <>{value}</>;
 }
 
 /** Findings of one audit: filter by type and severity, page through the persisted rows. */
@@ -64,7 +80,7 @@ export function AnomalyTable({
     <div aria-busy={busy}>
       <div className="flex flex-col gap-4 sm:flex-row">
         <div>
-          <label htmlFor={typeId} className="text-sm font-medium">
+          <label htmlFor={typeId} className={FIELD_LABEL}>
             Finding type
           </label>
           <select
@@ -87,7 +103,7 @@ export function AnomalyTable({
           </select>
         </div>
         <div>
-          <label htmlFor={severityId} className="text-sm font-medium">
+          <label htmlFor={severityId} className={FIELD_LABEL}>
             Severity
           </label>
           <select
@@ -113,84 +129,57 @@ export function AnomalyTable({
       </div>
 
       {total === 0 ? (
-        <p className="mt-6 font-medium">
+        <p className="mt-6 text-prose font-medium">
           {filtered ? "No findings match these filters." : "No findings. Every check passed."}
         </p>
       ) : (
         <>
-          <div
-            // Wide tables scroll inside their own box, never the page; focusable for keyboards.
-            tabIndex={0}
-            role="region"
-            aria-label="Findings table"
-            className="mt-6 overflow-x-auto focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
-          >
-            <table
-              className={`w-full min-w-[44rem] text-left text-sm ${busy ? "opacity-60" : ""}`}
-            >
-              <caption className="sr-only">Findings</caption>
+          <TableRegion label="Findings table" className="mt-6">
+            <DataTable caption="Findings" className={cx("min-w-[44rem]", busy && "opacity-60")}>
               <thead>
-                <tr className="border-b-2 border-ink/70">
-                  <th scope="col" className="py-2 pr-3 font-semibold">
-                    Severity
-                  </th>
-                  <th scope="col" className="py-2 pr-3 font-semibold">
-                    Finding
-                  </th>
-                  <th scope="col" className="py-2 pr-3 text-right font-semibold">
-                    Row
-                  </th>
-                  <th scope="col" className="py-2 pr-3 font-semibold">
-                    Column
-                  </th>
-                  <th scope="col" className="py-2 pr-3 font-semibold">
-                    Value
-                  </th>
-                  <th scope="col" className="py-2 font-semibold">
-                    Expected
-                  </th>
+                <tr>
+                  <HeaderCell>Severity</HeaderCell>
+                  <HeaderCell>Finding</HeaderCell>
+                  <HeaderCell numeric>Row</HeaderCell>
+                  <HeaderCell>Column</HeaderCell>
+                  <HeaderCell>Value</HeaderCell>
+                  <HeaderCell>Expected</HeaderCell>
                 </tr>
               </thead>
               <tbody>
                 {anomalies.map((finding) => (
-                  <tr key={finding.id} className="border-b border-rule align-top">
-                    <td className="py-2 pr-3">
+                  <Row key={finding.id}>
+                    <Cell>
                       <SeverityBadge severity={finding.severity} />
-                    </td>
-                    <td className="py-2 pr-3 font-medium">
-                      {ANOMALY_TYPE_LABELS[finding.anomaly_type]}
-                    </td>
-                    <td className="py-2 pr-3 text-right tabular-nums">
+                    </Cell>
+                    <Cell className="font-medium">{ANOMALY_TYPE_LABELS[finding.anomaly_type]}</Cell>
+                    <Cell numeric>
                       {finding.row_index === null ? (
                         <Muted>Whole column</Muted>
                       ) : (
                         formatCount(finding.row_index)
                       )}
-                    </td>
-                    <td className="py-2 pr-3 break-words">
+                    </Cell>
+                    <Cell className="break-words">
                       {finding.column_name === null ? (
                         <Muted>Whole row</Muted>
                       ) : (
                         <Breakable text={finding.column_name} />
                       )}
-                    </td>
-                    <td className="max-w-[16rem] py-2 pr-3 break-all tabular-nums">
-                      {finding.observed_value === "" ? (
-                        <Muted>Blank</Muted>
-                      ) : (
-                        finding.observed_value
-                      )}
-                    </td>
-                    <td className="max-w-[14rem] py-2 break-all tabular-nums">
+                    </Cell>
+                    <Cell className="max-w-[16rem] break-all tabular-nums">
+                      <ObservedValue value={finding.observed_value} />
+                    </Cell>
+                    <Cell className="max-w-[14rem] break-all text-ink-2 tabular-nums">
                       {finding.expected_or_threshold}
-                    </td>
-                  </tr>
+                    </Cell>
+                  </Row>
                 ))}
               </tbody>
-            </table>
-          </div>
+            </DataTable>
+          </TableRegion>
           {neutralized && (
-            <p className="mt-2 max-w-[60ch] text-sm">
+            <p className="mt-2 max-w-[60ch] text-ui text-ink-2">
               Values that would run as spreadsheet formulas are shown with a leading apostrophe
               (&apos;) that disables them.
             </p>
@@ -200,7 +189,7 @@ export function AnomalyTable({
 
       {total > 0 && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-          <p aria-live="polite" className="text-sm tabular-nums">
+          <p aria-live="polite" className="text-ui text-ink-3 tabular-nums">
             Showing {formatCount(first)}–{formatCount(last)} of {formatCount(total)}{" "}
             {total === 1 ? "finding" : "findings"}
           </p>

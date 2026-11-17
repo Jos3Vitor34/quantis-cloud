@@ -12,7 +12,13 @@ import {
   SEVERITIES,
   SeverityBadge,
   formatCount,
+  withTrueMinus,
 } from "./auditLabels";
+import { JudgementChip } from "./ui/Badges";
+import type { Rank } from "./ui/Badges";
+import { buttonClass } from "./ui/controls";
+import { KeyFigure } from "./ui/KeyFigure";
+import { Panel } from "./ui/Surface";
 
 /** Fetches a job's executive report; `force` regenerates it (rate limited on the server). */
 export type ExecutiveReportLoader = (
@@ -32,10 +38,11 @@ const PRIORITY_LABELS: Record<ExecutiveRemediationPriority, string> = {
   MEDIUM_TERM: "Medium term",
 };
 
-const PRIORITY_STYLES: Record<ExecutiveRemediationPriority, string> = {
-  IMMEDIATE: "bg-alarm text-error",
-  SHORT_TERM: "bg-flag text-ink",
-  MEDIUM_TERM: "bg-white text-ink ring-1 ring-inset ring-rule",
+/** Urgency is a judgement too: the same chip and rank bars as severity. */
+const PRIORITY_RANK: Record<ExecutiveRemediationPriority, Rank> = {
+  IMMEDIATE: 3,
+  SHORT_TERM: 2,
+  MEDIUM_TERM: 1,
 };
 
 const GENERATED_AT_FORMAT = new Intl.DateTimeFormat("en-GB", {
@@ -48,20 +55,25 @@ const GENERATED_AT_FORMAT = new Intl.DateTimeFormat("en-GB", {
   timeZone: "UTC",
 });
 
-/** `$143,000.00`, `€1,250.50`; a code Intl rejects is shown after the amount instead. */
+/**
+ * `$143,000.00`, `€1,250.50`, `−$75.00` (a true minus); a code Intl rejects is shown after the
+ * amount instead.
+ */
 export function formatMoney(amount: number, currency: string): string {
   try {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency,
-      currencyDisplay: "narrowSymbol",
-    }).format(amount);
+    return withTrueMinus(
+      new Intl.NumberFormat("en-US", {
+        style: "currency",
+        currency,
+        currencyDisplay: "narrowSymbol",
+      }).format(amount),
+    );
   } catch {
     const plain = new Intl.NumberFormat("en-US", {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     }).format(amount);
-    return `${plain} ${currency}`;
+    return `${withTrueMinus(plain)} ${currency}`;
   }
 }
 
@@ -171,14 +183,17 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
   }
 
   return (
-    <section aria-labelledby={headingId} className="min-w-0">
-      <h3 id={headingId} className="font-display text-xl font-semibold">
+    <Panel aria-labelledby={headingId} className="min-w-0">
+      <h4 id={headingId} className="font-display text-h2 font-semibold">
         Executive summary
-      </h3>
+      </h4>
 
       {/* Mounted from the start, so screen readers announce each change of its text. Only the
           first-load message is shown; the button already says when a regeneration runs. */}
-      <p role="status" className={settled === null ? "mt-2 max-w-[65ch]" : "sr-only"}>
+      <p
+        role="status"
+        className={settled === null ? "mt-2 max-w-[65ch] text-prose text-ink-2" : "sr-only"}
+      >
         {status}
       </p>
 
@@ -207,12 +222,11 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
           onRegenerate={regenerate}
         />
       )}
-    </section>
+    </Panel>
   );
 }
 
-const SECONDARY_BUTTON =
-  "rounded-md border border-ink/40 bg-white px-4 py-2 text-sm font-medium hover:border-pen hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70 aria-disabled:hover:border-ink/40 aria-disabled:hover:text-ink";
+const SECONDARY_BUTTON = buttonClass({ variant: "secondary" });
 
 interface ReportBodyProps {
   report: ExecutiveReportResponse;
@@ -230,30 +244,34 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
 
   return (
     <>
-      <div className="mt-3 grid gap-6 md:grid-cols-[minmax(0,1fr)_15rem] md:gap-10">
-        <p className="max-w-[65ch] leading-relaxed">{report.executive_summary}</p>
+      <div className="mt-3 grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem] md:gap-8">
+        <p className="max-w-[65ch] text-prose">{report.executive_summary}</p>
 
-        {/* The exposure is set like a ledger's carried total: figure over a double rule. */}
+        {/* The exposure is the view's carried total: a serif figure over a double rule. */}
         <div
           role="group"
           aria-labelledby={exposureId}
           className="self-start md:border-l md:border-rule md:pl-6"
         >
-          <p id={exposureId} className="text-sm">
+          <p id={exposureId} className="text-label text-ink-3">
             Calculated financial exposure
           </p>
           {report.exposure_column === null ? (
-            <p className="mt-1 text-sm leading-relaxed">
+            <p className="mt-1 text-ui text-ink-2">
               No monetary column was found, so no exposure is calculated.
             </p>
           ) : (
             <>
-              <p className="mt-1 inline-block border-b-4 border-double border-ink pb-0.5 font-display text-3xl tabular-nums [overflow-wrap:anywhere]">
-                {formatMoney(report.total_calculated_financial_exposure, report.exposure_currency)}
-              </p>
-              <p className="mt-2 text-sm leading-relaxed [overflow-wrap:anywhere]">
+              <KeyFigure
+                className="mt-1"
+                value={formatMoney(
+                  report.total_calculated_financial_exposure,
+                  report.exposure_currency,
+                )}
+              />
+              <p className="mt-2 text-ui text-ink-2 [overflow-wrap:anywhere]">
                 From statistical outliers in the{" "}
-                <span className="font-medium">
+                <span className="font-medium text-ink">
                   <Breakable text={report.exposure_column} />
                 </span>{" "}
                 column.
@@ -264,12 +282,12 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
       </div>
 
       <div className="mt-5">
-        <p id={severityId} className="text-sm font-medium">
+        <p id={severityId} className="text-label font-medium text-ink-3">
           Findings by severity
         </p>
         <ul aria-labelledby={severityId} className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
           {SEVERITIES.map((level) => (
-            <li key={level} className="inline-flex items-center gap-2 tabular-nums">
+            <li key={level} className="inline-flex items-center gap-2 text-ui tabular-nums">
               <SeverityBadge severity={level} />
               {formatCount(report.severity_breakdown[level])}
             </li>
@@ -277,11 +295,11 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
         </ul>
       </div>
 
-      <h4 id={patternsId} className="mt-8 font-display text-lg font-semibold">
+      <h5 id={patternsId} className="mt-8 font-display text-h3 font-semibold">
         Risk patterns
-      </h4>
+      </h5>
       {report.key_patterns.length === 0 ? (
-        <p className="mt-2 max-w-[65ch]">No risk patterns to report.</p>
+        <p className="mt-2 max-w-[65ch] text-prose text-ink-2">No risk patterns to report.</p>
       ) : (
         <ul aria-labelledby={patternsId} className="mt-3 divide-y divide-rule border-y border-rule">
           {report.key_patterns.map((pattern, index) => (
@@ -291,28 +309,27 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
         </ul>
       )}
 
-      <h4 id={stepsId} className="mt-8 font-display text-lg font-semibold">
+      <h5 id={stepsId} className="mt-8 font-display text-h3 font-semibold">
         Remediation plan
-      </h4>
+      </h5>
+      {/* A real sequence, ordered by urgency, so it keeps its numbers. */}
       <ol
         aria-labelledby={stepsId}
-        className="mt-3 max-w-[70ch] list-decimal space-y-3 pl-6 marker:font-display marker:text-ink/70"
+        className="mt-3 max-w-[70ch] list-decimal space-y-3 pl-6 marker:font-display marker:text-ink-3"
       >
         {report.priority_remediation_actions.map((step, index) => (
           <li key={index} className="pl-1">
-            <span
-              className={`mr-2 inline-block rounded-sm px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${PRIORITY_STYLES[step.priority]}`}
-            >
+            <JudgementChip rank={PRIORITY_RANK[step.priority]} className="mr-2">
               {PRIORITY_LABELS[step.priority]}
-            </span>
+            </JudgementChip>
             <span className="font-medium">{step.control_area}</span>
-            <p className="mt-1 leading-relaxed">{step.action}</p>
+            <p className="mt-1 text-prose text-ink-2">{step.action}</p>
           </li>
         ))}
       </ol>
 
       <div className="mt-8 flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-t border-rule pt-4">
-        <p className="max-w-[60ch] text-sm leading-relaxed">
+        <p className="max-w-[60ch] text-ui text-ink-3">
           {report.is_fallback ? (
             <>
               Written by the Quantis rules engine on {generatedAt}, because the AI advisor was
@@ -348,23 +365,23 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
 function PatternItem({ pattern }: { pattern: ExecutiveKeyPattern }) {
   return (
     <li className="py-4">
-      <h5 className="font-semibold">{pattern.headline}</h5>
-      <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      <h6 className="text-prose font-semibold">{pattern.headline}</h6>
+      <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ui text-ink-2">
         <SeverityBadge severity={pattern.severity} />
         <span>{ANOMALY_TYPE_LABELS[pattern.anomaly_type]}</span>
         <span className="tabular-nums">
           {formatCount(pattern.anomaly_count)} {pattern.anomaly_count === 1 ? "finding" : "findings"}
         </span>
       </p>
-      <p className="mt-2 max-w-[65ch] leading-relaxed">{pattern.narrative}</p>
-      <dl className="mt-2 grid max-w-[65ch] grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+      <p className="mt-2 max-w-[65ch] text-prose">{pattern.narrative}</p>
+      <dl className="mt-2 grid max-w-[65ch] grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui">
         {pattern.affected_columns.length > 0 && (
           <>
-            <dt className="font-medium">Columns</dt>
+            <dt className="text-ink-3">Columns</dt>
             <dd className="[overflow-wrap:anywhere]">{pattern.affected_columns.join(", ")}</dd>
           </>
         )}
-        <dt className="font-medium">Risk</dt>
+        <dt className="text-ink-3">Risk</dt>
         <dd>{pattern.financial_risk_impact}</dd>
       </dl>
     </li>

@@ -20,6 +20,12 @@ import type {
 import { Breakable, SampleBadge, SeverityBadge, formatCount } from "./auditLabels";
 import { formatMoney } from "./ExecutiveReportPanel";
 import { TextField } from "./TextField";
+import { JudgementChip, lifecycleOf, ProvenanceTag, StatusMark, tierRank } from "./ui/Badges";
+import { buttonClass, FIELD, FIELD_LABEL, RAIL_HEADING, RAIL_ITEM } from "./ui/controls";
+import { cx } from "./ui/cx";
+import { KeyFigure } from "./ui/KeyFigure";
+import { MasterDetail } from "./ui/MasterDetail";
+import { Identifier, Inset, Panel } from "./ui/Surface";
 
 const POLL_INTERVAL_MS = 1_500;
 // A queued batch is usually evaluated within seconds; stop asking after this many checks.
@@ -50,9 +56,12 @@ const TIER_LABELS: Record<BatchRiskTier, string> = {
   CRITICAL: "Critical",
 };
 
-/** The scale's bands, as data-model.md defines the tiers (lower bound inclusive). */
+/**
+ * The scale's bands, as data-model.md defines the tiers (lower bound inclusive), tinted like the
+ * judgement chips of the same rank.
+ */
 const TIER_BANDS: { tier: BatchRiskTier; from: number; to: number; tint: string }[] = [
-  { tier: "LOW", from: 0, to: 20, tint: "bg-white" },
+  { tier: "LOW", from: 0, to: 20, tint: "bg-surface" },
   { tier: "MODERATE", from: 20, to: 50, tint: "bg-flag/60" },
   { tier: "ELEVATED", from: 50, to: 75, tint: "bg-alarm" },
   { tier: "CRITICAL", from: 75, to: 100, tint: "bg-error/25" },
@@ -121,10 +130,8 @@ function toSummary(
   return summary as TransactionBatchEvaluationSummaryResponse;
 }
 
-const PRIMARY_BUTTON =
-  "rounded-md bg-pen px-4 py-2 text-sm font-semibold text-white hover:bg-pen-deep focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70 aria-disabled:hover:bg-pen";
-const SECONDARY_BUTTON =
-  "rounded-md border border-ink/40 bg-white px-4 py-2 text-sm font-medium hover:border-pen hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen";
+const PRIMARY_BUTTON = buttonClass({ variant: "primary", block: true });
+const SECONDARY_BUTTON = buttonClass({ variant: "secondary", size: "sm" });
 
 /**
  * Transaction batch screening: submit a batch of payments, list the user's evaluations (and the
@@ -132,7 +139,6 @@ const SECONDARY_BUTTON =
  */
 export function BatchAnomalyPanel() {
   const { authorizedRequest } = useAuth();
-  const headingId = useId();
   const [batches, setBatches] = useState<TransactionBatchEvaluationSummaryResponse[] | null>(
     null,
   );
@@ -244,39 +250,35 @@ export function BatchAnomalyPanel() {
   }
 
   return (
-    <section aria-labelledby={headingId} className="mt-16 border-t-4 border-double border-ink pt-8">
-      <h2 id={headingId} className="font-display text-2xl font-semibold">
-        Transaction batches
-      </h2>
-      <p className="mt-2 max-w-[65ch] leading-relaxed">
-        Screen up to 1,000 payments at a time for outliers, duplicates, round-number spikes,
-        payments split under approval limits, and suspicious descriptions.
-      </p>
-      <div className="mt-8 grid gap-10 lg:grid-cols-[19rem_minmax(0,1fr)]">
-        <div className="min-w-0 space-y-10">
-          <BatchForm onEvaluated={handleEvaluated} />
+    <MasterDetail
+      title="Transaction batches"
+      description="Screen up to 1,000 payments at a time for outliers, duplicates, round-number spikes, payments split under approval limits, and suspicious descriptions."
+      rail={
+        <>
           <BatchList
             batches={batches}
             error={listError}
             selectedId={selectedId}
             onSelect={select}
           />
-        </div>
-        {selectedId !== null && (
-          <div className="min-w-0">
-            {shown !== null ? (
-              <BatchDetail key={shown.id} evaluation={shown} stalled={active && polls >= MAX_POLLS} />
-            ) : detailError !== null ? (
-              <p role="alert" className="font-medium text-error">
-                {detailError}
-              </p>
-            ) : (
-              <p>Loading the batch…</p>
-            )}
-          </div>
-        )}
-      </div>
-    </section>
+          <BatchForm onEvaluated={handleEvaluated} />
+        </>
+      }
+    >
+      {selectedId === null ? (
+        <Inset className="text-ui text-ink-2">
+          The evaluation of the batch you select appears here.
+        </Inset>
+      ) : shown !== null ? (
+        <BatchDetail key={shown.id} evaluation={shown} stalled={active && polls >= MAX_POLLS} />
+      ) : detailError !== null ? (
+        <p role="alert" className="font-medium text-error">
+          {detailError}
+        </p>
+      ) : (
+        <p className="text-ink-2">Loading the batch…</p>
+      )}
+    </MasterDetail>
   );
 }
 
@@ -342,8 +344,8 @@ function BatchForm({
   }
 
   return (
-    <form aria-labelledby={headingId} onSubmit={submit} noValidate className="space-y-4">
-      <h3 id={headingId} className="font-display text-lg font-semibold">
+    <form aria-labelledby={headingId} onSubmit={submit} noValidate className="space-y-4 p-4">
+      <h3 id={headingId} className="font-display text-h3 font-semibold">
         Evaluate a transaction batch
       </h3>
       <TextField
@@ -356,7 +358,7 @@ function BatchForm({
         onChange={setName}
       />
       <div>
-        <label htmlFor={currencyId} className="block text-sm font-medium">
+        <label htmlFor={currencyId} className={FIELD_LABEL}>
           Currency
         </label>
         <select
@@ -365,7 +367,7 @@ function BatchForm({
           onChange={(event) => {
             setCurrency(event.target.value);
           }}
-          className="mt-1 block rounded-md border border-ink/50 bg-white px-3 py-2 text-base focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
+          className={FIELD}
         >
           {CURRENCIES.map((code) => (
             <option key={code} value={code}>
@@ -375,9 +377,10 @@ function BatchForm({
         </select>
       </div>
       <div>
-        <label htmlFor={transactionsId} className="block text-sm font-medium">
+        <label htmlFor={transactionsId} className={FIELD_LABEL}>
           Transactions (JSON)
         </label>
+        {/* JSON is code, so it is set in the monospace face. */}
         <textarea
           id={transactionsId}
           value={transactions}
@@ -387,9 +390,9 @@ function BatchForm({
           aria-describedby={transactionsHintId}
           rows={8}
           spellCheck={false}
-          className="mt-1 block w-full rounded-md border border-ink/50 bg-white px-3 py-2 text-sm leading-relaxed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
+          className={cx(FIELD, "font-mono")}
         />
-        <p id={transactionsHintId} className="mt-1 text-sm leading-relaxed">
+        <p id={transactionsHintId} className="mt-1 text-ui text-ink-2">
           An array of up to 1,000 objects with transaction_id, timestamp, amount and
           counterparty; category and description are optional.
         </p>
@@ -405,20 +408,20 @@ function BatchForm({
           onChange={(event) => {
             setBackground(event.target.checked);
           }}
-          className="mt-1 h-4 w-4 accent-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
+          className="mt-0.5 h-4 w-4 accent-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
         />
-        <label htmlFor={backgroundId} className="text-sm leading-relaxed">
+        <label htmlFor={backgroundId} className="text-ui">
           Evaluate in the background
-          <span className="block text-ink/75">The batch is queued and checked for you.</span>
+          <span className="block text-ink-3">The batch is queued and checked for you.</span>
         </label>
       </div>
       {error !== null && (
-        <p role="alert" className="max-w-[60ch] font-medium text-error">
+        <p role="alert" className="text-ui font-medium text-error">
           {error}
         </p>
       )}
       {notice !== "" && (
-        <p role="status" className="max-w-[60ch] text-sm font-medium">
+        <p role="status" className="text-ui font-medium">
           {notice}
         </p>
       )}
@@ -441,47 +444,49 @@ function BatchList({
   onSelect: (id: string) => void;
 }) {
   return (
-    <nav aria-label="Evaluated batches">
-      <h3 className="font-display text-lg font-semibold">Evaluated batches</h3>
+    <nav aria-label="Evaluated batches" className="pb-2">
+      <h3 className={RAIL_HEADING}>Evaluated batches</h3>
       {error !== null && (
-        <p role="alert" className="mt-3 font-medium text-error">
+        <p role="alert" className="px-4 pb-2 text-ui font-medium text-error">
           {error}
         </p>
       )}
-      {error === null && batches === null && <p className="mt-3">Loading your batches…</p>}
+      {error === null && batches === null && (
+        <p className="px-4 pb-2 text-ui text-ink-2">Loading your batches…</p>
+      )}
       {batches?.length === 0 && (
-        <p className="mt-3 max-w-[40ch]">
-          No batches yet. Load the example batch above to see how screening works.
+        <p className="px-4 pb-2 text-ui text-ink-2">
+          No batches yet. Load the example batch below to see how screening works.
         </p>
       )}
       {batches !== null && batches.length > 0 && (
-        <ul className="mt-3 border-t border-rule">
+        <ul>
           {batches.map((batch) => (
-            <li key={batch.id} className="border-b border-rule">
+            <li key={batch.id}>
               <button
                 type="button"
                 aria-current={batch.id === selectedId ? "true" : undefined}
                 onClick={() => {
                   onSelect(batch.id);
                 }}
-                className="block w-full border-l-4 border-transparent py-3 pr-2 pl-3 text-left hover:bg-white/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-[current=true]:border-pen aria-[current=true]:bg-white"
+                className={RAIL_ITEM}
               >
-                <span className="block font-medium [overflow-wrap:anywhere]">
+                <span className="block text-ui font-medium [overflow-wrap:anywhere]">
                   <Breakable text={batch.batch_name} />
                 </span>
-                <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-label">
                   {batch.is_sample && <SampleBadge />}
                   {batch.status === "COMPLETED" ? (
-                    <span>
+                    <span className="text-ink-2">
                       {TIER_LABELS[batch.risk_tier]} risk, {formatCount(batch.anomaly_count)}{" "}
                       {batch.anomaly_count === 1 ? "finding" : "findings"}
                     </span>
                   ) : (
-                    <span className={batch.status === "FAILED" ? "font-medium text-error" : ""}>
+                    <StatusMark state={lifecycleOf(batch.status)} className="text-label">
                       {STATUS_LABELS[batch.status]}
-                    </span>
+                    </StatusMark>
                   )}
-                  <span className="text-ink/70">{dateFormat.format(new Date(batch.created_at))}</span>
+                  <span className="text-ink-3">{dateFormat.format(new Date(batch.created_at))}</span>
                 </span>
               </button>
             </li>
@@ -505,20 +510,29 @@ function BatchDetail({
 
   return (
     <section aria-labelledby={headingId} className="min-w-0">
-      <h3
-        id={headingId}
-        className="font-display text-2xl font-semibold [overflow-wrap:anywhere]"
-      >
-        <Breakable text={evaluation.batch_name} />
-      </h3>
-      <p className="mt-1 text-sm text-ink/80">
-        {formatCount(evaluation.total_transactions)}{" "}
-        {evaluation.total_transactions === 1 ? "transaction" : "transactions"} in{" "}
-        {evaluation.currency}, submitted {dateFormat.format(new Date(evaluation.created_at))}
-      </p>
+      <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0">
+          <h3
+            id={headingId}
+            className="font-display text-h1 font-semibold [overflow-wrap:anywhere]"
+          >
+            <Breakable text={evaluation.batch_name} />
+          </h3>
+          <p className="mt-1 text-ui text-ink-2">
+            {formatCount(evaluation.total_transactions)}{" "}
+            {evaluation.total_transactions === 1 ? "transaction" : "transactions"} in{" "}
+            {evaluation.currency}, submitted {dateFormat.format(new Date(evaluation.created_at))}
+          </p>
+        </div>
+        {completed && (
+          <ProvenanceTag>
+            {evaluation.is_fallback ? "Rules engine" : `AI-enriched by ${evaluation.model_name}`}
+          </ProvenanceTag>
+        )}
+      </header>
 
       {ACTIVE_STATUSES.has(evaluation.status) && (
-        <p role="status" className="mt-6 max-w-[60ch]">
+        <p role="status" className="mt-6 max-w-[60ch] text-prose">
           {evaluation.status === "QUEUED" ? "Queued for evaluation." : "Evaluation in progress."}{" "}
           {stalled
             ? "It is taking longer than usual; select the batch again later."
@@ -534,51 +548,59 @@ function BatchDetail({
 
       {completed && (
         <>
-          <RiskScale score={evaluation.batch_risk_score} tier={evaluation.risk_tier} />
-
-          <dl className="mt-6 grid max-w-xl grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-3">
-            <div>
-              <dt className="text-sm">Volume screened</dt>
-              <dd className="mt-1 font-display text-xl tabular-nums [overflow-wrap:anywhere]">
-                {formatMoney(evaluation.total_monetary_volume, evaluation.currency)}
-              </dd>
+          <Panel as="div" className="mt-6">
+            {/* The score and its scale on the left; the exposure, the view's carried total, on
+                the right; the supporting figures under the scale. */}
+            <div className="grid gap-x-10 gap-y-6 md:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="min-w-0">
+                <RiskScale score={evaluation.batch_risk_score} tier={evaluation.risk_tier} />
+              </div>
+              <dl className="md:row-span-2">
+                <dt className="text-label text-ink-3">Exposure in flagged payments</dt>
+                <dd className="mt-1">
+                  <KeyFigure
+                    value={formatMoney(evaluation.total_anomalous_exposure, evaluation.currency)}
+                  />
+                </dd>
+              </dl>
+              <dl className="grid grid-cols-2 gap-x-8 sm:max-w-md">
+                <div>
+                  <dt className="text-label text-ink-3">Volume screened</dt>
+                  <dd className="mt-1 font-display text-h2 tabular-nums lining-nums [overflow-wrap:anywhere]">
+                    {formatMoney(evaluation.total_monetary_volume, evaluation.currency)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-label text-ink-3">Flagged transactions</dt>
+                  <dd className="mt-1 font-display text-h2 tabular-nums lining-nums">
+                    {formatCount(evaluation.anomaly_count)}
+                  </dd>
+                </div>
+              </dl>
             </div>
-            <div>
-              <dt className="text-sm">Exposure in flagged payments</dt>
-              <dd className="mt-1 inline-block border-b-4 border-double border-ink pb-0.5 font-display text-xl tabular-nums [overflow-wrap:anywhere]">
-                {formatMoney(evaluation.total_anomalous_exposure, evaluation.currency)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-sm">Flagged transactions</dt>
-              <dd className="mt-1 font-display text-xl tabular-nums">
-                {formatCount(evaluation.anomaly_count)}
-              </dd>
-            </div>
-          </dl>
 
-          <p className="mt-6 max-w-[65ch] leading-relaxed">{evaluation.summary_narrative}</p>
-          <p className="mt-3 max-w-[65ch] text-sm leading-relaxed">
-            {evaluation.is_fallback ? (
-              <span className="inline-block rounded-sm px-1.5 py-0.5 font-medium ring-1 ring-rule ring-inset">
-                Assessed by the Quantis rules engine; the AI advisor was not used.
-              </span>
-            ) : (
-              <span className="inline-block rounded-sm bg-pen px-1.5 py-0.5 font-medium text-white">
-                AI-enriched by {evaluation.model_name}
-              </span>
-            )}{" "}
-            Totals, exposure and the list of flagged transactions are always computed by
-            deterministic rules.
-          </p>
+            <p className="mt-6 max-w-[65ch] text-prose">{evaluation.summary_narrative}</p>
+            <p className="mt-3 max-w-[65ch] text-ui text-ink-3">
+              {evaluation.is_fallback
+                ? "The AI advisor was not used for this batch. "
+                : "The narrative and explanations are the model's. "}
+              Totals, exposure and the list of flagged transactions are always computed by
+              deterministic rules.
+            </p>
+          </Panel>
 
-          <h4 id={findingsId} className="mt-8 font-display text-lg font-semibold">
+          <h4 id={findingsId} className="mt-8 font-display text-h2 font-semibold">
             Flagged transactions
           </h4>
           {evaluation.anomalies.length === 0 ? (
-            <p className="mt-2 max-w-[65ch]">No transactions were flagged in this batch.</p>
+            <p className="mt-2 max-w-[65ch] text-prose text-ink-2">
+              No transactions were flagged in this batch.
+            </p>
           ) : (
-            <ul aria-labelledby={findingsId} className="mt-3 divide-y divide-rule border-y border-rule">
+            <ul
+              aria-labelledby={findingsId}
+              className="mt-3 divide-y divide-rule rounded-lg border border-rule bg-surface"
+            >
               {evaluation.anomalies.map((finding) => (
                 <FindingItem key={finding.id} finding={finding} currency={evaluation.currency} />
               ))}
@@ -597,14 +619,18 @@ function RiskScale({ score, tier }: { score: number; tier: BatchRiskTier }) {
   const label = `${TIER_LABELS[tier]} risk`;
 
   return (
-    <div className="mt-6 max-w-xl">
-      <p id={labelId} className="text-sm">
+    <div className="min-w-0 max-w-xl">
+      <p id={labelId} className="text-label text-ink-3">
         Batch risk score
       </p>
-      <p className="mt-1 flex flex-wrap items-baseline gap-x-3">
-        <span className="font-display text-5xl tabular-nums">{formatScore(score)}</span>
-        <span className="text-sm text-ink/75">out of 100</span>
-        <span className="font-semibold">{label}</span>
+      <p className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-2">
+        <span className="font-display text-figure tabular-nums lining-nums">
+          {formatScore(score)}
+        </span>
+        <span className="text-ui text-ink-3">out of 100</span>
+        <JudgementChip rank={tierRank(tier)} className="self-center">
+          {label}
+        </JudgementChip>
       </p>
       <div
         role="meter"
@@ -613,13 +639,13 @@ function RiskScale({ score, tier }: { score: number; tier: BatchRiskTier }) {
         aria-valuemax={100}
         aria-valuenow={score}
         aria-valuetext={`${formatScore(score)} out of 100, ${label.toLowerCase()}`}
-        className="relative mt-3 h-4 border border-ink"
+        className="relative mt-3 h-4 border border-rule-strong"
       >
         <div aria-hidden="true" className="flex h-full">
           {TIER_BANDS.map((band) => (
             <div
               key={band.tier}
-              className={`h-full border-r border-ink/30 last:border-r-0 ${band.tint}`}
+              className={cx("h-full border-r border-rule-strong last:border-r-0", band.tint)}
               style={{ width: `${String(band.to - band.from)}%` }}
             />
           ))}
@@ -631,7 +657,7 @@ function RiskScale({ score, tier }: { score: number; tier: BatchRiskTier }) {
           style={{ left: `${String(position)}%` }}
         />
       </div>
-      <div aria-hidden="true" className="relative mt-1 h-4 text-xs tabular-nums text-ink/75">
+      <div aria-hidden="true" className="relative mt-1 h-4 text-xs tabular-nums text-ink-3">
         {[0, 20, 50, 75, 100].map((tick) => (
           <span
             key={tick}
@@ -659,21 +685,25 @@ function FindingItem({
   const percent = confidencePercent(finding.confidence_score);
 
   return (
-    <li aria-labelledby={headingId} className="py-4">
-      <h5 id={headingId} className="font-semibold [overflow-wrap:anywhere]">
-        Row {finding.row_index}{" "}
-        <span className="font-normal">
+    <li aria-labelledby={headingId} className="p-4">
+      <h5 id={headingId} className="text-prose font-semibold [overflow-wrap:anywhere]">
+        Row <span className="tabular-nums">{finding.row_index}</span>{" "}
+        <Identifier className="font-normal">
           <Breakable text={finding.transaction_id} />
-        </span>
+        </Identifier>
       </h5>
-      <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+      <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ui text-ink-2">
         <SeverityBadge severity={finding.severity} />
         <span>{CATEGORY_LABELS[finding.anomaly_category]}</span>
-        <span className="tabular-nums">{formatMoney(finding.amount, currency)}</span>
+        <span className="text-ink tabular-nums lining-nums">
+          {formatMoney(finding.amount, currency)}
+        </span>
         <span className="[overflow-wrap:anywhere]">{finding.counterparty}</span>
       </p>
-      <div className="mt-2 flex items-center gap-3 text-sm">
-        <span id={confidenceId}>Confidence</span>
+      <div className="mt-2 flex items-center gap-3 text-ui">
+        <span id={confidenceId} className="text-ink-3">
+          Confidence
+        </span>
         <div
           role="meter"
           aria-labelledby={confidenceId}
@@ -681,15 +711,15 @@ function FindingItem({
           aria-valuemax={1}
           aria-valuenow={finding.confidence_score}
           aria-valuetext={percent}
-          className="h-1.5 w-24 bg-rule"
+          className="h-1.5 w-24 border border-rule bg-sunken"
         >
-          <div className="h-full bg-ink" style={{ width: percent }} />
+          <div className="h-full bg-ink-2" style={{ width: percent }} />
         </div>
-        <span aria-hidden="true" className="tabular-nums">
+        <span aria-hidden="true" className="text-ink-2 tabular-nums">
           {percent}
         </span>
       </div>
-      <p className="mt-2 max-w-[65ch] leading-relaxed">{finding.explanation}</p>
+      <p className="mt-2 max-w-[65ch] text-prose">{finding.explanation}</p>
       <p id={flagsId} className="sr-only">
         Audit flags
       </p>
@@ -697,7 +727,7 @@ function FindingItem({
         {finding.audit_flags.map((flag) => (
           <li
             key={flag}
-            className="rounded-sm bg-white px-1.5 py-0.5 text-xs ring-1 ring-rule ring-inset [overflow-wrap:anywhere]"
+            className="rounded-xs border border-rule bg-sunken px-1.5 py-0.5 font-mono text-xs text-ink-2 [overflow-wrap:anywhere]"
           >
             <Breakable text={flag} />
           </li>

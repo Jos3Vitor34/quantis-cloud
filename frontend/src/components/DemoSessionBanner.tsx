@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { PAGE_WIDTH } from "./ui/layout";
+
 const DEMO_SESSION_MS = 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 const TICK_MS = 30 * 1000;
@@ -26,8 +28,8 @@ export function DemoSessionBanner({ startedAt }: { startedAt: string }) {
   // role="status" is a polite live region, so it holds only the notice that changes once
   // (when the session ends). The per-minute countdown is a role="timer", which is not announced.
   return (
-    <div className="border-b border-ink/25 bg-flag px-4 py-2 text-sm text-ink">
-      <p className="mx-auto max-w-5xl">
+    <div className="border-b border-rule-strong bg-flag px-4 py-2 text-ui text-ink sm:px-6">
+      <p className={PAGE_WIDTH}>
         <span role="status">
           <span className="font-semibold">Evaluation mode.</span>{" "}
           {minutes > 0
