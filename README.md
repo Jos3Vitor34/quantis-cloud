@@ -18,6 +18,7 @@
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![Cloud Run](https://img.shields.io/badge/Cloud_Run-scale--to--zero-4285F4?logo=googlecloud&logoColor=white)
 ![Vertex AI](https://img.shields.io/badge/Vertex_AI-Gemini-8E75B2?logo=googlegemini&logoColor=white)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
 [Live demo](#live-demo) ·
 [Overview](#overview) ·
@@ -25,7 +26,8 @@
 [Architecture](#system-architecture--audit-pipeline) ·
 [Highlights](#key-engineering-highlights) ·
 [Local development](#local-development--quality-gates) ·
-[API](#api-surface)
+[API](#api-surface) ·
+[License](#license)
 
 </div>
 
@@ -288,3 +290,7 @@ FRONTEND_DESIGN.md   the ledger design system
 Development is spec-driven and test-first: each feature in `specs/` has a spec, plan, data
 model, contract and task list, and tasks are delivered red-green-refactor with conventional
 commits that reference their task IDs.
+
+## License
+
+Licensed under the [Apache License 2.0](./LICENSE). See [NOTICE](./NOTICE) for attribution.

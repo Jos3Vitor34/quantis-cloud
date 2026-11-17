@@ -18,6 +18,7 @@
 ![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 ![Cloud Run](https://img.shields.io/badge/Cloud_Run-scale--to--zero-4285F4?logo=googlecloud&logoColor=white)
 ![Vertex AI](https://img.shields.io/badge/Vertex_AI-Gemini-8E75B2?logo=googlegemini&logoColor=white)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
 [Demonstração ao vivo](#demonstração-ao-vivo) ·
 [Visão geral](#visão-geral) ·
@@ -25,7 +26,8 @@
 [Arquitetura](#arquitetura-do-sistema--pipeline-de-auditoria) ·
 [Destaques](#destaques-de-engenharia) ·
 [Desenvolvimento local](#desenvolvimento-local--gates-de-qualidade) ·
-[API](#superfície-da-api)
+[API](#superfície-da-api) ·
+[Licença](#licença)
 
 </div>
 
@@ -295,3 +297,7 @@ FRONTEND_DESIGN.md   o design system de livro-razão
 O desenvolvimento é guiado por especificação e test-first: cada feature em `specs/` tem spec,
 plano, modelo de dados, contrato e lista de tarefas, e as tarefas são entregues em ciclos
 red-green-refactor com conventional commits que referenciam os IDs das tarefas.
+
+## Licença
+
+Licenciado sob a [Apache License 2.0](./LICENSE). Consulte o [NOTICE](./NOTICE) para a atribuição.
