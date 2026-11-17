@@ -1,18 +1,63 @@
 @import "tailwindcss";
 
+/*
+ * Quantis design tokens (FRONTEND_DESIGN.md §3). Depth comes from three surfaces
+ * (ledger, surface, sunken) and 1px rules; text is ranked by ink level (ink, ink-2, ink-3).
+ */
 @theme {
+  /* Surfaces, from the page outwards and inwards. */
   --color-ledger: #eef2ec;
+  --color-surface: #fcfdfb;
+  --color-sunken: #e4eae2;
+
+  /* Rules: hairlines around containers and between rows; strong for controls and table headers. */
+  --color-rule: #c9d3cb;
+  --color-rule-strong: #9fb0a4;
+
+  /* Ink levels: 15.2:1, 7.1:1 and 4.8:1 on the ledger. */
   --color-ink: #14202b;
-  --color-rule: #b9c7bc;
+  --color-ink-2: #45525e;
+  --color-ink-3: #5f6b76;
+
+  /* The one action colour, and the tint behind a selected row. */
   --color-pen: #1f4fd8;
   --color-pen-deep: #173ba3;
+  --color-pen-tint: #dfe7fb;
+
+  /* Judgement tints: highlighter, alarm, error. */
   --color-flag: #f3d98b;
   --color-error: #9b1c1c;
   /* Tint behind error-red text: high-severity findings (6.3:1 with --color-error). */
   --color-alarm: #f6d6d1;
 
-  --font-display: Georgia, "Iowan Old Style", "Times New Roman", serif;
-  --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* A clean result: complete, conforms (5.2:1 on its tint). */
+  --color-clear: #1f6b45;
+  --color-clear-tint: #d8eadf;
+
+  /* Self-hosted variable faces (main.tsx), with the previous system stacks as fallbacks. */
+  --font-display: "Source Serif 4 Variable", Georgia, "Iowan Old Style", "Times New Roman", serif;
+  --font-sans:
+    "Source Sans 3 Variable", ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial,
+    sans-serif;
+  --font-mono: "Source Code Pro Variable", ui-monospace, Consolas, "Courier New", monospace;
+
+  /* Type scale (The Elements of Typographic Style): 12 13 14 16 18 21 24 36 48. */
+  --text-label: 0.8125rem;
+  --text-label--line-height: 1.125rem;
+  --text-ui: 0.875rem;
+  --text-ui--line-height: 1.25rem;
+  --text-prose: 1rem;
+  --text-prose--line-height: 1.625rem;
+  --text-h3: 1.125rem;
+  --text-h3--line-height: 1.5rem;
+  --text-h2: 1.3125rem;
+  --text-h2--line-height: 1.75rem;
+  --text-h1: 1.5rem;
+  --text-h1--line-height: 2rem;
+  --text-figure: 2.25rem;
+  --text-figure--line-height: 2.5rem;
+  --text-display: 3rem;
+  --text-display--line-height: 3.25rem;
 }
 
 body {
