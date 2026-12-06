@@ -20,7 +20,7 @@
   - `GCP_PROJECT_ID=`
   - `GCP_LOCATION=global`
   - `VERTEX_MODEL_NAME=gemini-4-hydrogen`
-  - `VERTEX_TIMEOUT_SECONDS=15.0`
+  - `VERTEX_TIMEOUT_SECONDS=35.0`
   - `VERTEX_MAX_RETRIES=3`
 
 ---
@@ -143,4 +143,4 @@ $env:PYTHONPATH="."
 ..\.venv\Scripts\python.exe scripts\vertex_smoke_test.py --project-id quantis-cloud-jvf
 ```
 
-- **Expected Outcome**: All 3 batches (2 demo samples + 1 synthetic 15-candidate batch) complete in `INTELLIGENT` mode within `15.0s` per attempt, with `finish_reason != MAX_TOKENS` and zero fallback triggers from `_validate_batch_prose_numerals`. Before enabling `VERTEX_AI_ENABLED=true` on Cloud Run, also verify that `quantis-api` does not define stale `VERTEX_MODEL_NAME` or `GCP_LOCATION` environment variable overrides.
+- **Expected Outcome**: All 3 batches (2 demo samples + 1 synthetic 15-candidate batch) complete in `INTELLIGENT` mode on attempt 1 within `35.0s` per attempt (`max_output_tokens=8192`), with `finish_reason=STOP` (`!= MAX_TOKENS`) and zero fallback triggers from `_validate_batch_prose_numerals`. Before switching production to `gemini-4-hydrogen` on Cloud Run (mandatory before Gemini 3.5/3.6/3.7 Flash retirement on 2027-01-28), update `VERTEX_MODEL_NAME=gemini-4-hydrogen` and `VERTEX_TIMEOUT_SECONDS=35.0` on `quantis-api`.

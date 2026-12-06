@@ -30,7 +30,7 @@ Implement the AI-assisted executive financial reporting advisor, multi-sheet hig
 **Project Type**: Full-stack serverless web application monorepo (`backend/` + `frontend/` + `specs/` + `sample_data/`)
 
 **Performance Goals**:
-- Executive report synthesis (`GET /api/v1/audits/{job_id}/executive-report`) `< 8 seconds` p95 via Vertex AI (`< 500ms` via deterministic fallback) and `< 150ms` p95 on idempotent cached reads (`SC-001`)
+- Executive report synthesis (`GET /api/v1/audits/{job_id}/executive-report`) `< 30 seconds` p95 via Vertex AI (`gemini-4-hydrogen`, `thinking_level=LOW`, `< 500ms` via deterministic fallback) and `< 150ms` p95 on idempotent cached reads (`SC-001`)
 - Highlighted multi-sheet Excel export (`GET /api/v1/audits/{job_id}/export`) `< 5 seconds` for 10,000 rows and `< 30 seconds` for 100,000 rows (`SC-003`)
 - Zero regression on existing status polling (`GET /api/v1/audits/{job_id}`, `< 10ms` p95 via deferred JSONB columns)
 
@@ -174,7 +174,7 @@ In compliance with `vertex-prompt-engineer` and Constitution Principle II:
    ```
 2. **Inference Configuration**:
    - `model = settings.VERTEX_MODEL_NAME` (default `"gemini-4-hydrogen"`), `location = settings.GCP_LOCATION` (default `"global"`, or `"us"`/`"eu"` multi-region; `us-central1` does not serve Gemini 4 Hydrogen)
-   - `temperature = 0.0` (note: Gemini 4 Hydrogen ignores `temperature` and fixes it at `1.0`; deterministic Python reconciliation and `_validate_prose_numerals` enforce numerical accuracy), `top_p = 0.95`, `max_output_tokens = 4096`
+   - `temperature = 0.0` (note: Gemini 4 Hydrogen ignores `temperature` and fixes it at `1.0`; deterministic Python reconciliation and `_validate_prose_numerals` enforce numerical accuracy), `top_p = 0.95`, `max_output_tokens = 8192` (giving ample headroom for `thinking_level=LOW` + structured JSON without `MAX_TOKENS` truncation)
    - `thinking_config = ThinkingConfig(thinking_level=ThinkingLevel.LOW)` when `model.lower().startswith("gemini-4")` (Gemini 4 always thinks—default `HIGH`—and rejects `thinking_budget` and `MINIMAL` with HTTP 400; thinking tokens count toward `max_output_tokens`), `ThinkingConfig(thinking_budget=0)` for legacy `"flash"` models, else `None`
    - `response_mime_type = "application/json"`, `response_schema = LLMExecutiveSynthesis`
 

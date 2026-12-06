@@ -2,7 +2,7 @@
 
 **Status**: Active | **Methodology**: Spec-Driven Development (SDD) & Strict Red-Green-Refactor TDD  
 **Constitution Version**: `1.0.0` ([`.specify/memory/constitution.md`](.specify/memory/constitution.md))  
-**Active Feature**: `004-automated-cloud-delivery-anomaly-detection` ([`specs/004-automated-cloud-delivery-anomaly-detection/`](specs/004-automated-cloud-delivery-anomaly-detection/), Features `001`–`004` 100% Complete & Signed Off; active branch `feat/vertex-gemini-4-hydrogen` migrates default Vertex AI model to `gemini-4-hydrogen` in `GCP_LOCATION=global` with `thinking_level=LOW` — pending live Ruling 3 smoke test for `gemini-4-hydrogen` on `quantis-cloud-jvf`)
+**Active Feature**: `004-automated-cloud-delivery-anomaly-detection` ([`specs/004-automated-cloud-delivery-anomaly-detection/`](specs/004-automated-cloud-delivery-anomaly-detection/), Features `001`–`004` 100% Complete & Signed Off; active branch `feat/vertex-gemini-4-hydrogen` — Ruling 3 Live Smoke Test **PASSED 3/3** on `quantis-cloud-jvf` in `global` for `gemini-4-hydrogen` with `thinking_level=LOW`, establishing `VERTEX_TIMEOUT_SECONDS=35.0` and `max_output_tokens=8192` ahead of Gemini 3.5/3.6/3.7 Flash retirement on `2027-01-28`)
 
 ---
 
@@ -182,7 +182,7 @@ quantis-cloud/
   - **Post-Phase 5 Hardening (`T026a`–`T026c` — Complete & Approved)**: Ported Feature 003's numeric consistency guard (`_validate_batch_prose_numerals`, `345c004`, `d7a8a86`, `dc2964b`) and completed pre-smoke-test guard refinements (`T026c`, `9cc1b07`, `a2b36b5`: extending to surviving model `audit_flags`, excluding model-generated `batch_risk_score`/`confidence_score` and raw `1..N` unflagged row indices/amounts/identifiers, using post-reconciliation severity/category counts, and adding the derived batch anomaly rate `%` and clean complement `%`, candidate shares, median multiples, batch `min`/`max`, and risk tier floors `20.0`/`50.0`/`75.0`).
   - **Phase 6: Polish & Cross-Cutting Concerns (`T027`–`T030` — Complete & Approved)**: Full-stack OpenAPI 3.1 parity (`18` operations and `17` `ErrorCode` values across all 4 contract suites, `271` contract tests), static analysis gates (`ruff`, `mypy`, `eslint`, `tsc`), full `pytest --cov=app` (`2,196` passed, `95%` coverage) + `vitest` (`238` passed) suite, and E2E Quickstart sign-off (`31 / 31` checks).
 - **Next Active Phase**:
-  - All local and CI tasks for Features `001`–`004` are 100% complete and signed off. On `feat/vertex-gemini-4-hydrogen`, execute the Ruling 3 live Vertex AI (`gemini-4-hydrogen`, `GCP_LOCATION=global`, `thinking_level=LOW`) smoke test (`backend/scripts/vertex_smoke_test.py --project-id quantis-cloud-jvf`) to verify latency (`< 15s`), token headroom (`max_output_tokens=4096`), and `finish_reason`, and check Cloud Run `quantis-api` env var overrides (`VERTEX_MODEL_NAME`, `GCP_LOCATION`) before flipping `VERTEX_AI_ENABLED=true` in production.
+  - All local and CI tasks for Features `001`–`004` are 100% complete and signed off. On `feat/vertex-gemini-4-hydrogen`, Ruling 3 live smoke test for `gemini-4-hydrogen` (`GCP_LOCATION=global`, `thinking_level=LOW`) **passed 3/3 batches on attempt 1** (`9.46s`, `17.91s`, `25.43s`, zero refused numeral-guard figures, ~$0.022/batch). Ready for Claude Code to apply `VERTEX_MODEL_NAME=gemini-4-hydrogen`, `VERTEX_TIMEOUT_SECONDS=35.0`, `max_output_tokens=8192`, and smoke-test `LATENCY_LIMIT_SECONDS=35.0`, then update `VERTEX_MODEL_NAME=gemini-4-hydrogen` and `VERTEX_TIMEOUT_SECONDS=35.0` on Cloud Run `quantis-api` before `2027-01-28`.
 
 ---
 

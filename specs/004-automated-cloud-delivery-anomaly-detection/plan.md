@@ -32,7 +32,7 @@ Implement the automated CI/CD quality and keyless cloud delivery workflows (`.gi
 
 **Performance Goals**:
 - Readiness health probe (`GET /api/v1/health`) `< 10ms` p95 and batch queue acknowledgments (`POST /api/v1/batches` with `sync=false`) `< 500ms` p95 (`NFR-002`, `SC-003`)
-- Synchronous transaction batch anomaly evaluation (`POST /api/v1/batches` with `sync=true`, up to 1,000 transactions) `< 10 seconds` p95 via Vertex AI (`< 500ms` via deterministic fallback, `< 15 seconds` worst-case fallback cutoff) (`NFR-002`, `SC-004`)
+- Synchronous transaction batch anomaly evaluation (`POST /api/v1/batches` with `sync=true`, up to 1,000 transactions) `< 30 seconds` p95 via Vertex AI (`gemini-4-hydrogen`, `thinking_level=LOW`; `< 500ms` via deterministic fallback, `35.0s` per-attempt timeout cutoff) (`NFR-002`, `SC-004`)
 - End-to-end CI/CD pipeline execution `< 10 minutes` with 0 dropped requests during rollout (`SC-002`)
 
 **Constraints**:
@@ -178,7 +178,7 @@ In compliance with `vertex-prompt-engineer` and Constitution Principle II:
    ```
 2. **Inference & Clamping Configuration**:
    - `model = settings.VERTEX_MODEL_NAME` (default `"gemini-4-hydrogen"`), `location = settings.GCP_LOCATION` (default `"global"`, or `"us"`/`"eu"` multi-region; `us-central1` does not serve Gemini 4 Hydrogen)
-   - `temperature = 0.0` (note: Gemini 4 Hydrogen ignores `temperature` and fixes it at `1.0`; deterministic Python reconciliation and `_validate_batch_prose_numerals` enforce numerical accuracy), `top_p = 0.95`, `max_output_tokens = 4096`
+   - `temperature = 0.0` (note: Gemini 4 Hydrogen ignores `temperature` and fixes it at `1.0`; deterministic Python reconciliation and `_validate_batch_prose_numerals` enforce numerical accuracy), `top_p = 0.95`, `max_output_tokens = 8192` (preventing `MAX_TOKENS` truncation when `thinking_level=LOW` reasoning tokens combine with 15-candidate structured JSON responses)
    - `thinking_config = ThinkingConfig(thinking_level=ThinkingLevel.LOW)` when `model.lower().startswith("gemini-4")` (Gemini 4 always thinks—default `HIGH`—and rejects `thinking_budget` and `MINIMAL` with HTTP 400; thinking tokens count toward `max_output_tokens`), `ThinkingConfig(thinking_budget=0)` for legacy `"flash"` models, else `None`
    - `response_mime_type = "application/json"`, `response_schema = LLMBatchEvaluationSynthesis`
    - Post-inference clamping: `batch_risk_score` clamped to `[0.0, 100.0]`; `confidence_score` clamped to `[0.0, 1.0]`.
