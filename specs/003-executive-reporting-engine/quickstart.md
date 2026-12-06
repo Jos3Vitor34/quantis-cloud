@@ -20,8 +20,8 @@
   - `AUDIT_REPORT_RATE_LIMIT_PER_HOUR=10`
   - `VERTEX_AI_ENABLED=false` (defaults to `false` in `ENV=local` for deterministic offline fallback; set `true` with `GCP_PROJECT_ID` in cloud environments)
   - `GCP_PROJECT_ID=`
-  - `GCP_LOCATION=us-central1`
-  - `VERTEX_MODEL_NAME=gemini-2.5-flash`
+  - `GCP_LOCATION=global`
+  - `VERTEX_MODEL_NAME=gemini-4-hydrogen`
   - `VERTEX_TIMEOUT_SECONDS=15.0`
   - `VERTEX_MAX_RETRIES=3`
   - `GCS_UPLOAD_BUCKET=`

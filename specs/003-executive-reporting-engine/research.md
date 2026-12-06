@@ -11,8 +11,8 @@
 
 - **Decision**:
   - **SDK & Model Configuration**:
-    - Use the official `google-genai` SDK (`genai.Client(vertexai=True, project=settings.GCP_PROJECT_ID, location=settings.GCP_LOCATION)`) targeting **`gemini-2.5-flash`** (`settings.VERTEX_MODEL_NAME = "gemini-2.5-flash"`).
-    - Enforce deterministic inference parameters: `temperature=0.0`, `top_p=0.95`, `max_output_tokens=4096`, `thinking_config=ThinkingConfig(thinking_budget=0)` for Flash models, `response_mime_type="application/json"`, and `response_schema=LLMExecutiveSynthesis` (a strict Pydantic v2 schema).
+    - Use the official `google-genai` SDK (`genai.Client(vertexai=True, project=settings.GCP_PROJECT_ID, location=settings.GCP_LOCATION)`) targeting **`gemini-4-hydrogen`** (`settings.VERTEX_MODEL_NAME = "gemini-4-hydrogen"`, `settings.GCP_LOCATION = "global"` — Gemini 4 Hydrogen is served from `global` and the `us`/`eu` multi-regions, not `us-central1`; `GCP_LOCATION` affects Vertex AI only, while Cloud Run and Cloud Tasks remain in `us-central1`).
+    - Enforce bounded structured inference parameters: `temperature=0.0` (sent for backward compatibility with legacy models; Gemini 4 Hydrogen fixes `temperature` at `1.0`, so Python reconciliation and the numeral guard remain the deterministic source of truth), `top_p=0.95`, `max_output_tokens=4096`, `thinking_config=ThinkingConfig(thinking_level=ThinkingLevel.LOW)` for `gemini-4*` models (Gemini 4 always thinks—default `HIGH`—and rejects `thinking_budget` and `MINIMAL` with HTTP `400`; thinking tokens count toward `max_output_tokens`) while keeping `ThinkingConfig(thinking_budget=0)` for legacy `flash` models, `response_mime_type="application/json"`, and `response_schema=LLMExecutiveSynthesis` (a strict Pydantic v2 schema).
   - **Strict Separation of Math vs. Narrative (Constitutional Principle II)**:
     - Vertex AI NEVER receives raw spreadsheet rows and NEVER performs arithmetic counting or monetary summation.
     - Before invoking Vertex AI, `executive_report_service.py` deterministically computes:

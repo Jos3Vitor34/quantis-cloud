@@ -154,7 +154,7 @@ Represents the structured executive financial narrative synthesizing findings ac
 | `severity_breakdown` | `ExecutiveSeverityBreakdown` | `JSONB` field | Yes | — | Exact integer counts for `CRITICAL`, `HIGH`, `MEDIUM`, and `LOW` anomalies reconciled 1:1 against `metadata_summary.anomaly_counts_by_severity`. |
 | `key_patterns` | `List[ExecutiveKeyPattern]` | `JSONB` field | Yes | `[]` | `0..10` structured pattern findings across the 7 anomaly classes (`anomaly_type`, `severity`, `affected_columns`, `anomaly_count`, `headline`, `narrative`, `financial_risk_impact`). |
 | `priority_remediation_actions` | `List[ExecutiveRemediationAction]` | `JSONB` field | Yes | — | `1..10` ordered internal control remediation actions (`priority` in `IMMEDIATE`, `SHORT_TERM`, `MEDIUM_TERM`; `control_area`; `action`). |
-| `model_name` | `String` | `JSONB` field | Yes | — | Model identifier (`"gemini-2.5-flash"` or `"deterministic-fallback-v1"`). |
+| `model_name` | `String` | `JSONB` field | Yes | — | Model identifier (e.g., `"gemini-4-hydrogen"` or `"deterministic-fallback-v1"`). |
 | `is_fallback` | `Boolean` | `JSONB` field | Yes | `false` | `true` when produced by the deterministic fallback synthesizer; `false` when produced by Vertex AI. |
 | `generated_at` | `TimestampUTC` | `JSONB` field | Yes | `now() UTC` | UTC timestamp when this report was synthesized. |
 
@@ -165,7 +165,7 @@ Represents the structured executive financial narrative synthesizing findings ac
    - `GET /api/v1/audits/{job_id}/executive-report?force=false` (default) MUST return the cached `AuditJob.executive_report` when present without invoking Vertex AI or consuming rate-limit quota.
    - Initial uncached generations and explicit `?force=true` regenerations MUST be guarded by a sliding-window IP rate limit of **10 requests/hour/IP** (`429 Too Many Requests`, `AUDIT_REPORT_RATE_LIMITED`, with `Retry-After` header).
 3. **Resilience & Deterministic Fallback**:
-   - Vertex AI calls (`gemini-2.5-flash`, `temperature=0.0`) enforce a `15.0s` per-attempt timeout and up to `3` attempts with exponential backoff on transient `429`/`503`/timeout errors; if `VERTEX_AI_ENABLED=false` or all retries fail, the deterministic fallback synthesizer MUST return a schema-valid `ExecutiveReport` with `is_fallback = true` and `model_name = "deterministic-fallback-v1"`.
+   - Vertex AI calls (defaulting to `gemini-4-hydrogen` via `VERTEX_MODEL_NAME` in `GCP_LOCATION=global` with `thinking_level=LOW`; older `flash` models keep `thinking_budget=0`, and Gemini 4 Hydrogen fixes `temperature` at `1.0` so Python reconciliation and the numeral guard enforce mathematical accuracy) enforce a `15.0s` per-attempt timeout and up to `3` attempts with exponential backoff on transient `429`/`503`/timeout errors; if `VERTEX_AI_ENABLED=false` or all retries fail, the deterministic fallback synthesizer MUST return a schema-valid `ExecutiveReport` with `is_fallback = true` and `model_name = "deterministic-fallback-v1"`.
 
 ---
 
@@ -197,7 +197,7 @@ Represents a submitted batch of financial transactions and its resulting determi
 | `status` | `BatchEvaluationStatus` | `VARCHAR(32)` (`INDEX`) | Yes | `'COMPLETED'` | Lifecycle state (`QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`). |
 | `evaluation_mode` | `BatchEvaluationMode` | `VARCHAR(32)` | Yes | `'DETERMINISTIC_FALLBACK'` | `'INTELLIGENT'` when enriched by Vertex AI; `'DETERMINISTIC_FALLBACK'` when evaluated by the deterministic fallback engine. |
 | `is_fallback` | `Boolean` | `BOOLEAN` | Yes | `true` | `true` when `evaluation_mode == 'DETERMINISTIC_FALLBACK'`; `false` when `evaluation_mode == 'INTELLIGENT'`. |
-| `model_name` | `String` | `VARCHAR(128)` | Yes | `'deterministic-fallback-v1'` | Identifier of the model used (`"gemini-2.5-flash"` or `"deterministic-fallback-v1"`). |
+| `model_name` | `String` | `VARCHAR(128)` | Yes | `'deterministic-fallback-v1'` | Identifier of the model used (e.g., `"gemini-4-hydrogen"` or `"deterministic-fallback-v1"`). |
 | `currency` | `String` | `VARCHAR(8)` | Yes | `'USD'` | ISO 4217 currency code (`3..8` uppercase letters, e.g., `'USD'`, `'EUR'`, `'GBP'`, `'BRL'`). |
 | `total_transactions` | `Integer` | `INTEGER` | Yes | — | Exact number of transactions in the submitted batch (`1..1,000`). |
 | `total_monetary_volume` | `Float` | `DOUBLE PRECISION` | Yes | `0.0` | Deterministic sum (`>= 0.0`, rounded to 2 decimal places) of `abs(amount)` across all transactions in the batch. |
@@ -240,7 +240,7 @@ Represents an individual anomalous financial transaction entry identified within
    - All quantitative totals (`total_transactions`, `total_monetary_volume`, `total_anomalous_exposure`, `anomaly_count`) are computed deterministically in Python.
    - `batch_risk_score` MUST be strictly clamped to `[0.0, 100.0]` (`0.0` when `anomaly_count == 0`), and every `FlaggedTransactionAnomaly.confidence_score` MUST be strictly clamped to `[0.0, 1.0]`.
 2. **Vertex AI Resilience & Graceful Degradation**:
-   - Vertex AI calls (`gemini-2.5-flash`, `temperature=0.0`) enforce a `15.0s` per-attempt timeout and up to `3` attempts with exponential backoff on transient `429`/`503`/`504`/timeout errors; if `VERTEX_AI_ENABLED=false` or all retries fail, the deterministic baseline assessment is persisted and returned with `evaluation_mode = 'DETERMINISTIC_FALLBACK'` and `is_fallback = true`.
+   - Vertex AI calls (defaulting to `gemini-4-hydrogen` via `VERTEX_MODEL_NAME` in `GCP_LOCATION=global` with `thinking_level=LOW`; older `flash` models keep `thinking_budget=0`) enforce a `15.0s` per-attempt timeout and up to `3` attempts with exponential backoff on transient `429`/`503`/`504`/timeout errors; if `VERTEX_AI_ENABLED=false` or all retries fail, the deterministic baseline assessment is persisted and returned with `evaluation_mode = 'DETERMINISTIC_FALLBACK'` and `is_fallback = true`.
 3. **Tenant Isolation, Demo Sample Visibility & Rate Limiting**:
    - Standard users (`is_demo = false`) MAY only list or retrieve `TransactionBatchEvaluation` records where `user_id == current_user.id`.
    - Demo users (`is_demo = true`) MAY list and retrieve their own session's batch evaluations (`user_id == current_user.id`) AND the 2 preloaded sample batch evaluations (`is_sample == true`).

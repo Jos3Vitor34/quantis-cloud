@@ -18,8 +18,8 @@
   - `BATCH_EVALUATION_RATE_LIMIT_PER_HOUR=10`
   - `VERTEX_AI_ENABLED=false` (defaults to `false` in `ENV=local` for deterministic offline fallback; set `true` with `GCP_PROJECT_ID` in cloud environments)
   - `GCP_PROJECT_ID=`
-  - `GCP_LOCATION=us-central1`
-  - `VERTEX_MODEL_NAME=gemini-2.5-flash`
+  - `GCP_LOCATION=global`
+  - `VERTEX_MODEL_NAME=gemini-4-hydrogen`
   - `VERTEX_TIMEOUT_SECONDS=15.0`
   - `VERTEX_MAX_RETRIES=3`
 
@@ -130,3 +130,17 @@ Start the API server locally (`uvicorn app.main:app --reload --port 8000` inside
    curl -i -X POST http://localhost:8000/api/v1/internal/tasks/batch-evaluations/00000000-0000-4000-8000-000000000000
    ```
    - **Expected Outcome**: `401 Unauthorized` (`AUTH_TOKEN_INVALID`) when called without a valid GCP Service Account OIDC Bearer token.
+
+---
+
+### Scenario 4: Live Vertex AI Smoke Test (Ruling 3 — Before Enabling `VERTEX_AI_ENABLED=true`)
+
+Run the live smoke test from `backend/` using Application Default Credentials (`gcloud auth application-default login`) against the default `Settings` model (`gemini-4-hydrogen` in `global`):
+
+```powershell
+cd backend
+$env:PYTHONPATH="."
+..\.venv\Scripts\python.exe scripts\vertex_smoke_test.py --project-id quantis-cloud-jvf
+```
+
+- **Expected Outcome**: All 3 batches (2 demo samples + 1 synthetic 15-candidate batch) complete in `INTELLIGENT` mode within `15.0s` per attempt, with `finish_reason != MAX_TOKENS` and zero fallback triggers from `_validate_batch_prose_numerals`. Before enabling `VERTEX_AI_ENABLED=true` on Cloud Run, also verify that `quantis-api` does not define stale `VERTEX_MODEL_NAME` or `GCP_LOCATION` environment variable overrides.

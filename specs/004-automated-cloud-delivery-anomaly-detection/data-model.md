@@ -35,7 +35,7 @@ erDiagram
         varchar(32) status "QUEUED, RUNNING, COMPLETED, FAILED"
         varchar(32) evaluation_mode "INTELLIGENT or DETERMINISTIC_FALLBACK"
         boolean is_fallback "True when produced by deterministic fallback engine"
-        varchar(128) model_name "Model identifier (e.g., gemini-2.5-flash or deterministic-fallback-v1)"
+        varchar(128) model_name "Model identifier (e.g., gemini-4-hydrogen or deterministic-fallback-v1)"
         varchar(8) currency "ISO currency code (default USD)"
         integer total_transactions "Total transaction entries in the batch (1..1,000)"
         double_precision total_monetary_volume "Sum of abs(amount) across all transactions in batch (>= 0.0)"
@@ -85,7 +85,7 @@ Represents a submitted batch of financial transactions and its resulting determi
 | `status` | `VARCHAR(32)` | `NO` | `'COMPLETED'` | `CHECK (status IN ('QUEUED', 'RUNNING', 'COMPLETED', 'FAILED'))`, `INDEX` | Lifecycle state of the batch evaluation. |
 | `evaluation_mode` | `VARCHAR(32)` | `NO` | `'DETERMINISTIC_FALLBACK'` | `CHECK (evaluation_mode IN ('INTELLIGENT', 'DETERMINISTIC_FALLBACK'))` | Whether the assessment was enriched by Vertex AI (`INTELLIGENT`) or produced by the deterministic baseline fallback (`DETERMINISTIC_FALLBACK`). |
 | `is_fallback` | `BOOLEAN` | `NO` | `TRUE` | — | `TRUE` when `evaluation_mode = 'DETERMINISTIC_FALLBACK'`, `FALSE` when `evaluation_mode = 'INTELLIGENT'`. |
-| `model_name` | `VARCHAR(128)` | `NO` | `'deterministic-fallback-v1'` | — | Identifier of the model used (e.g., `"gemini-2.5-flash"` or `"deterministic-fallback-v1"`). |
+| `model_name` | `VARCHAR(128)` | `NO` | `'deterministic-fallback-v1'` | — | Identifier of the model used (e.g., `"gemini-4-hydrogen"` or `"deterministic-fallback-v1"`). |
 | `currency` | `VARCHAR(8)` | `NO` | `'USD'` | `minLength=3`, `maxLength=8` | ISO 4217 currency code for the batch (`"USD"`, `"EUR"`, `"GBP"`, `"BRL"`). |
 | `total_transactions` | `INTEGER` | `NO` | — | `CHECK (total_transactions >= 1 AND total_transactions <= 1000)` | Exact number of transactions submitted in the batch. |
 | `total_monetary_volume` | `FLOAT` (`DOUBLE PRECISION`) | `NO` | `0.0` | `CHECK (total_monetary_volume >= 0.0)` | Deterministic sum of `abs(amount)` across all submitted transactions, rounded to 2 decimal places. |
