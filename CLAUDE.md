@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-11-16 (features 001–004 100% complete & APPROVED by `agy` across all 33/33 Feature 004 tasks including `T026a`–`T026c`, plus Ruling 3 live Vertex AI smoke test verified 3/3 batches on GCP project `quantis-cloud-jvf` with `gemini-3.5-flash` at `location=global`). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-12-06 (features 001–004 complete and APPROVED by `agy`, 33/33 Feature 004 tasks; Ruling 3 smoke test passed 3/3 on 2026-11-16 with `gemini-3.5-flash` at `location=global`; post-004 maintenance on branch `feat/vertex-gemini-4-hydrogen`, not pushed, see §6). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -27,7 +27,7 @@
 ## 4. Development Workflow (Spec Kit Ingestion & Superpowers TDD)
 
 1. **Spec Ingestion (Read-Only)**:
-   - Always load the target task from `specs/001-auth-and-demo-session/tasks.md` and read the corresponding section in `plan.md` / `contracts/openapi.yaml`.
+   - Always load the target task from the active feature's `tasks.md` (see §2) and read the corresponding section in `plan.md` / `contracts/openapi.yaml`.
    - Treat specs as read-only. Never rewrite schemas or business requirements; if a gap is found, follow §8 protocol.
 2. **Superpowers TDD Workflow (Strict Red-Green-Refactor)**:
    - **Test-First (Red)**: Write unit, contract, or integration tests (`pytest` / `vitest`) strictly reflecting the spec acceptance criteria. Execute the test and verify it fails with the expected assertion error.
@@ -36,7 +36,7 @@
 3. **Atomic Scope & Commits**:
    - Work strictly on one task at a time (or marked `[P]` batches).
    - Use Superpowers-style conventional commits referencing the task ID (e.g., `feat(auth): [T014] implement argon2id password hashing`).
-4. **Task Tracking**: Mark completed tasks `[x]` in `specs/001-auth-and-demo-session/tasks.md` immediately after verification passes.
+4. **Task Tracking**: Mark completed tasks `[x]` in the active feature's `tasks.md` immediately after verification passes.
 
 ## 5. Verification Commands
 
@@ -58,9 +58,22 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
   - Inspect accessibility and execute `quickstart.md` scenarios via Playwright MCP in Claude Code CLI.
   - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
-## 6. Current Project State (as of 2026-11-14)
+## 6. Current Project State (as of 2026-12-06)
 
-**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`), Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`, approved by `agy` on 2026-11-12), Phase 4 / US2 (T014–T017, `0626906`..`001b6e9`), Phase 5 / US3 (T018–T026, `08d00d6`..`e4c9cbb`, including `13c13c9` and `9e84052`), Post-Phase 5 Hardening (`T026a`–`T026c`, `345c004`, `d7a8a86`, `dc2964b`, `9cc1b07`, `a2b36b5`), and Phase 6 / Polish (`T027`–`T030`, `defc44b`) are implemented and APPROVED by `agy` on 2026-11-14 (0 blockers, 33 / 33 tasks complete & signed off). Next: Ruling 3's live `gemini-2.5-flash` smoke test (`backend/scripts/vertex_smoke_test.py`) in a GCP-authenticated environment before enabling `VERTEX_AI_ENABLED=true` in production (blocked on this host: no gcloud CLI, no Application Default Credentials and no `GCP_PROJECT_ID`; see §8, Environment). Neither workflow has ever run on GitHub: the branch has not been pushed with them.**
+**Post-004 maintenance (branch `feat/vertex-gemini-4-hydrogen`, from `main` at `5bdb8ee`; committed, not pushed, no task in `tasks.md`).** Before it, `main` gained the ledger design system (`2ff3bbc`, `99f260e`: `FRONTEND_DESIGN.md`, self-hosted Source Serif 4 / Sans 3 / Code Pro, `components/ui/*`, a 280px master-detail workspace), bilingual READMEs (`117f8e0`) and the Apache 2.0 licence (`5bdb8ee`). Both workflows run on GitHub; CI and CD of `5bdb8ee` passed.
+- **Production** (`quantis-api`, as reported on 2026-12-06): `VERTEX_AI_ENABLED=true`, `GCP_LOCATION=global`, `VERTEX_MODEL_NAME=gemini-3.5-flash`. These Cloud Run variables override the code defaults; `cd.yml` sets only `ENV`.
+- **Ruling 3 smoke test** (`c2af064`, 2026-11-16): 3/3 batches passed with `gemini-3.5-flash` at `global` on `quantis-cloud-jvf`. Ruling 3 named `gemini-2.5-flash` in `us-central1`. The same commit dropped `maxItems` from the findings array of the response schema and told the model to quote only numbers it was shown, with no test (CI failed on mypy; fixed in `c5941b2`).
+- **Gemini 4 Hydrogen evaluated and not adopted** (smoke test, `global`, 2026-12-06): the 5-candidate sample took 14.77 s (504 `DEADLINE_EXCEEDED`), then 13.75 s (`STOP`; 2,239 prompt, 949 output and 287 thinking tokens; guard read 27 figures, refused 0). The 2-candidate sample got 504 on all 3 attempts and fell back after 41.5 s. The 15-candidate batch got 429 `RESOURCE_EXHAUSTED` 3 times (shared capacity after five calls). This misses NFR-002 (< 10 s p95). `thinking_level=LOW` and `global` were accepted (no 400).
+- Branch commits:
+  - `bcefe53`, `ce7ad27`: `VERTEX_MODEL_NAME` default `gemini-3.5-flash` (was `gemini-2.5-flash`), `GCP_LOCATION` default `global` (was `us-central1`; Hydrogen is not offered there). `_thinking_config`: models named `gemini-4*` get `ThinkingConfig(thinking_level=LOW)`, because Gemini 4 answers `thinking_budget` and `MINIMAL` with a 400 and thinks at HIGH by default. Flash models keep `thinking_budget=0`, others `None`. Moving to Hydrogen is a one-variable change. The smoke-test harness reads its default model and location from `Settings` and gained `--model`.
+  - `4e96a6b`: `cd.yml` starts on `workflow_run` (CI `completed` on `main`). The job runs only if that CI run succeeded on a `push`, or on a manual dispatch from `main`. `DEPLOY_SHA` (`workflow_run.head_sha || github.sha`) is checked out, tags both images and names the candidate, because a `workflow_run`'s own SHA is `main`'s latest commit. **Takes effect only once `cd.yml` is on `main`**; never run on GitHub yet.
+  - `fcb6684`: tests for `c2af064` (the SDK-converted schema has no `maxItems` on the findings array, each enrichment keeps its flag bound, a reply over 1,000 findings is still refused, the task text keeps the instruction). Mutation-checked (3 of 3).
+  - `47474d4`: every action at its first Node 24 major (checkout v5, setup-node v5, setup-uv v7, gitleaks-action v3, auth v3, setup-gcloud v3); `test_every_action_runs_on_node_24` makes a new action declare its first Node 24 major.
+  - `f1a71ab`: `frontend/public/favicon.svg` (an ink "Q" over the carried total's double rule on ledger paper; tokens only) + `tests/favicon.test.ts`.
+- Gates: 1,531 backend unit tests pass (1 skip), ruff / format (94 files) / mypy (88 files) clean; 352 vitest tests (18 files), eslint and tsc clean; `vite build` ships the icon. DB-backed backend tests were not run locally (Docker was off). `actionlint` was not run.
+
+
+**Feature 004 (`specs/004-automated-cloud-delivery-anomaly-detection/`, branch `feature/004-ci-cd-cloud-deployment-vertex-ai`): Phases 1–2 (T001–T008, `000d638`..`4a16626`), Phase 3 / US1 (T009–T013, `b7ea27f`..`a0b8684`, approved by `agy` on 2026-11-12), Phase 4 / US2 (T014–T017, `0626906`..`001b6e9`), Phase 5 / US3 (T018–T026, `08d00d6`..`e4c9cbb`, including `13c13c9` and `9e84052`), Post-Phase 5 Hardening (`T026a`–`T026c`, `345c004`, `d7a8a86`, `dc2964b`, `9cc1b07`, `a2b36b5`), and Phase 6 / Polish (`T027`–`T030`, `defc44b`) are implemented and APPROVED by `agy` on 2026-11-14 (0 blockers, 33 / 33 tasks complete & signed off). The work was merged to `main` and deployed; Ruling 3's smoke test ran on 2026-11-16 (see the post-004 block above).**
 
 Feature 004 Pre-Smoke-Test Guard Refinement (T026c, agy's Ruling 1a):
 - **Red** (`9cc1b07`, 32 failures) and **Green** (`a2b36b5`) in section (6) of `tests/unit/test_batch_anomaly_service.py` and in `services/batch_anomaly_service.py`:
@@ -71,10 +84,10 @@ Feature 004 Pre-Smoke-Test Guard Refinement (T026c, agy's Ruling 1a):
   5. New figures: the anomaly rate and its clean complement; each candidate's share of the volume and of the exposure (when positive) and its multiple of the median (when positive); `RISK_TIER_FLOORS` (20 / 50 / 75) in `RULE_FIGURES` (22 constants now).
 - Gates: 256 tests in the unit module; 2196 backend tests pass (1 POSIX-only skip) in about 73 s; ruff, format (93 files) and mypy (88 files) are clean. 33 mutations of the change, all caught. Frontend sources are unchanged, so its gates were not re-run.
 - No reviewer subagent looked at T026c. The builder's notes for `agy` are in §8.
-- **Ruling 3 smoke test: prepared, not run.** The harness is `backend/scripts/vertex_smoke_test.py` (not in the Docker image, which copies only `app/` and `alembic/`; covered by `ruff check .` but not by the `mypy app tests` gate). It drives the service's own `evaluate_batch` path for both sample batches and a synthetic batch of 60 payments with exactly 15 candidates, and records each attempt's latency, `finish_reason` and token usage, the evaluation mode, the fallback reason and every figure the guard refuses.
-  - Run from `backend/`: `..\.venv\Scripts\python.exe scripts\vertex_smoke_test.py --project-id <id> [--location <loc>] [--out results.json]`. The project is `--project-id`, else `GCP_PROJECT_ID`, else the ADC project; the location is `--location`, else `VERTEX_AI_LOCATION`, else `GCP_LOCATION`, else `us-central1`.
+- **Ruling 3 smoke test harness.** The harness is `backend/scripts/vertex_smoke_test.py` (not in the Docker image, which copies only `app/` and `alembic/`; covered by `ruff check .` but not by the `mypy app tests` gate). It drives the service's own `evaluate_batch` path for both sample batches and a synthetic batch of 60 payments with exactly 15 candidates, and records each attempt's latency, `finish_reason` and token usage, the evaluation mode, the fallback reason and every figure the guard refuses.
+  - Run from `backend/`: `..\.venv\Scripts\python.exe scripts\vertex_smoke_test.py --project-id <id> [--location <loc>] [--out results.json]`. The project is `--project-id`, else `GCP_PROJECT_ID`, else the ADC project; the location is `--location`, else `VERTEX_AI_LOCATION`, else `GCP_LOCATION`, else the `Settings` default (`global`); the model is `--model`, else `VERTEX_MODEL_NAME`, else the `Settings` default. It needs `$env:PYTHONPATH="."` (without it: `No module named 'app'`, also before the branch).
   - It resolves and refreshes Application Default Credentials (`google.auth.default()`) before any batch runs. Exit status: 0 when every check passed, 1 when a check failed, 2 when the project or the credentials are missing.
-  - `--dry-run` (a canned reply instead of Vertex AI, no credentials) passes: 3 batches, all checks true. Run for real on this host it exits 2 with "No Application Default Credentials were found" after about 3 s: no request has reached Vertex AI.
+  - `--dry-run` (a canned reply instead of Vertex AI, no credentials) passes: 3 batches, all checks true.
 
 Feature 004 Post-Phase 5 Hardening (T026a–T026b, the batch prose numeral guard, FR-010):
 - **T026a** (`345c004`, Red: 108 failures) section (6) of `tests/unit/test_batch_anomaly_service.py`.
@@ -579,7 +592,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - Python 3.12 `.venv` is in place. Windows Smart App Control blocks the `python.exe` launcher of any venv made by `uv venv` (os error 4551), so `.venv` was rebuilt on 2026-11-02 with `& "$env:APPDATA\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv --copies --without-pip .venv`, then `uv pip install --python .venv\Scripts\python.exe -e "backend[dev]"`. Run tools as `..\.venv\Scripts\python.exe -m pytest|ruff|mypy` from `backend/`. Node is v24 (spec says 20+, fine); Docker Desktop 29.8.2 must be running for Compose builds.
 - No `.env` exists locally. To run `alembic`/`uvicorn` by hand, export `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY` (the dev database `quantis` is at migration `0004_tx_batch_evaluations`; demo rows from manual runs are harmless). Use `127.0.0.1`, not `localhost`, both for the database and for API calls (`http://127.0.0.1:8000`). Compose publishes Postgres on IPv4 loopback only, and Windows tries `::1` first: about 2 s per new connection for asyncpg/httpx, and about 210 ms for curl. *For `agy`*: `specs/002-spreadsheet-audit-engine/quickstart.md` (and 001's) still show `localhost` URLs. The upload limiter (20/h/IP) is in memory, so repeated manual runs need a uvicorn restart (or `AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR`).
 - Stop dev servers by PID (`Get-CimInstance Win32_Process | Where CommandLine -match 'uvicorn app.main|vite'` then `Stop-Process`). `Get-NetTCPConnection` returns nothing in this environment, so a port check can wrongly look free while a stale `uvicorn` keeps serving old code on :8000.
-- No Google credentials on this host (checked 2026-11-14): no `gcloud` CLI, no `application_default_credentials.json`, no `GOOGLE_APPLICATION_CREDENTIALS` and no `GCP_PROJECT_ID`. `google.auth.default()` raises `DefaultCredentialsError`, after about 3 s of probing for a metadata server. A live Vertex AI call needs ADC for a project with the Vertex AI API enabled in `us-central1`. `google-genai` talks HTTP, so the Smart App Control block on gRPC does not apply.
+- The Google Cloud SDK is installed (`C:\Program Files (x86)\Google\Cloud SDK`) and the live smoke tests ran from this host against `quantis-cloud-jvf`. Auto mode refused the builder's own read-only `gcloud run services describe` (2026-12-06): ask the user to run cloud commands (`! gcloud ...`). `google-genai` talks HTTP, so the Smart App Control block on gRPC does not apply.
 - Host is Windows; the primary shell is PowerShell. Use PowerShell syntax in docs/commands (`;` not `&&` on PS 5.1, backtick line continuation). Spec Kit scripts are in `.specify/scripts/powershell/`.
 
 **Test harness (Phase 2)**
@@ -600,6 +613,10 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
+- *Post-004 maintenance, for `agy`* (2026-12-06):
+  - **SC-004's 15 s fallback is not met when Vertex AI is slow, with any model.** Each attempt has a 15 s deadline and a 504 `DEADLINE_EXCEEDED` is retried (research.md §3), so the Hydrogen smoke test waited 41.5 s before the fallback (§6). Production runs Vertex AI now. A per-evaluation time budget (no attempt that would end past 15 s), or no retry after a deadline, needs a ruling.
+  - **Specs name the old configuration:** `gemini-2.5-flash`, `us-central1` and `thinking_budget=0` (plan.md, research.md, Ruling 3); quickstart.md names `google-github-actions/auth@v2`; the CD trigger is now `workflow_run` (closer to spec Clarification "after all pre-merge quality checks pass").
+  - Gemini 4 ignores `temperature`, `top_p` and `top_k` (fixed at 1.0 / 0.95 / 64), so "not retried: same prompt, temperature 0" no longer holds for it.
 - *Feature 004 (Phases 4 & 5 Gate Verdict & Rulings by `agy`, 2026-11-14)*:
   - **Gate Verdict**: **APPROVED (0 blockers)** across `T014`–`T026` (`0626906`..`e4c9cbb`, including `13c13c9` and `9e84052`).
   - **Ruling 1 — Port Feature 003 Numeric Consistency Guard to Batch Prose (`T026a` / `T026b`, REQUIRED before/with Phase 6)**:
@@ -680,7 +697,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
     - The API's runtime configuration (`DATABASE_URL`, `JWT_SECRET_KEY`, `CORS_ORIGINS`, the GCS and Cloud Tasks settings) is inherited from the previous revision. Only `ENV=production` is set by the workflow.
     - Repository variables `GCP_PROJECT_ID`, `GCP_PROJECT_NUMBER` and `API_BASE_URL`.
     - Public (unauthenticated) access to both services; the smoke checks send no identity token.
-  - **CD does not wait for CI.** A push to `main` starts both workflows. Only branch protection keeps an unverified commit off `main`.
+  - **CD did not wait for CI** (resolved on the branch by `4e96a6b`, once merged). On 2026-11-16 `c2af064` failed CI while CD migrated production and deployed an API candidate; the web deploy then failed on `iam.serviceaccounts.actAs` for the default compute service account.
   - **Node 22** in `ci.yml`, where research.md says 20: `frontend/package.json` requires `>= 22.12`.
   - **Unverified:** no run on GitHub yet. In particular the suite has never run on Linux (the POSIX-only test, and `google.cloud.tasks_v2`, which cannot be imported on this host), and the `127.0.0.1:5432:5432` service port form and `astral-sh/setup-uv@v6` inputs were written from memory.
   - **No coverage threshold** is set; `pytest --cov=app` only reports.
@@ -769,7 +786,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
   - *Minor*: audit errors are raised as `AuthError`, which works but is now misnamed. A 25 MB upload slower than 120 s times out client-side, though the server may still create the job, so a retry duplicates it.
   - *For `agy`*: no 002 task implements the real GCS storage or the Cloud Tasks dispatcher that `plan.md`/`research.md` describe for production, and `GCS_UPLOAD_BUCKET` is not a setting yet.
 - *Pydantic gotcha*: in `Annotated[str, ...]` put `Field(pattern=..., max_length=...)` before a `BeforeValidator`; after it, Pydantic still enforces `pattern` but drops it from the generated JSON schema (breaks T048 parity). See `LoginEmail` in `schemas/auth.py`.
-- *Minor (polish)*: `describeError` rounds `Retry-After` up to whole minutes, so the 5-second pool-busy 429 reads "Try again in about 1 minute". `frontend/index.html` declares no favicon (the browser's `/favicon.ico` request 404s). The registered e-mail handed to `/` lives in router history state, so it re-appears (with the "Account created" notice) after a reload.
+- *Minor (polish)*: `describeError` rounds `Retry-After` up to whole minutes, so the 5-second pool-busy 429 reads "Try again in about 1 minute". The registered e-mail handed to `/` lives in router history state, so it re-appears (with the "Account created" notice) after a reload.
 - *For `agy`*: `ENV` still defaults to `local`, but `Settings` now fails fast when `K_SERVICE` (set by Cloud Run) is present with `ENV=local`, so a deploy that forgets `ENV` cannot start. Still set `ENV` explicitly in the Cloud Run spec.
 - *Session UX (polish)*: a reload loses the in-memory session (accepted, see `plan.md` debt). When a renewal is refused the user is sent back to `/` with no explanation ("Your session has ended" notice is not built). Refresh tokens (standard users: one per login and per rotation) are revoked or expired but never deleted. `refresh_session` does not revoke the rest of the token family when a rotated token is replayed (single-use only, as specified).
 - *For `agy`*: expired demo users and their refresh tokens are never deleted (escalated at the Phase 3 review; no 001 task covers it). The first `POST /demo` after a server start took ~2.4s locally (lazy engine/connection plus Argon2), close to the 3s target, and a Cloud Run + Neon cold start will exceed it; the frontend times out at 15s.
