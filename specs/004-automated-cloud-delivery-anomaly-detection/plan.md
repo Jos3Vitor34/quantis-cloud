@@ -15,7 +15,7 @@ Implement the automated CI/CD quality and keyless cloud delivery workflows (`.gi
 **Primary Dependencies**:
 - **Backend**: FastAPI, Pydantic v2 (strict schemas + clamped validators `[0.0, 100.0]` and `[0.0, 1.0]`), `pydantic-settings`, SQLAlchemy 2.0 (Async + `postgresql.JSONB`), `asyncpg`, Alembic, `pandas`, `numpy`, `openpyxl`, `google-cloud-aiplatform` & `google-genai` (Vertex AI Gemini 4 Hydrogen structured outputs via `VERTEX_MODEL_NAME` with bounded exponential backoff), `google-cloud-storage` (GCS 30-day lifecycle & Signed URLs v4), `google-cloud-tasks` & `google-auth` (Cloud Tasks OIDC dispatch & verification)
 - **Frontend**: React 18+, TypeScript, Vite, Tailwind CSS, React Router
-- **CI/CD**: GitHub Actions (`astral-sh/setup-uv`, `actions/setup-node@v4`, `gitleaks/gitleaks-action@v2`, `google-github-actions/auth@v2` WIF, `google-github-actions/setup-gcloud@v2`)
+- **CI/CD**: GitHub Actions (`actions/checkout@v5`, `astral-sh/setup-uv@v7`, `actions/setup-node@v5`, `gitleaks/gitleaks-action@v3`, `google-github-actions/auth@v3` WIF, `google-github-actions/setup-gcloud@v3`)
 
 **Storage**:
 - **Relational Database**: PostgreSQL 16+ (Neon Serverless Free Tier with SSL `ssl=require` in production; local PostgreSQL 16 via Docker Compose in development and CI service containers on `127.0.0.1:5432`)

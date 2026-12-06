@@ -74,7 +74,7 @@ Start the API server locally (`uvicorn app.main:app --reload --port 8000` inside
    - **Expected Outcome**: `200 OK` with `{"status": "ok", "service": "quantis-api", "environment": "local", "version": "0.1.0"}`.
 2. **Validate `.github/workflows/ci.yml` & `.github/workflows/cd.yml`**:
    - Verify `.github/workflows/ci.yml` executes `ruff check`, `ruff format --check`, `mypy app tests`, `pytest --cov=app`, `eslint`, `tsc --noEmit`, and `vitest run`.
-   - Verify `.github/workflows/cd.yml` authenticates via Workload Identity Federation (`google-github-actions/auth@v2` with zero static keys), builds multi-stage Docker images to Artifact Registry, deploys with `--no-traffic`, runs the post-deploy smoke probe against `/api/v1/health`, and shifts traffic via `gcloud run services update-traffic --to-latest`.
+   - Verify `.github/workflows/cd.yml` authenticates via Workload Identity Federation (`google-github-actions/auth@v3` with zero static keys), builds multi-stage Docker images to Artifact Registry, deploys with `--no-traffic`, runs the post-deploy smoke probe against `/api/v1/health`, and shifts traffic via `gcloud run services update-traffic --to-latest`.
 
 ---
 

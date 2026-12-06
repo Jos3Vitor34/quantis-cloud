@@ -12,20 +12,20 @@
 - **Decision**:
   - **1. Continuous Integration Pipeline (`.github/workflows/ci.yml`)**:
     - Triggers on `pull_request` (targeting `main`) and `push` (to `main` and feature branches), with `concurrency: { group: ci-${{ github.workflow }}-${{ github.ref }}, cancel-in-progress: true }`.
-    - **Security & Secret-Leak Job (`secret-scan`)**: Runs `gitleaks/gitleaks-action@v2` across the repository history/diff to enforce Constitution Principle V (*Zero Hardcoded Secrets*).
+    - **Security & Secret-Leak Job (`secret-scan`)**: Runs `gitleaks/gitleaks-action@v3` across the repository history/diff to enforce Constitution Principle V (*Zero Hardcoded Secrets*).
     - **Backend Quality, Type-Check & Test Job (`backend-ci`)**:
       - Provisions Python `3.12`, `uv` (`astral-sh/setup-uv`), and a service container `postgres:16-alpine` bound on `127.0.0.1:5432`.
       - Installs locked dependencies (`uv sync --frozen --extra dev`).
       - Runs mandatory static gates: `ruff check .`, `ruff format --check .`, and `mypy app tests`.
       - Applies Alembic migrations (`alembic upgrade head`) against the ephemeral test database and executes the full `pytest` suite (`pytest --cov=app --cov-report=term-missing --cov-report=xml`) verifying contract parity (`specs/openapi.yaml`), unit logic, and integration flows.
     - **Frontend Quality, Type-Check & Test Job (`frontend-ci`)**:
-      - Provisions Node.js `22` (`>= 22.12`, `actions/setup-node@v4` with `npm` cache).
+      - Provisions Node.js `22` (`>= 22.12`, `actions/setup-node@v5` with `npm` cache).
       - Runs `npm ci`, `npm run lint` (`eslint`), `npx tsc --noEmit`, `npx vitest run`, and `npm run build` to verify production bundle integrity.
   - **2. Continuous Delivery Pipeline (`.github/workflows/cd.yml`)**:
-    - Triggers on `push` to `main` and `workflow_dispatch` (per Clarification #2), serialized via `concurrency: { group: cd-production, cancel-in-progress: false }` so concurrent merges never interleave deployments (Edge Case #2).
+    - Triggers on `workflow_run` (after `CI` completes with `conclusion == 'success'` on a `push` to `main`) and `workflow_dispatch` (on `main`, per Clarification #2), serialized via `concurrency: { group: cd-production, cancel-in-progress: false }` so concurrent merges never interleave deployments (Edge Case #2).
     - **Keyless GCP Authentication via Workload Identity Federation (`FR-003`)**:
       - Uses `permissions: { contents: read, id-token: write }`.
-      - Authenticates via `google-github-actions/auth@v2` using `workload_identity_provider` (`projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-pool/providers/github-provider`) and `service_account` (`quantis-deployer@${GCP_PROJECT_ID}.iam.gserviceaccount.com`), restricted by attribute condition `assertion.repository == 'Jos3Vitor34/quantis-cloud' && assertion.ref == 'refs/heads/main'`. Zero static JSON service account keys are stored anywhere in GitHub Secrets.
+      - Authenticates via `google-github-actions/auth@v3` using `workload_identity_provider` (`projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-pool/providers/github-provider`) and `service_account` (`quantis-deployer@${GCP_PROJECT_ID}.iam.gserviceaccount.com`), restricted by attribute condition `assertion.repository == 'Jos3Vitor34/quantis-cloud' && assertion.ref == 'refs/heads/main'`. Zero static JSON service account keys are stored anywhere in GitHub Secrets.
     - **Multi-Stage Docker Build & Artifact Registry Push (`FR-002`, `NFR-004`)**:
       - Builds `backend/Dockerfile` (`quantis-api`) and `frontend/Dockerfile` (`quantis-web`) tagged with `${GITHUB_SHA}` and pushes both to GCP Artifact Registry (`us-central1-docker.pkg.dev/${GCP_PROJECT_ID}/quantis-repo/`).
       - Artifact Registry enforces a cleanup policy retaining only the **2 most recent images** per service to comply with Constitution Principle VI (`< $10/month` FinOps ceiling).
