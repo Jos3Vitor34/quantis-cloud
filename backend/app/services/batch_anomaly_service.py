@@ -6,7 +6,7 @@ Math first, narrative second (Constitution Principle II, research.md section 3):
   splitting, suspicious text) flag at most one finding per transaction, with a baseline severity,
   confidence and audit flags. The batch totals, the exposure and a severity-weighted risk score
   come from these findings only.
-- Stage B, Vertex AI (`gemini-2.5-flash`, `response_schema=LLMBatchEvaluationSynthesis`): the
+- Stage B, Vertex AI (`VERTEX_MODEL_NAME`, `response_schema=LLMBatchEvaluationSynthesis`): the
   model sees the batch figures and the deterministic candidates, never a description or a
   formula payload, and may recalibrate the batch score and each candidate's confidence, flags and
   explanation.
