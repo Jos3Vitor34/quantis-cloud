@@ -50,7 +50,7 @@ The system is built on one rule: **every number is computed, never generated.**
 | Layer | Responsibility | Can it change a figure? |
 | :--- | :--- | :--- |
 | **Deterministic engine** (Python) | Parses and validates the file, runs Benford's Law (χ²), Tukey IQR fences, Modified Z-scores, exact and key-based duplicate detection, missing-value and formula-injection checks; for batches, outlier, duplicate, round-number, threshold-splitting and suspicious-description rules. Computes counts, severities, financial exposure and the 0–100 batch risk score. | **Yes.** It is the only source of truth. |
-| **Generative enrichment** (Vertex AI Gemini) | Writes the executive narrative, risk patterns, remediation plan and per-finding explanations from the engine's output. Optional (`VERTEX_AI_ENABLED`), temperature 0, JSON-schema constrained. | **No.** Its counts are overwritten, and its prose is rejected unless every numeral passes the Numeric Consistency Guard. |
+| **Generative enrichment** (Vertex AI Gemini) | Writes the executive narrative, risk patterns, remediation plan and per-finding explanations from the engine's output. Optional (`VERTEX_AI_ENABLED`), default model `gemini-4-hydrogen` (`thinking_level=LOW`), JSON-schema constrained. Gemini 4 fixes its sampling temperature at 1.0, so determinism comes from the Python reconciliation and the numeral guard, not from the model. | **No.** Its counts are overwritten, and its prose is rejected unless every numeral passes the Numeric Consistency Guard. |
 
 If Vertex AI is disabled, times out, returns malformed output, or states a figure the engine
 did not compute, the API returns the **deterministic fallback** report instead. A report is
@@ -138,7 +138,7 @@ flowchart TD
     A["<b>1 · Ingestion and validation</b><br/>size caps per tier · magic bytes · XLSX zip-bomb guard<br/>header sanitization · CSV delimiter sniffing<br/>formula triggers = + - @ detected and neutralized"]
     B["<b>2 · Deterministic engine</b><br/>Benford's Law χ² · Tukey IQR · Modified Z-score<br/>exact and key-based duplicates · missing values · formula injection<br/>batches: outliers · duplicates · round numbers · threshold splitting<br/>→ findings, severities, exposure, risk score"]
     C{"Vertex AI<br/>enabled?"}
-    D["<b>3 · Vertex AI enrichment</b><br/>Gemini · temperature 0 · response schema<br/>sees the top findings only, formula payloads withheld"]
+    D["<b>3 · Vertex AI enrichment</b><br/>gemini-4-hydrogen · response schema<br/>sees the top findings only, formula payloads withheld"]
     E{"<b>4 · Numeric Consistency Guard</b><br/>counts and severities reconciled<br/>every numeral in the prose<br/>matches computed ground truth?"}
     F["AI-enriched report<br/>narrative by the model,<br/>figures by the engine"]
     G["Deterministic fallback report<br/>written by the rules engine"]
@@ -195,7 +195,7 @@ flowchart TD
 | Backend ([`backend/`](backend)) | Python 3.12, FastAPI, SQLAlchemy 2.0 (async, asyncpg), Alembic, Pydantic v2, PyJWT, `pwdlib[argon2]`, pandas, NumPy, openpyxl, `google-genai`, Google Cloud Storage and Cloud Tasks clients |
 | Frontend ([`frontend/`](frontend)) | React 18, TypeScript (strict), Vite, Tailwind CSS v4, React Router, Vitest + React Testing Library |
 | Data | PostgreSQL 16 (Docker Compose locally, Neon in production), migrations in [`backend/alembic/versions/`](backend/alembic/versions) |
-| Cloud | Cloud Run, Cloud Tasks, Cloud Storage, Secret Manager, Artifact Registry, Vertex AI (default model `gemini-2.5-flash`, set by `VERTEX_MODEL_NAME`) |
+| Cloud | Cloud Run, Cloud Tasks, Cloud Storage, Secret Manager, Artifact Registry, Vertex AI (default model `gemini-4-hydrogen` in `global`, set by `VERTEX_MODEL_NAME`) |
 | Delivery | GitHub Actions ([`ci.yml`](.github/workflows/ci.yml), [`cd.yml`](.github/workflows/cd.yml)), Workload Identity Federation, pre-commit (`gitleaks`, `ruff`) |
 | Dependencies | [`backend/pyproject.toml`](backend/pyproject.toml) + [`backend/uv.lock`](backend/uv.lock); [`frontend/package.json`](frontend/package.json) + [`frontend/package-lock.json`](frontend/package-lock.json) |
 
