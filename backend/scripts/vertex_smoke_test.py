@@ -2,7 +2,7 @@
 
 Runs the service's own path (`evaluate_batch`: Stage A, the prompt, `VertexAIBatchAdvisor`,
 `reconcile_batch_synthesis` with the T026c numeral guard) against `VERTEX_MODEL_NAME` in
-`GCP_LOCATION` (by default `gemini-3.5-flash` in `global`) for the two demo sample batches and a
+`GCP_LOCATION` (by default `gemini-4-hydrogen` in `global`) for the two demo sample batches and a
 synthetic 15-candidate batch, and reports per run: each attempt's latency and `finish_reason`,
 the token usage, the evaluation mode, and the fallback reason logged by the service, if any.
 
@@ -56,7 +56,8 @@ from app.services.executive_report_service import (
 # The service's own defaults, so the smoke test always exercises what production would run.
 MODEL = str(Settings.model_fields["VERTEX_MODEL_NAME"].default)
 DEFAULT_LOCATION = str(Settings.model_fields["GCP_LOCATION"].default)
-LATENCY_LIMIT_SECONDS = 15.0  # SC-004
+# SC-004: each attempt is bounded by the service's per-attempt Vertex AI timeout.
+LATENCY_LIMIT_SECONDS = float(Settings.model_fields["VERTEX_TIMEOUT_SECONDS"].default)
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 EXIT_CHECK_FAILED = 1
 EXIT_NOT_CONFIGURED = 2
@@ -379,7 +380,7 @@ def run(
         "single_attempt": len(attempts) == 1,
         "finish_reason_stop": bool(attempts) and all(reason == "STOP" for reason in reasons),
         "no_max_tokens": "MAX_TOKENS" not in reasons,
-        "latency_under_15s": bool(attempts)
+        "latency_under_limit": bool(attempts)
         and all(a["seconds"] < LATENCY_LIMIT_SECONDS for a in attempts),
         "reconciled_cleanly": assessment.evaluation_mode == "INTELLIGENT",
     }

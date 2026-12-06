@@ -254,7 +254,8 @@ PROMPT_FINDINGS_LIMIT = 20
 PROMPT_OBSERVED_VALUE_LIMIT = 64
 TEMPERATURE = 0.0
 TOP_P = 0.95
-MAX_OUTPUT_TOKENS = 4096
+# Thinking tokens (thinking_level=LOW on Gemini 4) count toward this limit, beside the JSON.
+MAX_OUTPUT_TOKENS = 8192
 # 429 ResourceExhausted, 503 ServiceUnavailable and 504 DeadlineExceeded; a client-side timeout
 # (httpx.TimeoutException) is retried as well. Anything else goes straight to the fallback.
 TRANSIENT_STATUS_CODES = frozenset({429, 503, 504})
@@ -405,7 +406,9 @@ class VertexAIAdvisor:
             try:
                 return LLMExecutiveSynthesis.model_validate_json(response.text or "")
             except ValidationError as exc:
-                # Malformed or out-of-bounds output is not retried: same prompt, temperature 0.
+                # Malformed or out-of-bounds output is not retried. A second sample may differ
+                # (Gemini 4 fixes temperature at 1.0), but the reconciliation and the numeral
+                # guard, not the sampling, keep the figures deterministic.
                 reason = _finish_reason(response)
                 raise AdvisorUnavailableError(
                     f"Vertex AI returned an invalid synthesis (finish_reason={reason})."

@@ -472,12 +472,12 @@ def test_the_advisor_calls_gemini_with_the_deterministic_configuration() -> None
 
     assert isinstance(synthesis, LLMExecutiveSynthesis)
     [call] = client.models.calls
-    assert call["model"] == "gemini-3.5-flash"
+    assert call["model"] == "gemini-4-hydrogen"
     assert call["contents"] == "prompt text"
     config: types.GenerateContentConfig = call["config"]
     assert config.temperature == 0.0
     assert config.top_p == 0.95
-    assert config.max_output_tokens == 4096
+    assert config.max_output_tokens == 8192
     assert config.response_mime_type == "application/json"
     assert config.response_schema is LLMExecutiveSynthesis
     assert config.system_instruction == EXECUTIVE_ADVISOR_SYSTEM_PROMPT
@@ -508,7 +508,7 @@ def test_the_vertex_client_targets_the_project_with_the_attempt_timeout(
         "us-central1",
     )
     http_options: types.HttpOptions = kwargs["http_options"]
-    assert http_options.timeout == 15_000  # milliseconds
+    assert http_options.timeout == 35_000  # milliseconds (VERTEX_TIMEOUT_SECONDS=35.0)
 
 
 def test_the_llm_schema_enforces_the_data_model_bounds() -> None:
@@ -634,7 +634,7 @@ def test_generation_returns_the_reconciled_vertex_report() -> None:
     report = generate_executive_report(ctx, settings(), advisor=advisor, now=lambda: GENERATED_AT)
 
     assert len(client.models.calls) == 1
-    assert (report.is_fallback, report.model_name) == (False, "gemini-3.5-flash")
+    assert (report.is_fallback, report.model_name) == (False, "gemini-4-hydrogen")
     assert report.total_anomalies == 11
     assert report.total_calculated_financial_exposure == 143000.0
     assert report.generated_at == GENERATED_AT

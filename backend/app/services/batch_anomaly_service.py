@@ -88,7 +88,8 @@ from app.services.storage_service import StorageProvider, batch_key, get_storage
 logger = logging.getLogger(__name__)
 
 FALLBACK_MODEL_NAME = "deterministic-fallback-v1"
-MAX_OUTPUT_TOKENS = 4096
+# Thinking tokens (thinking_level=LOW on Gemini 4) count toward this limit, beside the JSON.
+MAX_OUTPUT_TOKENS = 8192
 SEVERITIES: tuple[AnomalySeverity, ...] = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
 SEVERITY_RANK = {severity: rank for rank, severity in enumerate(SEVERITIES)}
 CATEGORIES: tuple[TransactionAnomalyCategory, ...] = get_args(TransactionAnomalyCategory)
@@ -599,9 +600,10 @@ STRICT OPERATING RULES:
    AMOUNT_OUTLIER, DUPLICATE_TRANSACTION, ROUND_NUMBER_SPIKE, THRESHOLD_SPLITTING, or
    SUSPICIOUS_DESCRIPTION_OR_INJECTION."""
 
-# The gravest candidates only. Each enrichment costs about 150-190 output tokens, so 15 of them
-# and the narrative fit in MAX_OUTPUT_TOKENS (4,096) with room to spare; a truncated reply would
-# be invalid JSON and fall back. The rest keep their deterministic assessment.
+# The gravest candidates only. Each enrichment costs about 150-190 output tokens, so 15 of them,
+# the narrative and gemini-4-hydrogen's LOW thinking fit in MAX_OUTPUT_TOKENS (8,192) with room to
+# spare (3,593 tokens in the Ruling 3 smoke test); a truncated reply would be invalid JSON and
+# fall back. The rest keep their deterministic assessment.
 PROMPT_CANDIDATES_LIMIT = 15
 PROMPT_TEXT_LIMIT = 64
 
@@ -700,7 +702,9 @@ class VertexAIBatchAdvisor:
             try:
                 return LLMBatchEvaluationSynthesis.model_validate_json(response.text or "")
             except ValidationError as exc:
-                # Not retried: same prompt, temperature 0.
+                # Not retried: a second sample may differ (Gemini 4 fixes temperature at 1.0), but
+                # the reconciliation and the numeral guard, not the sampling, keep the figures
+                # deterministic, and a retry would double the latency.
                 reason = _finish_reason(response)
                 raise AdvisorUnavailableError(
                     f"Vertex AI returned an invalid batch synthesis (finish_reason={reason})."
