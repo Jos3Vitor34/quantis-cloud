@@ -185,7 +185,7 @@ FEATURE_003_DEFAULTS: dict[str, object] = {
     "VERTEX_AI_ENABLED": False,
     "GCP_PROJECT_ID": "",
     "GCP_LOCATION": "global",
-    "VERTEX_MODEL_NAME": "gemini-4-hydrogen",
+    "VERTEX_MODEL_NAME": "gemini-3.5-flash",
     "VERTEX_TIMEOUT_SECONDS": 15.0,
     "VERTEX_MAX_RETRIES": 3,
     "GCS_UPLOAD_BUCKET": "",

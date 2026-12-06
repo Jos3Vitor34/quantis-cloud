@@ -58,9 +58,10 @@ class Settings(BaseSettings):
     # Off: reports come from the deterministic fallback, with no Vertex AI call.
     VERTEX_AI_ENABLED: bool = False
     GCP_PROJECT_ID: str = ""
-    # Gemini 4 Hydrogen is served from `global` and the `us`/`eu` multi-regions, not `us-central1`.
+    # `global` serves gemini-3.5-flash (Ruling 3 smoke test, 2026-11-16) and Gemini 4 Hydrogen,
+    # which is not offered in `us-central1`.
     GCP_LOCATION: str = "global"
-    VERTEX_MODEL_NAME: str = "gemini-4-hydrogen"
+    VERTEX_MODEL_NAME: str = "gemini-3.5-flash"
     VERTEX_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
     VERTEX_MAX_RETRIES: int = Field(default=3, ge=1, le=10)
     GCS_UPLOAD_BUCKET: str = ""

@@ -709,7 +709,7 @@ def test_an_enriched_assessment_is_intelligent_and_keeps_the_deterministic_total
 
     assert assessment.evaluation_mode == "INTELLIGENT"
     assert assessment.is_fallback is False
-    assert assessment.model_name == "gemini-4-hydrogen"
+    assert assessment.model_name == "gemini-3.5-flash"
     assert assessment.batch_risk_score == 64.5
     assert assessment.risk_tier == "ELEVATED"
     assert assessment.summary_narrative == "One disbursement carries an executable formula payload."
@@ -734,14 +734,14 @@ def test_the_model_is_called_with_the_planned_configuration() -> None:
 
     call = client.models.calls[0]
     config = call["config"]
-    assert call["model"] == "gemini-4-hydrogen"
+    assert call["model"] == "gemini-3.5-flash"
     assert config.system_instruction == service.BATCH_ANOMALY_SYSTEM_PROMPT
     assert config.temperature == 0.0
     assert config.top_p == 0.95
     assert config.max_output_tokens == 4096
     assert config.response_mime_type == "application/json"
     assert config.response_schema is LLMBatchEvaluationSynthesis
-    assert config.thinking_config == types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+    assert config.thinking_config == types.ThinkingConfig(thinking_budget=0)
 
 
 def test_the_system_prompt_is_the_planned_one() -> None:

@@ -472,7 +472,7 @@ def test_the_advisor_calls_gemini_with_the_deterministic_configuration() -> None
 
     assert isinstance(synthesis, LLMExecutiveSynthesis)
     [call] = client.models.calls
-    assert call["model"] == "gemini-4-hydrogen"
+    assert call["model"] == "gemini-3.5-flash"
     assert call["contents"] == "prompt text"
     config: types.GenerateContentConfig = call["config"]
     assert config.temperature == 0.0
@@ -634,7 +634,7 @@ def test_generation_returns_the_reconciled_vertex_report() -> None:
     report = generate_executive_report(ctx, settings(), advisor=advisor, now=lambda: GENERATED_AT)
 
     assert len(client.models.calls) == 1
-    assert (report.is_fallback, report.model_name) == (False, "gemini-4-hydrogen")
+    assert (report.is_fallback, report.model_name) == (False, "gemini-3.5-flash")
     assert report.total_anomalies == 11
     assert report.total_calculated_financial_exposure == 143000.0
     assert report.generated_at == GENERATED_AT
@@ -1056,7 +1056,9 @@ def test_long_observed_values_are_truncated_in_the_prompt() -> None:
 def test_gemini_4_models_think_at_the_low_level() -> None:
     # Gemini 4 refuses thinking_budget and MINIMAL with a 400; LOW is its cheapest level, and
     # thinking tokens count toward max_output_tokens.
-    advisor, client = advisor_for([json.dumps(llm_payload())])
+    advisor, client = advisor_for(
+        [json.dumps(llm_payload())], VERTEX_MODEL_NAME="gemini-4-hydrogen"
+    )
 
     advisor.synthesize("prompt")
 

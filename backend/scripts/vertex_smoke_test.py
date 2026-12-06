@@ -2,7 +2,7 @@
 
 Runs the service's own path (`evaluate_batch`: Stage A, the prompt, `VertexAIBatchAdvisor`,
 `reconcile_batch_synthesis` with the T026c numeral guard) against `VERTEX_MODEL_NAME` in
-`GCP_LOCATION` (by default `gemini-4-hydrogen` in `global`) for the two demo sample batches and a
+`GCP_LOCATION` (by default `gemini-3.5-flash` in `global`) for the two demo sample batches and a
 synthetic 15-candidate batch, and reports per run: each attempt's latency and `finish_reason`,
 the token usage, the evaluation mode, and the fallback reason logged by the service, if any.
 

@@ -165,7 +165,7 @@ export interface ExecutiveReportResponse {
   severity_breakdown: ExecutiveSeverityBreakdown;
   key_patterns: ExecutiveKeyPattern[];
   priority_remediation_actions: ExecutiveRemediationAction[];
-  /** e.g. "gemini-4-hydrogen" or "deterministic-fallback-v1". */
+  /** e.g. "gemini-3.5-flash" or "deterministic-fallback-v1". */
   model_name: string;
   is_fallback: boolean;
   generated_at: string;
