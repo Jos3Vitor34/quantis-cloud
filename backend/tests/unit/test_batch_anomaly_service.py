@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.models.transaction_batch import TransactionAnomalyCategory
-from app.schemas.batch import TransactionItemInput
+from app.schemas.batch import MAX_BATCH_TRANSACTIONS, TransactionItemInput
 from app.services import batch_anomaly_service as service
 from app.services.batch_anomaly_service import (
     BatchAssessment,
@@ -795,6 +795,42 @@ def test_the_prompt_carries_the_15_gravest_candidates_and_asks_for_brevity() -> 
     assert document["batch"]["candidates_shown"] == 15
     assert document["batch"]["anomaly_count"] == 21
     assert "300 characters" in document["task"]
+
+
+def test_the_prompt_forbids_figures_the_model_computes_itself() -> None:
+    # The T026c guard refuses any figure the rules did not compute or show (FR-010), so the task
+    # text steers the model away from ratios of its own (c2af064, Ruling 3 smoke test).
+    document = json.loads(service.build_batch_prompt("Batch", "USD", formula_baseline()))
+
+    task = document["task"]
+    assert "Quote only exact numbers present in `batch`, `candidates`, or" in task
+    assert "never compute or estimate percentages or ratios on your own" in task
+
+
+def test_the_response_schema_sent_to_vertex_has_no_max_items_on_the_findings_array() -> None:
+    # Vertex AI's structured-output grammar rejected `maxItems` on the array of enrichment
+    # objects (c2af064). The SDK converts the Pydantic model, so check what it would send.
+    from google.genai import _transformers
+
+    schema = _transformers.t_schema(None, LLMBatchEvaluationSynthesis)
+    assert schema is not None and schema.properties is not None
+    findings = schema.properties["anomalies"]
+    assert findings.max_items is None
+    assert (
+        "maxItems" not in LLMBatchEvaluationSynthesis.model_json_schema()["properties"]["anomalies"]
+    )
+    # Only that array loses the bound: each enrichment keeps its flag limit.
+    assert findings.items is not None and findings.items.properties is not None
+    assert findings.items.properties["audit_flags"].max_items == service.MAX_AUDIT_FLAGS
+
+
+def test_a_reply_with_more_findings_than_a_batch_holds_is_still_refused() -> None:
+    # The bound left the schema, not the validation of the reply.
+    too_many = [enrichment(row) for row in range(1, MAX_BATCH_TRANSACTIONS + 2)]
+
+    with pytest.raises(ValidationError):
+        LLMBatchEvaluationSynthesis.model_validate(llm_payload(*too_many))
+    LLMBatchEvaluationSynthesis.model_validate(llm_payload(*too_many[:-1]))
 
 
 def test_the_model_cannot_invent_drop_or_downgrade_findings() -> None:
