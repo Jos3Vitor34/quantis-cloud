@@ -124,9 +124,9 @@ def test_ci_scans_the_full_history_for_secrets_with_gitleaks() -> None:
     scanning = [
         job
         for job in jobs.values()
-        if any(step.get("uses") == "gitleaks/gitleaks-action@v2" for step in steps(job))
+        if any(step.get("uses") == "gitleaks/gitleaks-action@v3" for step in steps(job))
     ]
-    assert len(scanning) == 1, "exactly one job must run gitleaks/gitleaks-action@v2"
+    assert len(scanning) == 1, "exactly one job must run gitleaks/gitleaks-action@v3"
 
     checkout = next(
         step for step in steps(scanning[0]) if step.get("uses", "").startswith("actions/checkout@")
@@ -227,6 +227,28 @@ def test_every_action_is_pinned_to_a_version(name: str) -> None:
         assert not reference.endswith(("@main", "@master"))
 
 
+# The first major version of each action that runs on Node 24. GitHub removed Node 20 from its
+# hosted runners on 2026-09-16; Node 20 actions only run because the runner forces Node 24 on them.
+FIRST_NODE_24_MAJOR = {
+    "actions/checkout": 5,
+    "actions/setup-node": 5,
+    "astral-sh/setup-uv": 7,
+    "gitleaks/gitleaks-action": 3,
+    "google-github-actions/auth": 3,
+    "google-github-actions/setup-gcloud": 3,
+}
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "cd.yml"])
+def test_every_action_runs_on_node_24(name: str) -> None:
+    for reference in (step["uses"] for step in all_steps(workflow(name)) if "uses" in step):
+        action, _, version = reference.partition("@")
+        assert action in FIRST_NODE_24_MAJOR, f"{action}: check its runtime, then list it here"
+        major = re.match(r"v(\d+)", version)
+        assert major is not None, reference
+        assert int(major.group(1)) >= FIRST_NODE_24_MAJOR[action], reference
+
+
 # --- cd.yml -----------------------------------------------------------------------------------
 
 
@@ -300,7 +322,7 @@ def test_cd_authenticates_with_workload_identity_federation() -> None:
     assert len(auth_steps) == 1
     auth = auth_steps[0]
 
-    assert auth["uses"] == "google-github-actions/auth@v2"
+    assert auth["uses"] == "google-github-actions/auth@v3"
     assert set(auth["with"]) == {"workload_identity_provider", "service_account"}
     assert re.fullmatch(
         r"projects/\$\{\{ vars\.GCP_PROJECT_NUMBER \}\}/locations/global"
