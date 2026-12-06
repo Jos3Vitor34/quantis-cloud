@@ -124,9 +124,9 @@ def test_ci_scans_the_full_history_for_secrets_with_gitleaks() -> None:
     scanning = [
         job
         for job in jobs.values()
-        if any(step.get("uses") == "gitleaks/gitleaks-action@v2" for step in steps(job))
+        if any(step.get("uses") == "gitleaks/gitleaks-action@v3" for step in steps(job))
     ]
-    assert len(scanning) == 1, "exactly one job must run gitleaks/gitleaks-action@v2"
+    assert len(scanning) == 1, "exactly one job must run gitleaks/gitleaks-action@v3"
 
     checkout = next(
         step for step in steps(scanning[0]) if step.get("uses", "").startswith("actions/checkout@")
@@ -227,6 +227,28 @@ def test_every_action_is_pinned_to_a_version(name: str) -> None:
         assert not reference.endswith(("@main", "@master"))
 
 
+# The first major version of each action that runs on Node 24. GitHub removed Node 20 from its
+# hosted runners on 2026-09-16; Node 20 actions only run because the runner forces Node 24 on them.
+FIRST_NODE_24_MAJOR = {
+    "actions/checkout": 5,
+    "actions/setup-node": 5,
+    "astral-sh/setup-uv": 7,
+    "gitleaks/gitleaks-action": 3,
+    "google-github-actions/auth": 3,
+    "google-github-actions/setup-gcloud": 3,
+}
+
+
+@pytest.mark.parametrize("name", ["ci.yml", "cd.yml"])
+def test_every_action_runs_on_node_24(name: str) -> None:
+    for reference in (step["uses"] for step in all_steps(workflow(name)) if "uses" in step):
+        action, _, version = reference.partition("@")
+        assert action in FIRST_NODE_24_MAJOR, f"{action}: check its runtime, then list it here"
+        major = re.match(r"v(\d+)", version)
+        assert major is not None, reference
+        assert int(major.group(1)) >= FIRST_NODE_24_MAJOR[action], reference
+
+
 # --- cd.yml -----------------------------------------------------------------------------------
 
 
@@ -239,11 +261,42 @@ def deploy_job() -> dict[str, Any]:
     return job
 
 
-def test_cd_runs_on_pushes_to_main_and_manual_dispatch_only() -> None:
+DEPLOY_SHA = "${{ github.event.workflow_run.head_sha || github.sha }}"
+
+
+def test_cd_runs_after_ci_completes_on_main_and_on_manual_dispatch_only() -> None:
     on = triggers(workflow("cd.yml"))
 
-    assert set(on) == {"push", "workflow_dispatch"}
-    assert on["push"] == {"branches": ["main"]}
+    assert set(on) == {"workflow_run", "workflow_dispatch"}
+    assert on["workflow_run"] == {
+        "workflows": [workflow("ci.yml")["name"]],
+        "types": ["completed"],
+        "branches": ["main"],
+    }
+
+
+def test_cd_deploys_only_a_commit_whose_ci_push_run_succeeded_or_a_dispatch_from_main() -> None:
+    condition = " ".join(str(deploy_job()["if"]).split())
+
+    assert condition == (
+        "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' || "
+        "github.event_name == 'workflow_run' && "
+        "github.event.workflow_run.conclusion == 'success' && "
+        "github.event.workflow_run.event == 'push'"
+    )
+
+
+def test_cd_checks_out_and_deploys_the_commit_ci_verified() -> None:
+    # Under workflow_run, github.sha is main's latest commit, which may be newer than CI's.
+    document = workflow("cd.yml")
+    assert document["env"]["DEPLOY_SHA"] == DEPLOY_SHA
+    [checkout] = [
+        step for step in steps(deploy_job()) if step.get("uses", "").startswith("actions/checkout@")
+    ]
+    assert checkout["with"] == {"ref": "${{ env.DEPLOY_SHA }}"}
+    # No other reference to the triggering commit: everything goes through DEPLOY_SHA.
+    assert "github.sha" not in workflow_text("cd.yml").replace(DEPLOY_SHA, "")
+    assert "GITHUB_SHA" not in workflow_text("cd.yml")
 
 
 def test_cd_serializes_deployments_without_cancelling_a_running_one() -> None:
@@ -269,7 +322,7 @@ def test_cd_authenticates_with_workload_identity_federation() -> None:
     assert len(auth_steps) == 1
     auth = auth_steps[0]
 
-    assert auth["uses"] == "google-github-actions/auth@v2"
+    assert auth["uses"] == "google-github-actions/auth@v3"
     assert set(auth["with"]) == {"workload_identity_provider", "service_account"}
     assert re.fullmatch(
         r"projects/\$\{\{ vars\.GCP_PROJECT_NUMBER \}\}/locations/global"
@@ -297,8 +350,8 @@ def test_cd_builds_and_pushes_both_images_tagged_with_the_commit() -> None:
 
     assert env["REGISTRY"] == ("us-central1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/quantis-repo")
     # Spelled out: the `env` context is not available inside a workflow-level `env` map.
-    assert env["API_IMAGE"] == env["REGISTRY"] + "/quantis-api:${{ github.sha }}"
-    assert env["WEB_IMAGE"] == env["REGISTRY"] + "/quantis-web:${{ github.sha }}"
+    assert env["API_IMAGE"] == env["REGISTRY"] + "/quantis-api:" + DEPLOY_SHA
+    assert env["WEB_IMAGE"] == env["REGISTRY"] + "/quantis-web:" + DEPLOY_SHA
     assert any("gcloud auth configure-docker us-central1-docker.pkg.dev" in c for c in lines)
 
     builds = [command for command in lines if command.startswith("docker build")]
@@ -333,7 +386,7 @@ def test_cd_deploys_both_services_as_untrafficked_tagged_candidates() -> None:
 def test_cd_candidate_tag_is_derived_from_the_short_commit_sha() -> None:
     lines = job_commands(deploy_job())
 
-    assert any("CANDIDATE_TAG=candidate-${GITHUB_SHA::7}" in command for command in lines)
+    assert any("CANDIDATE_TAG=candidate-${DEPLOY_SHA::7}" in command for command in lines)
 
 
 def test_cd_migrates_with_a_dedicated_direct_connection_secret() -> None:

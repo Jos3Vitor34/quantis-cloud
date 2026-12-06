@@ -1,10 +1,10 @@
 """Ruling 3: the one-time live Vertex AI smoke test of the batch advisor (feature 004).
 
 Runs the service's own path (`evaluate_batch`: Stage A, the prompt, `VertexAIBatchAdvisor`,
-`reconcile_batch_synthesis` with the T026c numeral guard) against `gemini-2.5-flash` in
-`us-central1` for the two demo sample batches and a synthetic 15-candidate batch, and reports
-per run: each attempt's latency and `finish_reason`, the token usage, the evaluation mode, and
-the fallback reason logged by the service, if any.
+`reconcile_batch_synthesis` with the T026c numeral guard) against `VERTEX_MODEL_NAME` in
+`GCP_LOCATION` (by default `gemini-4-hydrogen` in `global`) for the two demo sample batches and a
+synthetic 15-candidate batch, and reports per run: each attempt's latency and `finish_reason`,
+the token usage, the evaluation mode, and the fallback reason logged by the service, if any.
 
 Run from `backend/` with Application Default Credentials (`gcloud auth application-default
 login`) for a project that has the Vertex AI API enabled:
@@ -15,7 +15,8 @@ Configuration, first match wins:
 
 - project: `--project-id`, the `GCP_PROJECT_ID` environment variable, then the project of the
   Application Default Credentials (their quota project, for a user login);
-- location: `--location`, `VERTEX_AI_LOCATION`, `GCP_LOCATION`, then `us-central1`.
+- location: `--location`, `VERTEX_AI_LOCATION`, `GCP_LOCATION`, then the `Settings` default;
+- model: `--model`, `VERTEX_MODEL_NAME`, then the `Settings` default.
 
 The credentials are resolved with `google.auth.default()` and refreshed once before any batch
 runs, so a missing or expired login stops the run instead of showing as three fallbacks. The
@@ -52,9 +53,9 @@ from app.services.executive_report_service import (
     build_vertex_client,
 )
 
-MODEL = "gemini-2.5-flash"
-DEFAULT_LOCATION = "us-central1"
-LATENCY_LIMIT_SECONDS = 15.0  # SC-004
+# The service's own defaults, so the smoke test always exercises what production would run.
+MODEL = str(Settings.model_fields["VERTEX_MODEL_NAME"].default)
+DEFAULT_LOCATION = str(Settings.model_fields["GCP_LOCATION"].default)
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 EXIT_CHECK_FAILED = 1
 EXIT_NOT_CONFIGURED = 2
@@ -377,8 +378,10 @@ def run(
         "single_attempt": len(attempts) == 1,
         "finish_reason_stop": bool(attempts) and all(reason == "STOP" for reason in reasons),
         "no_max_tokens": "MAX_TOKENS" not in reasons,
-        "latency_under_15s": bool(attempts)
-        and all(a["seconds"] < LATENCY_LIMIT_SECONDS for a in attempts),
+        # SC-004: each attempt within the per-attempt timeout this run's client uses (the
+        # `Settings` default, or a VERTEX_TIMEOUT_SECONDS environment variable).
+        "latency_under_limit": bool(attempts)
+        and all(a["seconds"] < settings.VERTEX_TIMEOUT_SECONDS for a in attempts),
         "reconciled_cleanly": assessment.evaluation_mode == "INTELLIGENT",
     }
     return result

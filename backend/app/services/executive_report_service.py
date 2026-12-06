@@ -1,7 +1,7 @@
 """Executive financial report for a COMPLETED audit job (feature 003, US1).
 
 Math first, narrative second (Constitution Principle II): every figure in the report is computed
-here from the job's `metadata_summary` and persisted findings. Vertex AI (`gemini-2.5-flash`)
+here from the job's `metadata_summary` and persisted findings. Vertex AI (`VERTEX_MODEL_NAME`)
 writes only the narrative, under a strict `response_schema`, and its counts are overwritten
 before anything is returned or stored. When Vertex AI is disabled, unconfigured, throttled past
 the retry budget, or returns an invalid payload, a deterministic report is built instead
@@ -254,7 +254,8 @@ PROMPT_FINDINGS_LIMIT = 20
 PROMPT_OBSERVED_VALUE_LIMIT = 64
 TEMPERATURE = 0.0
 TOP_P = 0.95
-MAX_OUTPUT_TOKENS = 4096
+# Thinking tokens (thinking_level=LOW on Gemini 4) count toward this limit, beside the JSON.
+MAX_OUTPUT_TOKENS = 8192
 # 429 ResourceExhausted, 503 ServiceUnavailable and 504 DeadlineExceeded; a client-side timeout
 # (httpx.TimeoutException) is retried as well. Anything else goes straight to the fallback.
 TRANSIENT_STATUS_CODES = frozenset({429, 503, 504})
@@ -330,10 +331,16 @@ def _is_transient(exc: Exception) -> bool:
 
 
 def _thinking_config(model_name: str) -> types.ThinkingConfig | None:
-    """Flash models think by default, and thinking tokens count toward `max_output_tokens`, which
-    could truncate the JSON. Budget 0 turns it off; Pro models cannot, so they keep the default.
+    """Thinking tokens count toward `max_output_tokens`, which could truncate the JSON.
+
+    Gemini 4 models always think (HIGH by default) and answer `thinking_budget` or `MINIMAL` with a
+    400, so they run at LOW, their cheapest level. Older flash models think by default and budget 0
+    turns it off; Pro models cannot, so they keep the default.
     """
-    return types.ThinkingConfig(thinking_budget=0) if "flash" in model_name.lower() else None
+    name = model_name.lower()
+    if name.startswith("gemini-4"):
+        return types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+    return types.ThinkingConfig(thinking_budget=0) if "flash" in name else None
 
 
 def _finish_reason(response: types.GenerateContentResponse) -> str | None:
@@ -399,7 +406,9 @@ class VertexAIAdvisor:
             try:
                 return LLMExecutiveSynthesis.model_validate_json(response.text or "")
             except ValidationError as exc:
-                # Malformed or out-of-bounds output is not retried: same prompt, temperature 0.
+                # Malformed or out-of-bounds output is not retried. A second sample may differ
+                # (Gemini 4 fixes temperature at 1.0), but the reconciliation and the numeral
+                # guard, not the sampling, keep the figures deterministic.
                 reason = _finish_reason(response)
                 raise AdvisorUnavailableError(
                     f"Vertex AI returned an invalid synthesis (finish_reason={reason})."

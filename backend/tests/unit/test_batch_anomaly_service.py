@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.models.transaction_batch import TransactionAnomalyCategory
-from app.schemas.batch import TransactionItemInput
+from app.schemas.batch import MAX_BATCH_TRANSACTIONS, TransactionItemInput
 from app.services import batch_anomaly_service as service
 from app.services.batch_anomaly_service import (
     BatchAssessment,
@@ -709,7 +709,7 @@ def test_an_enriched_assessment_is_intelligent_and_keeps_the_deterministic_total
 
     assert assessment.evaluation_mode == "INTELLIGENT"
     assert assessment.is_fallback is False
-    assert assessment.model_name == "gemini-2.5-flash"
+    assert assessment.model_name == "gemini-4-hydrogen"
     assert assessment.batch_risk_score == 64.5
     assert assessment.risk_tier == "ELEVATED"
     assert assessment.summary_narrative == "One disbursement carries an executable formula payload."
@@ -734,14 +734,29 @@ def test_the_model_is_called_with_the_planned_configuration() -> None:
 
     call = client.models.calls[0]
     config = call["config"]
-    assert call["model"] == "gemini-2.5-flash"
+    assert call["model"] == "gemini-4-hydrogen"
     assert config.system_instruction == service.BATCH_ANOMALY_SYSTEM_PROMPT
     assert config.temperature == 0.0
     assert config.top_p == 0.95
-    assert config.max_output_tokens == 4096
+    assert config.max_output_tokens == 8192
     assert config.response_mime_type == "application/json"
     assert config.response_schema is LLMBatchEvaluationSynthesis
-    assert config.thinking_config == types.ThinkingConfig(thinking_budget=0)
+    assert config.thinking_config == types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+
+
+@pytest.mark.parametrize("model_name", ["gemini-2.5-flash", "gemini-3.5-flash"])
+def test_flash_models_still_run_the_batch_advisor_without_a_thinking_budget(
+    model_name: str,
+) -> None:
+    advisor, client = advisor_for(
+        [json.dumps(llm_payload(enrichment()))], VERTEX_MODEL_NAME=model_name
+    )
+
+    evaluate(batch(TIGHT, tx(13, 1100.0, description=FORMULA)), advisor)
+
+    call = client.models.calls[0]
+    assert call["model"] == model_name
+    assert call["config"].thinking_config == types.ThinkingConfig(thinking_budget=0)
 
 
 def test_the_system_prompt_is_the_planned_one() -> None:
@@ -795,6 +810,42 @@ def test_the_prompt_carries_the_15_gravest_candidates_and_asks_for_brevity() -> 
     assert document["batch"]["candidates_shown"] == 15
     assert document["batch"]["anomaly_count"] == 21
     assert "300 characters" in document["task"]
+
+
+def test_the_prompt_forbids_figures_the_model_computes_itself() -> None:
+    # The T026c guard refuses any figure the rules did not compute or show (FR-010), so the task
+    # text steers the model away from ratios of its own (c2af064, Ruling 3 smoke test).
+    document = json.loads(service.build_batch_prompt("Batch", "USD", formula_baseline()))
+
+    task = document["task"]
+    assert "Quote only exact numbers present in `batch`, `candidates`, or" in task
+    assert "never compute or estimate percentages or ratios on your own" in task
+
+
+def test_the_response_schema_sent_to_vertex_has_no_max_items_on_the_findings_array() -> None:
+    # Vertex AI's structured-output grammar rejected `maxItems` on the array of enrichment
+    # objects (c2af064). The SDK converts the Pydantic model, so check what it would send.
+    from google.genai import _transformers
+
+    schema = _transformers.t_schema(None, LLMBatchEvaluationSynthesis)
+    assert schema is not None and schema.properties is not None
+    findings = schema.properties["anomalies"]
+    assert findings.max_items is None
+    assert (
+        "maxItems" not in LLMBatchEvaluationSynthesis.model_json_schema()["properties"]["anomalies"]
+    )
+    # Only that array loses the bound: each enrichment keeps its flag limit.
+    assert findings.items is not None and findings.items.properties is not None
+    assert findings.items.properties["audit_flags"].max_items == service.MAX_AUDIT_FLAGS
+
+
+def test_a_reply_with_more_findings_than_a_batch_holds_is_still_refused() -> None:
+    # The bound left the schema, not the validation of the reply.
+    too_many = [enrichment(row) for row in range(1, MAX_BATCH_TRANSACTIONS + 2)]
+
+    with pytest.raises(ValidationError):
+        LLMBatchEvaluationSynthesis.model_validate(llm_payload(*too_many))
+    LLMBatchEvaluationSynthesis.model_validate(llm_payload(*too_many[:-1]))
 
 
 def test_the_model_cannot_invent_drop_or_downgrade_findings() -> None:
@@ -1475,7 +1526,7 @@ def test_an_unverified_figure_in_the_narrative_degrades_to_the_deterministic_fal
 
     assessment = evaluate(transactions, advisor)
 
-    # Not retried: same prompt, temperature 0.
+    # Not retried: the reconciliation and the numeral guard, not the sampling, are the guarantee.
     assert len(client.models.calls) == 1
     assert_is_the_deterministic_fallback(assessment, transactions)
 

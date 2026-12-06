@@ -6,16 +6,16 @@
 
 ## Summary
 
-Implement the automated CI/CD quality and keyless cloud delivery workflows (`.github/workflows/ci.yml` and `.github/workflows/cd.yml`), service readiness health verification (`GET /api/v1/health`), asynchronous Cloud Tasks batch evaluation worker (`POST /api/v1/internal/tasks/batch-evaluations/{batch_id}`), and full vertical slice Intelligent Financial Transaction Batch Anomaly Detection (`POST /api/v1/batches`, `GET /api/v1/batches`, `GET /api/v1/batches/{batch_id}`, and `BatchAnomalyPanel.tsx`) for Quantis Cloud (`004-automated-cloud-delivery-anomaly-detection`). Pre-merge changes are gated by `gitleaks`, `ruff`, `mypy`, `pytest --cov`, `eslint`, `tsc --noEmit`, and `vitest`. Approved merges to `main` (or manual dispatches) authenticate keylessly to GCP via Workload Identity Federation (WIF), push multi-stage Docker images to Artifact Registry (2-image retention policy), deploy candidate revisions to Cloud Run (`min-instances=0`, `max-instances=2`) with `--no-traffic`, verify startup readiness + a post-deployment smoke probe against `/api/v1/health`, and migrate 100% of live traffic with zero downtime. For financial transaction batches (`1..1,000` entries), the backend executes a deterministic statistical/rule-based pre-scorer first, enriches findings via Vertex AI (`google-cloud-aiplatform` / `google-genai` `gemini-2.5-flash`, `temperature=0.0`, 3-attempt exponential backoff, and deterministic fallback degradation), strictly clamps `batch_risk_score` to `[0.0, 100.0]` and entry `confidence_score` to `[0.0, 1.0]`, persists `TransactionBatchEvaluation` and `FlaggedTransactionAnomaly` per tenant in Neon/PostgreSQL, and exposes an interactive React workspace panel with 2 preloaded demo sample batches.
+Implement the automated CI/CD quality and keyless cloud delivery workflows (`.github/workflows/ci.yml` and `.github/workflows/cd.yml`), service readiness health verification (`GET /api/v1/health`), asynchronous Cloud Tasks batch evaluation worker (`POST /api/v1/internal/tasks/batch-evaluations/{batch_id}`), and full vertical slice Intelligent Financial Transaction Batch Anomaly Detection (`POST /api/v1/batches`, `GET /api/v1/batches`, `GET /api/v1/batches/{batch_id}`, and `BatchAnomalyPanel.tsx`) for Quantis Cloud (`004-automated-cloud-delivery-anomaly-detection`). Pre-merge changes are gated by `gitleaks`, `ruff`, `mypy`, `pytest --cov`, `eslint`, `tsc --noEmit`, and `vitest`. Approved merges to `main` (or manual dispatches) authenticate keylessly to GCP via Workload Identity Federation (WIF), push multi-stage Docker images to Artifact Registry (2-image retention policy), deploy candidate revisions to Cloud Run (`min-instances=0`, `max-instances=2`) with `--no-traffic`, verify startup readiness + a post-deployment smoke probe against `/api/v1/health`, and migrate 100% of live traffic with zero downtime. For financial transaction batches (`1..1,000` entries), the backend executes a deterministic statistical/rule-based pre-scorer first, enriches findings via Vertex AI (`google-cloud-aiplatform` / `google-genai` targeting `VERTEX_MODEL_NAME`, defaulting to `gemini-4-hydrogen` in `GCP_LOCATION=global` with `thinking_level=LOW`, 3-attempt exponential backoff, and deterministic fallback degradation), strictly clamps `batch_risk_score` to `[0.0, 100.0]` and entry `confidence_score` to `[0.0, 1.0]`, persists `TransactionBatchEvaluation` and `FlaggedTransactionAnomaly` per tenant in Neon/PostgreSQL, and exposes an interactive React workspace panel with 2 preloaded demo sample batches.
 
 ## Technical Context
 
 **Language/Version**: Python 3.12 (Backend `quantis-api`), TypeScript 5.x / Node.js 22+ (`>= 22.12`, Frontend `quantis-web`), GitHub Actions YAML (`.github/workflows/`)
 
 **Primary Dependencies**:
-- **Backend**: FastAPI, Pydantic v2 (strict schemas + clamped validators `[0.0, 100.0]` and `[0.0, 1.0]`), `pydantic-settings`, SQLAlchemy 2.0 (Async + `postgresql.JSONB`), `asyncpg`, Alembic, `pandas`, `numpy`, `openpyxl`, `google-cloud-aiplatform` & `google-genai` (Vertex AI Gemini 2.5 Flash structured outputs with bounded exponential backoff), `google-cloud-storage` (GCS 30-day lifecycle & Signed URLs v4), `google-cloud-tasks` & `google-auth` (Cloud Tasks OIDC dispatch & verification)
+- **Backend**: FastAPI, Pydantic v2 (strict schemas + clamped validators `[0.0, 100.0]` and `[0.0, 1.0]`), `pydantic-settings`, SQLAlchemy 2.0 (Async + `postgresql.JSONB`), `asyncpg`, Alembic, `pandas`, `numpy`, `openpyxl`, `google-cloud-aiplatform` & `google-genai` (Vertex AI Gemini 4 Hydrogen structured outputs via `VERTEX_MODEL_NAME` with bounded exponential backoff), `google-cloud-storage` (GCS 30-day lifecycle & Signed URLs v4), `google-cloud-tasks` & `google-auth` (Cloud Tasks OIDC dispatch & verification)
 - **Frontend**: React 18+, TypeScript, Vite, Tailwind CSS, React Router
-- **CI/CD**: GitHub Actions (`astral-sh/setup-uv`, `actions/setup-node@v4`, `gitleaks/gitleaks-action@v2`, `google-github-actions/auth@v2` WIF, `google-github-actions/setup-gcloud@v2`)
+- **CI/CD**: GitHub Actions (`actions/checkout@v5`, `astral-sh/setup-uv@v7`, `actions/setup-node@v5`, `gitleaks/gitleaks-action@v3`, `google-github-actions/auth@v3` WIF, `google-github-actions/setup-gcloud@v3`)
 
 **Storage**:
 - **Relational Database**: PostgreSQL 16+ (Neon Serverless Free Tier with SSL `ssl=require` in production; local PostgreSQL 16 via Docker Compose in development and CI service containers on `127.0.0.1:5432`)
@@ -32,7 +32,7 @@ Implement the automated CI/CD quality and keyless cloud delivery workflows (`.gi
 
 **Performance Goals**:
 - Readiness health probe (`GET /api/v1/health`) `< 10ms` p95 and batch queue acknowledgments (`POST /api/v1/batches` with `sync=false`) `< 500ms` p95 (`NFR-002`, `SC-003`)
-- Synchronous transaction batch anomaly evaluation (`POST /api/v1/batches` with `sync=true`, up to 1,000 transactions) `< 10 seconds` p95 via Vertex AI (`< 500ms` via deterministic fallback, `< 15 seconds` worst-case fallback cutoff) (`NFR-002`, `SC-004`)
+- Synchronous transaction batch anomaly evaluation (`POST /api/v1/batches` with `sync=true`, up to 1,000 transactions) `< 30 seconds` p95 via Vertex AI (`gemini-4-hydrogen`, `thinking_level=LOW`; `< 500ms` via deterministic fallback, `35.0s` per-attempt timeout cutoff) (`NFR-002`, `SC-004`)
 - End-to-end CI/CD pipeline execution `< 10 minutes` with 0 dropped requests during rollout (`SC-002`)
 
 **Constraints**:
@@ -177,9 +177,9 @@ In compliance with `vertex-prompt-engineer` and Constitution Principle II:
       SUSPICIOUS_DESCRIPTION_OR_INJECTION.
    ```
 2. **Inference & Clamping Configuration**:
-   - `model = settings.VERTEX_MODEL_NAME` (`"gemini-2.5-flash"`)
-   - `temperature = 0.0`, `top_p = 0.95`, `max_output_tokens = 4096`
-   - `thinking_config = ThinkingConfig(thinking_budget=0)` when `"flash" in model.lower()`
+   - `model = settings.VERTEX_MODEL_NAME` (default `"gemini-4-hydrogen"`), `location = settings.GCP_LOCATION` (default `"global"`, or `"us"`/`"eu"` multi-region; `us-central1` does not serve Gemini 4 Hydrogen)
+   - `temperature = 0.0` (note: Gemini 4 Hydrogen ignores `temperature` and fixes it at `1.0`; deterministic Python reconciliation and `_validate_batch_prose_numerals` enforce numerical accuracy), `top_p = 0.95`, `max_output_tokens = 8192` (preventing `MAX_TOKENS` truncation when `thinking_level=LOW` reasoning tokens combine with 15-candidate structured JSON responses)
+   - `thinking_config = ThinkingConfig(thinking_level=ThinkingLevel.LOW)` when `model.lower().startswith("gemini-4")` (Gemini 4 always thinks—default `HIGH`—and rejects `thinking_budget` and `MINIMAL` with HTTP 400; thinking tokens count toward `max_output_tokens`), `ThinkingConfig(thinking_budget=0)` for legacy `"flash"` models, else `None`
    - `response_mime_type = "application/json"`, `response_schema = LLMBatchEvaluationSynthesis`
    - Post-inference clamping: `batch_risk_score` clamped to `[0.0, 100.0]`; `confidence_score` clamped to `[0.0, 1.0]`.
 

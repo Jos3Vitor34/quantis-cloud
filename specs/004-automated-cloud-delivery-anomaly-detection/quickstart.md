@@ -18,9 +18,9 @@
   - `BATCH_EVALUATION_RATE_LIMIT_PER_HOUR=10`
   - `VERTEX_AI_ENABLED=false` (defaults to `false` in `ENV=local` for deterministic offline fallback; set `true` with `GCP_PROJECT_ID` in cloud environments)
   - `GCP_PROJECT_ID=`
-  - `GCP_LOCATION=us-central1`
-  - `VERTEX_MODEL_NAME=gemini-2.5-flash`
-  - `VERTEX_TIMEOUT_SECONDS=15.0`
+  - `GCP_LOCATION=global`
+  - `VERTEX_MODEL_NAME=gemini-4-hydrogen`
+  - `VERTEX_TIMEOUT_SECONDS=35.0`
   - `VERTEX_MAX_RETRIES=3`
 
 ---
@@ -74,7 +74,7 @@ Start the API server locally (`uvicorn app.main:app --reload --port 8000` inside
    - **Expected Outcome**: `200 OK` with `{"status": "ok", "service": "quantis-api", "environment": "local", "version": "0.1.0"}`.
 2. **Validate `.github/workflows/ci.yml` & `.github/workflows/cd.yml`**:
    - Verify `.github/workflows/ci.yml` executes `ruff check`, `ruff format --check`, `mypy app tests`, `pytest --cov=app`, `eslint`, `tsc --noEmit`, and `vitest run`.
-   - Verify `.github/workflows/cd.yml` authenticates via Workload Identity Federation (`google-github-actions/auth@v2` with zero static keys), builds multi-stage Docker images to Artifact Registry, deploys with `--no-traffic`, runs the post-deploy smoke probe against `/api/v1/health`, and shifts traffic via `gcloud run services update-traffic --to-latest`.
+   - Verify `.github/workflows/cd.yml` authenticates via Workload Identity Federation (`google-github-actions/auth@v3` with zero static keys), builds multi-stage Docker images to Artifact Registry, deploys with `--no-traffic`, runs the post-deploy smoke probe against `/api/v1/health`, and shifts traffic via `gcloud run services update-traffic --to-latest`.
 
 ---
 
@@ -130,3 +130,17 @@ Start the API server locally (`uvicorn app.main:app --reload --port 8000` inside
    curl -i -X POST http://localhost:8000/api/v1/internal/tasks/batch-evaluations/00000000-0000-4000-8000-000000000000
    ```
    - **Expected Outcome**: `401 Unauthorized` (`AUTH_TOKEN_INVALID`) when called without a valid GCP Service Account OIDC Bearer token.
+
+---
+
+### Scenario 4: Live Vertex AI Smoke Test (Ruling 3 — Before Enabling `VERTEX_AI_ENABLED=true`)
+
+Run the live smoke test from `backend/` using Application Default Credentials (`gcloud auth application-default login`) against the default `Settings` model (`gemini-4-hydrogen` in `global`):
+
+```powershell
+cd backend
+$env:PYTHONPATH="."
+..\.venv\Scripts\python.exe scripts\vertex_smoke_test.py --project-id quantis-cloud-jvf
+```
+
+- **Expected Outcome**: All 3 batches (2 demo samples + 1 synthetic 15-candidate batch) complete in `INTELLIGENT` mode on attempt 1 within `35.0s` per attempt (`max_output_tokens=8192`), with `finish_reason=STOP` (`!= MAX_TOKENS`) and zero fallback triggers from `_validate_batch_prose_numerals`. Before switching production to `gemini-4-hydrogen` on Cloud Run (mandatory before Gemini 3.5/3.6/3.7 Flash retirement on 2027-01-28), update `VERTEX_MODEL_NAME=gemini-4-hydrogen` and `VERTEX_TIMEOUT_SECONDS=35.0` on `quantis-api`.

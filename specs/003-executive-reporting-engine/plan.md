@@ -6,14 +6,14 @@
 
 ## Summary
 
-Implement the AI-assisted executive financial reporting advisor, multi-sheet highlighted Excel export engine, production Google Cloud Tasks OIDC worker & 15-minute GCS Signed URL v4 adapters, and React workspace reporting/export UI for Quantis Cloud (`003-executive-reporting-engine`). For any `COMPLETED` `AuditJob` visible to the current tenant (including the 2 preloaded sample audits for `is_demo = true` evaluators), `GET /api/v1/audits/{job_id}/executive-report?force=false` computes deterministic monetary exposure (`total_calculated_financial_exposure`) in Python, invokes Google Vertex AI (`gemini-2.5-flash` via `google-genai` SDK with `temperature=0.0` and strict Pydantic v2 structured output, or a deterministic structured fallback when Vertex AI is disabled/throttled), reconciles 100% of anomaly and severity counts (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) against `AuditJob.metadata_summary` to prevent LLM hallucinations, caches the result in `audit_jobs.executive_report` (`JSONB`) for idempotent `< 150ms` subsequent reads, and rate-limits uncached or `force=true` generations to `10/hr/IP` (`429 AUDIT_REPORT_RATE_LIMITED`). `GET /api/v1/audits/{job_id}/export` builds and caches a 3-sheet OpenPyXL `.xlsx` workpaper (`Executive KPI Dashboard`, `Highlighted Audited Data`, `Anomaly Findings Log`) with severity-tiered cell/row fills, borders, embedded cell `Comment` notes across all 7 anomaly classes, and strict `'=cmd` formula injection neutralization, serving a `200 OK` binary stream in `ENV=local` and a `307 Temporary Redirect` to a 15-minute (`900s`) GCS Signed URL v4 in `ENV=production`. Long-running audit execution in `ENV=production` dispatches via Google Cloud Tasks to the OIDC-authenticated worker endpoint `POST /api/v1/internal/tasks/audit-jobs/{job_id}`, falling back cleanly to `FastAPI BackgroundTasks` in `ENV=local`.
+Implement the AI-assisted executive financial reporting advisor, multi-sheet highlighted Excel export engine, production Google Cloud Tasks OIDC worker & 15-minute GCS Signed URL v4 adapters, and React workspace reporting/export UI for Quantis Cloud (`003-executive-reporting-engine`). For any `COMPLETED` `AuditJob` visible to the current tenant (including the 2 preloaded sample audits for `is_demo = true` evaluators), `GET /api/v1/audits/{job_id}/executive-report?force=false` computes deterministic monetary exposure (`total_calculated_financial_exposure`) in Python, invokes Google Vertex AI (`VERTEX_MODEL_NAME`, defaulting to `gemini-4-hydrogen` in `GCP_LOCATION=global` via `google-genai` SDK with `thinking_level=LOW` for `gemini-4*` models and strict Pydantic v2 structured output, or a deterministic structured fallback when Vertex AI is disabled/throttled), reconciles 100% of anomaly and severity counts (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) against `AuditJob.metadata_summary` to prevent LLM hallucinations, caches the result in `audit_jobs.executive_report` (`JSONB`) for idempotent `< 150ms` subsequent reads, and rate-limits uncached or `force=true` generations to `10/hr/IP` (`429 AUDIT_REPORT_RATE_LIMITED`). `GET /api/v1/audits/{job_id}/export` builds and caches a 3-sheet OpenPyXL `.xlsx` workpaper (`Executive KPI Dashboard`, `Highlighted Audited Data`, `Anomaly Findings Log`) with severity-tiered cell/row fills, borders, embedded cell `Comment` notes across all 7 anomaly classes, and strict `'=cmd` formula injection neutralization, serving a `200 OK` binary stream in `ENV=local` and a `307 Temporary Redirect` to a 15-minute (`900s`) GCS Signed URL v4 in `ENV=production`. Long-running audit execution in `ENV=production` dispatches via Google Cloud Tasks to the OIDC-authenticated worker endpoint `POST /api/v1/internal/tasks/audit-jobs/{job_id}`, falling back cleanly to `FastAPI BackgroundTasks` in `ENV=local`.
 
 ## Technical Context
 
 **Language/Version**: Python 3.12 (Backend `quantis-api`), TypeScript 5.x / Node.js 20+ (Frontend `quantis-web`)
 
 **Primary Dependencies**:
-- **Backend**: FastAPI, Pydantic v2, `pydantic-settings`, SQLAlchemy 2.0 (Async + `postgresql.JSONB`), `asyncpg`, Alembic, `pandas`, `numpy`, `openpyxl`, `google-genai` (Vertex AI Gemini 2.5 Flash structured outputs), `google-cloud-storage` (GCS Signed URLs v4), `google-cloud-tasks` & `google-auth` (Cloud Tasks dispatch & OIDC token verification)
+- **Backend**: FastAPI, Pydantic v2, `pydantic-settings`, SQLAlchemy 2.0 (Async + `postgresql.JSONB`), `asyncpg`, Alembic, `pandas`, `numpy`, `openpyxl`, `google-genai` (Vertex AI Gemini 4 Hydrogen structured outputs via `VERTEX_MODEL_NAME`), `google-cloud-storage` (GCS Signed URLs v4), `google-cloud-tasks` & `google-auth` (Cloud Tasks dispatch & OIDC token verification)
 - **Frontend**: React 18+, TypeScript, Vite, Tailwind CSS, React Router
 
 **Storage**:
@@ -30,7 +30,7 @@ Implement the AI-assisted executive financial reporting advisor, multi-sheet hig
 **Project Type**: Full-stack serverless web application monorepo (`backend/` + `frontend/` + `specs/` + `sample_data/`)
 
 **Performance Goals**:
-- Executive report synthesis (`GET /api/v1/audits/{job_id}/executive-report`) `< 8 seconds` p95 via Vertex AI (`< 500ms` via deterministic fallback) and `< 150ms` p95 on idempotent cached reads (`SC-001`)
+- Executive report synthesis (`GET /api/v1/audits/{job_id}/executive-report`) `< 30 seconds` p95 via Vertex AI (`gemini-4-hydrogen`, `thinking_level=LOW`, `< 500ms` via deterministic fallback) and `< 150ms` p95 on idempotent cached reads (`SC-001`)
 - Highlighted multi-sheet Excel export (`GET /api/v1/audits/{job_id}/export`) `< 5 seconds` for 10,000 rows and `< 30 seconds` for 100,000 rows (`SC-003`)
 - Zero regression on existing status polling (`GET /api/v1/audits/{job_id}`, `< 10ms` p95 via deferred JSONB columns)
 
@@ -108,7 +108,7 @@ backend/
 │   │   ├── audit_service.py                                # Defers executive_report on status/list queries; retains upload_key on COMPLETED; integrates TaskDispatcher
 │   │   ├── storage_service.py                              # Adds export_key, LocalStorageProvider + concrete GCSStorageProvider with 15-min V4 Signed URLs
 │   │   ├── task_dispatcher.py                              # LocalTaskDispatcher (BackgroundTasks) + CloudTasksDispatcher (OIDC HTTP task) & OIDC verifier
-│   │   ├── executive_report_service.py                     # Deterministic exposure math, Vertex AI Gemini 2.5 Flash advisor (backoff + timeout), deterministic fallback, 1:1 reconciliation, DB caching
+│   │   ├── executive_report_service.py                     # Deterministic exposure math, Vertex AI advisor (backoff + timeout), deterministic fallback, 1:1 reconciliation, DB caching
 │   │   └── excel_exporter.py                               # 3-sheet OpenPyXL builder (KPI Dashboard, Highlighted Audited Data with Comment notes & '=cmd neutralization, Anomaly Findings Log)
 │   └── api/
 │       └── v1/
@@ -173,9 +173,9 @@ In compliance with `vertex-prompt-engineer` and Constitution Principle II:
       a CFO, Audit Committee, or External Auditor workpaper cover memo.
    ```
 2. **Inference Configuration**:
-   - `model = settings.VERTEX_MODEL_NAME` (`"gemini-2.5-flash"`)
-   - `temperature = 0.0`, `top_p = 0.95`, `max_output_tokens = 4096`
-   - `thinking_config = ThinkingConfig(thinking_budget=0)` when `"flash" in model.lower()` (else `None`)
+   - `model = settings.VERTEX_MODEL_NAME` (default `"gemini-4-hydrogen"`), `location = settings.GCP_LOCATION` (default `"global"`, or `"us"`/`"eu"` multi-region; `us-central1` does not serve Gemini 4 Hydrogen)
+   - `temperature = 0.0` (note: Gemini 4 Hydrogen ignores `temperature` and fixes it at `1.0`; deterministic Python reconciliation and `_validate_prose_numerals` enforce numerical accuracy), `top_p = 0.95`, `max_output_tokens = 8192` (giving ample headroom for `thinking_level=LOW` + structured JSON without `MAX_TOKENS` truncation)
+   - `thinking_config = ThinkingConfig(thinking_level=ThinkingLevel.LOW)` when `model.lower().startswith("gemini-4")` (Gemini 4 always thinks—default `HIGH`—and rejects `thinking_budget` and `MINIMAL` with HTTP 400; thinking tokens count toward `max_output_tokens`), `ThinkingConfig(thinking_budget=0)` for legacy `"flash"` models, else `None`
    - `response_mime_type = "application/json"`, `response_schema = LLMExecutiveSynthesis`
 
 ## GCP Infrastructure & Least-Privilege IAM Specification (`gcp-infra-iam-spec`)
@@ -188,7 +188,7 @@ In compliance with `gcp-infra-iam-spec` and Constitution Principles V & VI:
    - **GCS Bucket CORS Policy (`gs://${GCS_UPLOAD_BUCKET}`)**: Because browser `fetch()` follows the `307 Temporary Redirect` from `GET /api/v1/audits/{job_id}/export` across origins to `https://storage.googleapis.com/...` with `Origin: null` (per the Fetch Standard cross-origin redirect privacy rule), the GCS bucket MUST configure a CORS rule allowing `GET` and `HEAD` from `["*"]` (safe because GCS objects are private and accessed exclusively via cryptographic V4 Signed URLs) and exposing `["Content-Disposition", "Content-Length", "Content-Type"]`.
 2. **Least-Privilege IAM Bindings**:
    ```bash
-   # 1. Vertex AI invocation for Gemini 2.5 Flash executive synthesis
+   # 1. Vertex AI invocation for executive synthesis (VERTEX_MODEL_NAME)
    gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
      --member="serviceAccount:quantis-api-runner@${PROJECT_ID}.iam.gserviceaccount.com" \
      --role="roles/aiplatform.user"

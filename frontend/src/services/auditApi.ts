@@ -12,8 +12,9 @@ import { API_BASE_URL } from "../types/auth";
 const AUDITS_URL = `${API_BASE_URL}/api/v1/audits`;
 // A 25 MB upload on a slow connection takes far longer than a JSON call.
 const UPLOAD_TIMEOUT_MS = 120_000;
-// A generation may wait for the worker slot and retry Vertex AI three times (15 s each).
-const EXECUTIVE_REPORT_TIMEOUT_MS = 120_000;
+// A generation may wait for a report slot, then try Vertex AI three times (35 s each, plus
+// backoff): about 106.5 s before the deterministic fallback.
+const EXECUTIVE_REPORT_TIMEOUT_MS = 150_000;
 // The first export of a large audit re-reads the spreadsheet and builds the workbook.
 const EXPORT_TIMEOUT_MS = 120_000;
 // Long enough for every browser to have started reading the blob before it is released.

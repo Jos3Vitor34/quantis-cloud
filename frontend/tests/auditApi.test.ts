@@ -166,7 +166,7 @@ describe("audit query client", () => {
       });
     });
 
-    it("waits up to two minutes for a generation, which may retry Vertex AI", async () => {
+    it("waits up to 150 s for a generation, which may retry Vertex AI three times", async () => {
       vi.useFakeTimers();
       let signal: AbortSignal | null | undefined;
       fetchMock.mockImplementation(
@@ -180,7 +180,7 @@ describe("audit query client", () => {
       );
 
       const pending = getExecutiveReport("token-1", JOB_ID).catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(119_999);
+      await vi.advanceTimersByTimeAsync(149_999);
       expect(signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
 

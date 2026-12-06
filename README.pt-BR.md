@@ -51,7 +51,7 @@ O sistema se apoia em uma única regra: **todo número é calculado, nunca gerad
 | Camada | Responsabilidade | Pode alterar um valor? |
 | :--- | :--- | :--- |
 | **Motor determinístico** (Python) | Faz o parsing e a validação do arquivo, executa a Lei de Benford (χ²), as cercas IQR de Tukey, o Z-score modificado, a detecção de duplicidades exatas e por chave e as verificações de valores ausentes e de injeção de fórmulas; nos lotes, aplica as regras de outlier, duplicidade, números redondos, fracionamento abaixo de limite e descrição suspeita. Calcula contagens, severidades, exposição financeira e o score de risco do lote, de 0 a 100. | **Sim.** É a única fonte da verdade. |
-| **Enriquecimento generativo** (Vertex AI Gemini) | Redige a narrativa executiva, os padrões de risco, o plano de remediação e as explicações de cada achado a partir da saída do motor. Opcional (`VERTEX_AI_ENABLED`), temperatura 0, restrito por JSON Schema. | **Não.** Suas contagens são sobrescritas, e seu texto é rejeitado a menos que cada numeral passe pelo Numeric Consistency Guard. |
+| **Enriquecimento generativo** (Vertex AI Gemini) | Redige a narrativa executiva, os padrões de risco, o plano de remediação e as explicações de cada achado a partir da saída do motor. Opcional (`VERTEX_AI_ENABLED`), modelo padrão `gemini-4-hydrogen` (`thinking_level=LOW`), restrito por JSON Schema. O Gemini 4 fixa a temperatura de amostragem em 1,0, então o determinismo vem da reconciliação em Python e do guard de numerais, não do modelo. | **Não.** Suas contagens são sobrescritas, e seu texto é rejeitado a menos que cada numeral passe pelo Numeric Consistency Guard. |
 
 Se o Vertex AI estiver desativado, estourar o tempo limite, devolver uma saída malformada ou
 citar um valor que o motor não calculou, a API devolve o **relatório determinístico de
@@ -142,7 +142,7 @@ flowchart TD
     A["<b>1 · Ingestão e validação</b><br/>limites de tamanho por plano · magic bytes · proteção contra zip bomb no XLSX<br/>sanitização de cabeçalhos · detecção do delimitador do CSV<br/>gatilhos de fórmula = + - @ detectados e neutralizados"]
     B["<b>2 · Motor determinístico</b><br/>Lei de Benford χ² · IQR de Tukey · Z-score modificado<br/>duplicidades exatas e por chave · valores ausentes · injeção de fórmulas<br/>lotes: outliers · duplicidades · números redondos · fracionamento abaixo de limite<br/>→ achados, severidades, exposição, score de risco"]
     C{"Vertex AI<br/>ativado?"}
-    D["<b>3 · Enriquecimento com Vertex AI</b><br/>Gemini · temperatura 0 · response schema<br/>vê apenas os principais achados, payloads de fórmula retidos"]
+    D["<b>3 · Enriquecimento com Vertex AI</b><br/>gemini-4-hydrogen · response schema<br/>vê apenas os principais achados, payloads de fórmula retidos"]
     E{"<b>4 · Numeric Consistency Guard</b><br/>contagens e severidades reconciliadas<br/>todo numeral do texto<br/>confere com a verdade calculada?"}
     F["Relatório enriquecido por IA<br/>narrativa do modelo,<br/>valores do motor"]
     G["Relatório determinístico de fallback<br/>redigido pelo motor de regras"]
@@ -202,7 +202,7 @@ flowchart TD
 | Backend ([`backend/`](backend)) | Python 3.12, FastAPI, SQLAlchemy 2.0 (async, asyncpg), Alembic, Pydantic v2, PyJWT, `pwdlib[argon2]`, pandas, NumPy, openpyxl, `google-genai`, clientes do Google Cloud Storage e do Cloud Tasks |
 | Frontend ([`frontend/`](frontend)) | React 18, TypeScript (strict), Vite, Tailwind CSS v4, React Router, Vitest + React Testing Library |
 | Dados | PostgreSQL 16 (Docker Compose localmente, Neon em produção), migrações em [`backend/alembic/versions/`](backend/alembic/versions) |
-| Nuvem | Cloud Run, Cloud Tasks, Cloud Storage, Secret Manager, Artifact Registry, Vertex AI (modelo padrão `gemini-2.5-flash`, definido por `VERTEX_MODEL_NAME`) |
+| Nuvem | Cloud Run, Cloud Tasks, Cloud Storage, Secret Manager, Artifact Registry, Vertex AI (modelo padrão `gemini-4-hydrogen` em `global`, definido por `VERTEX_MODEL_NAME`) |
 | Entrega | GitHub Actions ([`ci.yml`](.github/workflows/ci.yml), [`cd.yml`](.github/workflows/cd.yml)), Workload Identity Federation, pre-commit (`gitleaks`, `ruff`) |
 | Dependências | [`backend/pyproject.toml`](backend/pyproject.toml) + [`backend/uv.lock`](backend/uv.lock); [`frontend/package.json`](frontend/package.json) + [`frontend/package-lock.json`](frontend/package-lock.json) |
 

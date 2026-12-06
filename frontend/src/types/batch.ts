@@ -72,7 +72,7 @@ export interface TransactionBatchEvaluationSummaryResponse {
   status: BatchEvaluationStatus;
   evaluation_mode: BatchEvaluationMode;
   is_fallback: boolean;
-  /** e.g. "gemini-2.5-flash" or "deterministic-fallback-v1". */
+  /** e.g. "gemini-4-hydrogen" or "deterministic-fallback-v1". */
   model_name: string;
   currency: string;
   total_transactions: number;

@@ -7,8 +7,9 @@ import type {
 } from "../types/batch";
 
 const BATCHES_URL = `${API_BASE_URL}/api/v1/batches`;
-// A synchronous evaluation may wait for a worker slot and retry Vertex AI three times (15 s each).
-const EVALUATION_TIMEOUT_MS = 120_000;
+// A synchronous evaluation may wait for a report slot, then try Vertex AI three times (35 s each,
+// plus backoff): about 106.5 s before the deterministic fallback.
+const EVALUATION_TIMEOUT_MS = 150_000;
 
 function authorized(accessToken: string): RequestInit {
   return { method: "GET", headers: { Authorization: `Bearer ${accessToken}` } };
