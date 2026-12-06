@@ -56,8 +56,6 @@ from app.services.executive_report_service import (
 # The service's own defaults, so the smoke test always exercises what production would run.
 MODEL = str(Settings.model_fields["VERTEX_MODEL_NAME"].default)
 DEFAULT_LOCATION = str(Settings.model_fields["GCP_LOCATION"].default)
-# SC-004: each attempt is bounded by the service's per-attempt Vertex AI timeout.
-LATENCY_LIMIT_SECONDS = float(Settings.model_fields["VERTEX_TIMEOUT_SECONDS"].default)
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 EXIT_CHECK_FAILED = 1
 EXIT_NOT_CONFIGURED = 2
@@ -380,8 +378,10 @@ def run(
         "single_attempt": len(attempts) == 1,
         "finish_reason_stop": bool(attempts) and all(reason == "STOP" for reason in reasons),
         "no_max_tokens": "MAX_TOKENS" not in reasons,
+        # SC-004: each attempt within the per-attempt timeout this run's client uses (the
+        # `Settings` default, or a VERTEX_TIMEOUT_SECONDS environment variable).
         "latency_under_limit": bool(attempts)
-        and all(a["seconds"] < LATENCY_LIMIT_SECONDS for a in attempts),
+        and all(a["seconds"] < settings.VERTEX_TIMEOUT_SECONDS for a in attempts),
         "reconciled_cleanly": assessment.evaluation_mode == "INTELLIGENT",
     }
     return result
