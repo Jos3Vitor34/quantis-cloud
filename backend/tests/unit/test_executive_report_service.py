@@ -1392,7 +1392,8 @@ def test_a_full_report_slot_times_out_with_its_own_timeout_error() -> None:
         async with service.report_worker_slot(), service.report_worker_slot():
             started = loop.time()
             try:
-                async with service.report_worker_slot(timeout=0.05):
+                # The 5 s guard turns a wait that ignores its timeout into a failure, not a hang.
+                async with asyncio.timeout(5), service.report_worker_slot(timeout=0.05):
                     raise AssertionError("a third slot must not be granted")
             except TimeoutError as error:
                 return type(error), loop.time() - started
@@ -1410,7 +1411,7 @@ def test_a_timed_out_wait_leaks_no_slot() -> None:
         async with service.report_worker_slot(), service.report_worker_slot():
             for _ in range(3):
                 with pytest.raises(service.ReportSlotTimeoutError):
-                    async with service.report_worker_slot(timeout=0.01):
+                    async with asyncio.timeout(5), service.report_worker_slot(timeout=0.01):
                         pass
         granted = 0
         async with asyncio.timeout(1):

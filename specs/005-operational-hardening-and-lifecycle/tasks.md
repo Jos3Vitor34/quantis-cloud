@@ -32,8 +32,8 @@
 
 ## Phase 4: US3 — Synchronous Batch Timeout Protection (P1)
 
-- [ ] T012 [US3] Write failing backend unit/integration tests in `backend/tests/integration/test_batch_endpoints.py` verifying that when all `report_worker_slot()` permits are held beyond `SYNC_BATCH_SLOT_TIMEOUT_SECONDS`, `POST /api/v1/batches` with `sync=true` returns `429 BATCH_EVALUATION_RATE_LIMITED` with `Retry-After: 5` and persists zero new batch rows.
-- [ ] T013 [US3] Add optional `timeout: float | None = None` to `report_worker_slot()` in `backend/app/services/executive_report_service.py` and enforce `settings.SYNC_BATCH_SLOT_TIMEOUT_SECONDS` in `create_batch_evaluation` (`backend/app/services/batch_anomaly_service.py`) before committing a row for `sync=true` calls.
+- [x] T012 [US3] Write failing backend unit/integration tests in `backend/tests/integration/test_batch_endpoints.py` verifying that when all `report_worker_slot()` permits are held beyond `SYNC_BATCH_SLOT_TIMEOUT_SECONDS`, `POST /api/v1/batches` with `sync=true` returns `429 BATCH_EVALUATION_RATE_LIMITED` with `Retry-After: 5` and persists zero new batch rows.
+- [x] T013 [US3] Add optional `timeout: float | None = None` to `report_worker_slot()` in `backend/app/services/executive_report_service.py` and enforce `settings.SYNC_BATCH_SLOT_TIMEOUT_SECONDS` in `create_batch_evaluation` (`backend/app/services/batch_anomaly_service.py`) before committing a row for `sync=true` calls.
 - [ ] T014 [US3] Update failing frontend tests in `frontend/tests/WorkspaceBatchAnomalyFlow.test.tsx` and update `frontend/src/components/BatchAnomalyPanel.tsx` so "Evaluate in the background" (`sync=false`) is checked by default while remaining toggleable.
 
 ---
