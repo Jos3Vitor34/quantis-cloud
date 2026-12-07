@@ -263,6 +263,9 @@ npm run lint
 npx tsc --noEmit
 npx vitest run
 npm run build
+
+# Ponta a ponta (de frontend/; requer a API em 127.0.0.1:8000 e a imagem web em localhost:5173)
+npm run test:e2e
 ```
 
 O harness de testes cria e remove seu próprio banco `quantis_test` a cada execução, portanto

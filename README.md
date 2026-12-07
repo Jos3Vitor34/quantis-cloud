@@ -256,6 +256,9 @@ npm run lint
 npx tsc --noEmit
 npx vitest run
 npm run build
+
+# End-to-end (from frontend/; needs the API on 127.0.0.1:8000 and the web image on localhost:5173)
+npm run test:e2e
 ```
 
 The test harness creates and drops its own `quantis_test` database on each run, so do not run
