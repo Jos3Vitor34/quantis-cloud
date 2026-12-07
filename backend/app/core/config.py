@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     LOCAL_STORAGE_RETENTION_HOURS: int = Field(default=24, gt=0)
     # How long a sync=true batch may wait for a report worker slot before it gets a 429.
     SYNC_BATCH_SLOT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
+    # Proxies that append to X-Forwarded-For in front of the app (Cloud Run's front end: 1).
+    TRUSTED_PROXY_HOPS: int = Field(default=1, ge=1, le=10)
 
     @model_validator(mode="after")
     def demo_caps_do_not_exceed_standard_caps(self) -> Self:

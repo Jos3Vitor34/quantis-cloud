@@ -95,12 +95,16 @@ def hash_client_ip(ip: str, *, secret: str) -> str:
 
 
 def resolve_client_ip(request: Request) -> str:
-    # Behind Cloud Run the socket peer is the Google front end, so the client is the first
-    # X-Forwarded-For hop. Locally that header is client-controlled and must be ignored.
-    if get_settings().ENV != "local":
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
+    # Behind Cloud Run the socket peer is the Google front end. It keeps whatever
+    # X-Forwarded-For the client sent and appends the address it observed, so only the entries
+    # added by trusted proxies, counted from the right, can be believed. Locally the whole
+    # header is client-controlled and is ignored.
+    settings = get_settings()
+    if settings.ENV != "local":
+        forwarded = request.headers.get("x-forwarded-for", "")
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        if len(hops) >= settings.TRUSTED_PROXY_HOPS:
+            return hops[-settings.TRUSTED_PROXY_HOPS]
     return request.client.host if request.client else UNKNOWN_CLIENT
 
 
