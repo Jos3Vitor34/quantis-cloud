@@ -14,10 +14,10 @@
 
 ## Phase 2: US1 — Serverless Lifecycle Maintenance Sweep (P1)
 
-- [ ] T004 [US1] Write failing unit tests in `backend/tests/unit/test_maintenance_service.py` (DB-free) covering `LocalStorageProvider` age-based sweep (`*.part` > 1h, artifacts > `LOCAL_STORAGE_RETENTION_HOURS`, fresh files preserved, non-local providers returning `0`).
-- [ ] T005 [US1] Write failing integration tests in `backend/tests/integration/test_maintenance_endpoints.py` covering OIDC auth rejection (`401 AUTH_TOKEN_INVALID`), stranded `AuditJob` recovery (`PENDING`/`PROCESSING` > cutoff -> `FAILED` + upload deleted; fresh/completed untouched), stranded `TransactionBatchEvaluation` recovery (`QUEUED`/`RUNNING` > cutoff -> `FAILED` + `.batch.json` deleted), expired demo user pruning (`is_demo=true` > 2h cascaded; standard users, fresh demo users, and `is_sample=true` rows preserved), stale `RefreshToken` pruning (> 7d expired or revoked; active preserved), and idempotency on back-to-back calls.
-- [ ] T006 [US1] Implement `run_maintenance_sweep` in `backend/app/services/maintenance_service.py` to turn T004 and T005 Green.
-- [ ] T007 [US1] Implement `POST /api/v1/internal/maintenance/sweep` (`runMaintenanceSweep`, OIDC-protected via `verify_cloud_tasks_oidc_token`) in `backend/app/api/v1/endpoints/maintenance.py` and mount it in `backend/app/api/v1/router.py`.
+- [x] T004 [US1] Write failing unit tests in `backend/tests/unit/test_maintenance_service.py` (DB-free) covering `LocalStorageProvider` age-based sweep (`*.part` > 1h, artifacts > `LOCAL_STORAGE_RETENTION_HOURS`, fresh files preserved, non-local providers returning `0`).
+- [x] T005 [US1] Write failing integration tests in `backend/tests/integration/test_maintenance_endpoints.py` covering OIDC auth rejection (`401 AUTH_TOKEN_INVALID`), stranded `AuditJob` recovery (`PENDING`/`PROCESSING` > cutoff -> `FAILED` + upload deleted; fresh/completed untouched), stranded `TransactionBatchEvaluation` recovery (`QUEUED`/`RUNNING` > cutoff -> `FAILED` + `.batch.json` deleted), expired demo user pruning (`is_demo=true` > 2h cascaded; standard users, fresh demo users, and `is_sample=true` rows preserved), stale `RefreshToken` pruning (> 7d expired or revoked; active preserved), and idempotency on back-to-back calls.
+- [x] T006 [US1] Implement `run_maintenance_sweep` in `backend/app/services/maintenance_service.py` to turn T004 and T005 Green.
+- [x] T007 [US1] Implement `POST /api/v1/internal/maintenance/sweep` (`runMaintenanceSweep`, OIDC-protected via `verify_cloud_tasks_oidc_token`) in `backend/app/api/v1/endpoints/maintenance.py` and mount it in `backend/app/api/v1/router.py`.
 
 ---
 
