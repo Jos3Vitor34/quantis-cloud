@@ -514,3 +514,41 @@ def test_backend_coverage_has_a_floor_of_93_percent() -> None:
     )
 
     assert pyproject["tool"]["coverage"]["report"]["fail_under"] == 93
+
+
+# --- Polish P5: the end-to-end job ----------------------------------------------------------
+
+
+def test_ci_e2e_job_runs_playwright_against_the_built_web_image() -> None:
+    e2e = workflow("ci.yml")["jobs"]["e2e"]
+    lines = job_commands(e2e)
+
+    postgres = e2e["services"]["postgres"]
+    assert postgres["image"] == "postgres:16-alpine"
+    assert postgres["ports"] == ["127.0.0.1:5432:5432"]
+    assert e2e["env"]["ENV"] == "local"
+    assert "@127.0.0.1:5432/" in e2e["env"]["DATABASE_URL"]
+    # Deterministic: the rules engine only, never a live model call.
+    assert str(e2e["env"]["VERTEX_AI_ENABLED"]).lower() == "false"
+    assert any("JWT_SECRET_KEY=$(openssl rand -hex 32)" in c for c in lines)
+
+    order = [
+        position(lines, fragment)
+        for fragment in (
+            "uv sync --frozen --extra dev",
+            "alembic upgrade head",
+            "uvicorn app.main:app --host 127.0.0.1 --port 8000",
+            "docker build --build-arg VITE_API_BASE_URL=http://127.0.0.1:8000",
+            "docker run --detach --publish 5173:8080",
+            "http://127.0.0.1:8000/api/v1/health",
+            "http://localhost:5173/",
+            "npm ci",
+            "npx playwright install --with-deps chromium",
+            "npm run test:e2e",
+        )
+    ]
+    assert order == sorted(order)
+    assert len(set(order)) == len(order)
+    waits = [c for c in lines if c.startswith("curl")]
+    assert len(waits) == 2
+    assert all("--fail" in c and "--retry" in c for c in waits)
