@@ -137,12 +137,16 @@ async def add_batch(
     upload_dir: Path | None = None,
     completed_at: datetime | None = None,
 ) -> TransactionBatchEvaluation:
+    # One INSERT: a later UPDATE would run `onupdate` and make the row look fresh.
+    batch_id = uuid.uuid4()
     batch = TransactionBatchEvaluation(
+        id=batch_id,
         user_id=None if user is None else user.id,
         is_sample=user is None,
         batch_name="Nightly_Wires",
         status=status,
         total_transactions=3,
+        storage_key=None if upload_dir is None else batch_key(batch_id),
         created_at=updated_at,
         updated_at=updated_at,
         completed_at=completed_at,
@@ -150,10 +154,7 @@ async def add_batch(
     session.add(batch)
     await session.flush()
     if upload_dir is not None:
-        key = batch_key(batch.id)
-        batch.storage_key = key
-        (upload_dir / key).write_bytes(b'{"transactions": []}')
-        await session.flush()
+        (upload_dir / batch_key(batch_id)).write_bytes(b'{"transactions": []}')
     return batch
 
 
