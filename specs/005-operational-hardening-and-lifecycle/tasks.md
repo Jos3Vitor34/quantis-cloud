@@ -6,9 +6,9 @@
 
 ## Phase 1: Foundational Configuration & Schemas
 
-- [ ] T001 Add Feature 005 operational settings to `backend/app/core/config.py` and `.env.example` (`STALE_AUDIT_JOB_TIMEOUT_MINUTES=30`, `STALE_BATCH_EVALUATION_TIMEOUT_MINUTES=15`, `DEMO_USER_RETENTION_HOURS=2`, `REFRESH_TOKEN_RETENTION_DAYS=7`, `LOCAL_STORAGE_RETENTION_HOURS=24`, `SYNC_BATCH_SLOT_TIMEOUT_SECONDS=15.0`, all strictly positive) and update `backend/tests/unit/test_config.py`.
-- [ ] T002 [P] Add Pydantic v2 `AuditExportSignedUrlResponse` (`download_url`, `expires_at`, `filename`) to `backend/app/schemas/audit.py` and `MaintenanceSweepResponse` (`recovered_audit_jobs`, `recovered_batch_evaluations`, `deleted_demo_users`, `deleted_refresh_tokens`, `deleted_local_files`, `executed_at`) to `backend/app/schemas/maintenance.py` with strict schema parity unit tests.
-- [ ] T003 [P] Add TypeScript `AuditExportSignedUrlResponse` interface to `frontend/src/types/audit.ts` mirroring `specs/openapi.yaml`.
+- [x] T001 Add Feature 005 operational settings to `backend/app/core/config.py` and `.env.example` (`STALE_AUDIT_JOB_TIMEOUT_MINUTES=30`, `STALE_BATCH_EVALUATION_TIMEOUT_MINUTES=15`, `DEMO_USER_RETENTION_HOURS=2`, `REFRESH_TOKEN_RETENTION_DAYS=7`, `LOCAL_STORAGE_RETENTION_HOURS=24`, `SYNC_BATCH_SLOT_TIMEOUT_SECONDS=15.0`, all strictly positive) and update `backend/tests/unit/test_config.py`.
+- [x] T002 [P] Add Pydantic v2 `AuditExportSignedUrlResponse` (`download_url`, `expires_at`, `filename`) to `backend/app/schemas/audit.py` and `MaintenanceSweepResponse` (`recovered_audit_jobs`, `recovered_batch_evaluations`, `deleted_demo_users`, `deleted_refresh_tokens`, `deleted_local_files`, `executed_at`) to `backend/app/schemas/maintenance.py` with strict schema parity unit tests.
+- [x] T003 [P] Add TypeScript `AuditExportSignedUrlResponse` interface to `frontend/src/types/audit.ts` mirroring `specs/openapi.yaml`.
 
 ---
 
