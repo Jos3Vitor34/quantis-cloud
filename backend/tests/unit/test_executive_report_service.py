@@ -1335,6 +1335,44 @@ def test_numbers_inside_a_withheld_formula_payload_are_not_allowed() -> None:
         reconcile(grounded_payload(summary_text="The payload calls port 31337."), ctx)
 
 
+def withheld_formula_context(length: int) -> ReportContext:
+    head, tail = '=HYPERLINK("http://x.test/', '","pay")'
+    payload = head + "q" * (length - len(head) - len(tail)) + tail
+    assert len(payload) == length
+    return context(
+        summary([column("memo", "CATEGORICAL")], by_type={"FORMULA_INJECTION": 1}),
+        [
+            finding(
+                "FORMULA_INJECTION",
+                row_index=61,
+                column_name="memo",
+                severity="CRITICAL",
+                observed_value=payload,
+            )
+        ],
+    )
+
+
+def test_the_withheld_payloads_length_is_a_figure_the_prompt_showed() -> None:
+    ctx = withheld_formula_context(74)
+    text = "Row 61 holds a 74-character formula payload in the memo column."
+    assert "withheld: 74 characters" in build_advisor_prompt(
+        ctx, FinancialExposure(0.0, "USD", None)
+    )
+
+    report = reconcile(grounded_payload(summary_text=text), ctx)
+
+    assert report.executive_summary == text
+
+
+def test_a_length_the_prompt_never_showed_is_still_refused() -> None:
+    ctx = withheld_formula_context(74)
+    text = "Row 61 holds a 75-character formula payload in the memo column."
+
+    with pytest.raises(AdvisorUnavailableError, match="'75'"):
+        reconcile(grounded_payload(summary_text=text), ctx)
+
+
 def test_findings_beyond_the_prompt_limit_do_not_widen_the_allow_list() -> None:
     limit = service.PROMPT_FINDINGS_LIMIT
     findings = [outlier(1000 + i, 500.0 + i) for i in range(limit + 1)]
