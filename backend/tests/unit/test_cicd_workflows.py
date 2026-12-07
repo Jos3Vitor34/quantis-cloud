@@ -558,6 +558,21 @@ def test_dependabot_leaves_planned_frontend_majors_to_a_manual_upgrade() -> None
         } in ignores, name
 
 
+def test_pre_commit_ruff_rev_is_the_ruff_pinned_for_ci() -> None:
+    # Dependabot bumps the dev dependency; the hook must lint with the same ruff, or a commit
+    # that passes the hook fails CI (or the reverse).
+    pyproject = tomllib.loads(
+        (REPO_ROOT / "backend" / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    (pin,) = [
+        d for d in pyproject["project"]["optional-dependencies"]["dev"] if d.startswith("ruff==")
+    ]
+    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
+    (hook,) = [r for r in config["repos"] if r["repo"].endswith("/ruff-pre-commit")]
+
+    assert hook["rev"] == "v" + pin.removeprefix("ruff==")
+
+
 def test_backend_coverage_has_a_floor_of_93_percent() -> None:
     pyproject = tomllib.loads(
         (REPO_ROOT / "backend" / "pyproject.toml").read_text(encoding="utf-8")

@@ -40,7 +40,7 @@ dev = [
     # Coverage for the CI gate (`pytest --cov=app`).
     "pytest-cov>=6.0,<7",
     # Keep in lockstep with the ruff rev in .pre-commit-config.yaml.
-    "ruff==0.17.3",
+    "ruff==0.17.6",
     "mypy>=2.4,<3",
     # Contract tests validate live responses against specs/openapi.yaml.
     "jsonschema>=4.23,<5",
