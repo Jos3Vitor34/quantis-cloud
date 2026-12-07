@@ -138,3 +138,23 @@ async def test_seeding_is_a_read_when_every_sample_is_present(
 
     assert statements
     assert all(s.lstrip().upper().startswith("SELECT") for s in statements), statements
+
+
+async def test_a_stale_sample_reinserted_beside_current_ones_is_removed(
+    db_session: AsyncSession,
+) -> None:
+    # After a rollback, the previous revision re-inserts its unversioned samples while the
+    # current ones are still present; the next seeding by the current code removes them.
+    await demo_seed.ensure_demo_sample_audits(db_session)
+    await batch_anomaly_service.ensure_demo_sample_batches(db_session)
+    old_audit = await insert_old_sample_audit(db_session)
+    old_batch = await insert_old_sample_batch(db_session)
+
+    await demo_seed.ensure_demo_sample_audits(db_session)
+    await batch_anomaly_service.ensure_demo_sample_batches(db_session)
+
+    assert await count(db_session, AuditJob, AuditJob.id == old_audit) == 0
+    evaluations = TransactionBatchEvaluation
+    assert await count(db_session, evaluations, evaluations.id == old_batch) == 0
+    assert await count(db_session, AuditJob, AuditJob.is_sample.is_(True)) == 2
+    assert await count(db_session, evaluations, evaluations.is_sample.is_(True)) == 2

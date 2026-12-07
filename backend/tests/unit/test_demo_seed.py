@@ -109,3 +109,19 @@ def test_the_payables_workbook_records_fixed_document_times() -> None:
     created = demo_seed.SAMPLE_AUDITS[0].created_at.strftime("%Y-%m-%dT%H:%M:%SZ")
     assert f">{created}</dcterms:created>" in core
     assert f">{created}</dcterms:modified>" in core
+
+
+def test_the_payables_workbook_is_stored_uncompressed() -> None:
+    # Its length is persisted (file_size_bytes); deflate output depends on the zlib build.
+    with zipfile.ZipFile(io.BytesIO(demo_seed.build_payables_ledger())) as archive:
+        assert {info.compress_type for info in archive.infolist()} == {zipfile.ZIP_STORED}
+
+
+def test_the_fingerprint_ignores_float_noise_inside_text() -> None:
+    noisy = [{"expected_or_threshold": "Within [-5291.86125, 10595.228749999998]"}]
+    clean = [{"expected_or_threshold": "Within [-5291.86125, 10595.22875]"}]
+
+    assert demo_seed.fingerprint_rows(noisy) == demo_seed.fingerprint_rows(clean)
+    assert demo_seed.fingerprint_rows(clean) != demo_seed.fingerprint_rows(
+        [{"expected_or_threshold": "Within [-5291.86125, 10595.3]"}]
+    )

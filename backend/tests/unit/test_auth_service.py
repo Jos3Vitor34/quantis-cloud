@@ -331,6 +331,16 @@ def test_on_cloud_run_without_a_forwarded_header_the_socket_address_is_used(
     assert resolve_client_ip(make_request(("10.0.0.1", 5000))) == "10.0.0.1"
 
 
+def test_repeated_forwarded_headers_are_read_as_one_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A client may send its own X-Forwarded-For lines; the front end's entry is still last.
+    monkeypatch.setenv("ENV", "production")
+    get_settings.cache_clear()
+    headers = [(b"x-forwarded-for", b"10.9.9.9"), (b"x-forwarded-for", b"198.51.100.9")]
+    request = Request({"type": "http", "headers": headers, "client": ("10.0.0.1", 5000)})
+
+    assert resolve_client_ip(request) == "198.51.100.9"
+
+
 def test_a_request_without_a_client_address_maps_to_a_shared_bucket() -> None:
     assert resolve_client_ip(make_request(None)) == "unknown"
 
