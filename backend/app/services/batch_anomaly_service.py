@@ -1310,12 +1310,18 @@ def sample_fingerprint() -> str:
 
 async def ensure_demo_sample_batches(session: AsyncSession) -> None:
     """Insert the two read-only sample batches unless both are present; safe concurrently."""
-    present = await session.scalar(
-        select(func.count())
-        .select_from(TransactionBatchEvaluation)
-        .where(TransactionBatchEvaluation.id.in_(SAMPLE_BATCH_IDS))
-    )
-    if present == len(SAMPLE_BATCH_IDS):
+    # Also seeds when a sample of another seed version is present (see demo_seed).
+    current, samples = (
+        await session.execute(
+            select(
+                func.count().filter(TransactionBatchEvaluation.id.in_(SAMPLE_BATCH_IDS)),
+                func.count(),
+            )
+            .select_from(TransactionBatchEvaluation)
+            .where(TransactionBatchEvaluation.is_sample.is_(True))
+        )
+    ).one()
+    if current == samples == len(SAMPLE_BATCH_IDS):
         return
     rows = await asyncio.to_thread(_sample_rows)
     # Samples of an older seed version go in the same transaction (their findings cascade).

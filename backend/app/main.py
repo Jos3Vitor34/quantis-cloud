@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -92,7 +93,22 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     await get_engine().dispose()
 
 
+def _configure_app_logging() -> None:
+    """INFO and above from the `app.*` loggers to stderr, which Cloud Run ships to Logging.
+
+    uvicorn configures only its own loggers, so without this the root's WARNING level drops
+    every INFO record (the maintenance sweep's counters among them). Idempotent.
+    """
+    logger = logging.getLogger("app")
+    logger.setLevel(logging.INFO)
+    if not any(isinstance(handler, logging.StreamHandler) for handler in logger.handlers):
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        logger.addHandler(handler)
+
+
 def create_app() -> FastAPI:
+    _configure_app_logging()
     settings = get_settings()
     app = FastAPI(title="Quantis Cloud API", version="0.1.0", lifespan=_lifespan)
     # Per-app (not module-level) state, so every app instance and every test owns its budget.

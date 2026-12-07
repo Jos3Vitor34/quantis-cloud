@@ -101,7 +101,8 @@ def resolve_client_ip(request: Request) -> str:
     # header is client-controlled and is ignored.
     settings = get_settings()
     if settings.ENV != "local":
-        forwarded = request.headers.get("x-forwarded-for", "")
+        # Every header line counts: a client may send its own lines before the appended one.
+        forwarded = ",".join(request.headers.getlist("x-forwarded-for"))
         hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
         if len(hops) >= settings.TRUSTED_PROXY_HOPS:
             return hops[-settings.TRUSTED_PROXY_HOPS]

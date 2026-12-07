@@ -1854,7 +1854,7 @@ def test_sample_batch_ids_are_uuid5_of_the_seed_version_and_name() -> None:
 
 
 # Re-pin only together with a SAMPLE_SEED_VERSION bump (see test_demo_seed.py).
-SAMPLE_BATCHES_FINGERPRINT = "9f3225884a55edee44df14fbbaf38fbb26fe5c72e7e34add3ec0b327c7b33474"
+SAMPLE_BATCHES_FINGERPRINT = "eabc8767f7f02dd8e7facefa26bdf47a8bcb85a7ae001c54e60159688213126e"
 
 
 def test_sample_batch_fingerprint_is_pinned() -> None:

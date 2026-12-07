@@ -43,7 +43,7 @@ def test_sample_ids_are_uuid5_of_the_seed_version_and_filename() -> None:
 
 # Re-pin only together with a SAMPLE_SEED_VERSION bump: the new ids make every database replace
 # its stored copy of the samples on the next demo read.
-SAMPLE_AUDITS_FINGERPRINT = "8a69efcacccde54de3246deba7e2f5d070375c433b847e07cb2553198f43b02d"
+SAMPLE_AUDITS_FINGERPRINT = "37d2713ce01830387984b9784cfb887f2b85a1f4e30c428e6f412cd21d83d909"
 
 
 def test_sample_fingerprint_is_pinned() -> None:

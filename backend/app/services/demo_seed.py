@@ -18,6 +18,7 @@ import hashlib
 import io
 import json
 import random
+import re
 import uuid
 import zipfile
 from collections.abc import Callable, Sequence
@@ -156,11 +157,12 @@ def build_payables_ledger() -> bytes:
     for row in _payables_rows():
         sheet.append(row)
     # `Workbook.save` stamps the current time into docProps/core.xml, which changes the file
-    # size from run to run. Writing through ExcelWriter keeps the sample's own timestamp.
+    # size from run to run. Writing through ExcelWriter keeps the sample's own timestamp, and
+    # storing the parts uncompressed keeps the size independent of the zlib build.
     stamp = _PAYABLES_CREATED_AT.replace(tzinfo=None)
     workbook.properties.created = workbook.properties.modified = stamp
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED, allowZip64=True) as archive:
         ExcelWriter(workbook, archive).save()
     return buffer.getvalue()
 
@@ -319,10 +321,19 @@ def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
     return tuple(seeded)
 
 
+_DECIMAL_IN_TEXT = re.compile(r"-?\d+\.\d+(?:e[-+]?\d+)?")
+
+
 def _rounded(value: Any) -> Any:
-    """Floats to 9 decimals, recursively, so the fingerprint is the same on every platform."""
+    """Floats to 9 decimals, recursively, so the fingerprint is the same on every platform.
+
+    Decimals written inside text (thresholds such as "10595.228749999998") get the same
+    treatment, so float noise of a numpy build does not change the fingerprint.
+    """
     if isinstance(value, float):
         return round(value, 9)
+    if isinstance(value, str):
+        return _DECIMAL_IN_TEXT.sub(lambda match: repr(round(float(match[0]), 9)), value)
     if isinstance(value, dict):
         return {key: _rounded(item) for key, item in value.items()}
     if isinstance(value, list | tuple):
@@ -344,13 +355,18 @@ def sample_fingerprint() -> str:
 async def ensure_demo_sample_audits(session: AsyncSession) -> None:
     """Insert the sample audits unless they are all present already; safe to call concurrently.
 
-    The usual path is one primary-key count. A job and its anomalies are committed together,
-    so a present job always has its findings.
+    The usual path is one count. A job and its anomalies are committed together, so a present
+    job always has its findings. Seeding also runs when a sample of another seed version is
+    present (an older revision re-inserted it during a rollback or traffic shift).
     """
-    present = await session.scalar(
-        select(func.count()).select_from(AuditJob).where(AuditJob.id.in_(SAMPLE_JOB_IDS))
-    )
-    if present == len(SAMPLE_JOB_IDS):
+    current, samples = (
+        await session.execute(
+            select(func.count().filter(AuditJob.id.in_(SAMPLE_JOB_IDS)), func.count())
+            .select_from(AuditJob)
+            .where(AuditJob.is_sample.is_(True))
+        )
+    ).one()
+    if current == samples == len(SAMPLE_JOB_IDS):
         return
     # Building the spreadsheets and auditing them is CPU work: keep it off the event loop.
     rows = await asyncio.to_thread(_sample_rows)
