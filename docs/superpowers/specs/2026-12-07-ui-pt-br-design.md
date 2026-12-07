@@ -131,6 +131,9 @@ covers code, tests, commits and comments; Portuguese UI copy is product content,
 8. **Portuguese 422 on any screen**: the generic Portuguese sentence, then "Detalhe:" and the server's English
    `detail`, so the visitor can still see what failed.
 
+9. **`useI18n()` outside the provider returns English** (the context's default value, with a no-op
+   `setLocale`) instead of throwing: existing tests render components in isolation and must not change.
+
 ## Left to the builder
 
 Exact dictionary keys and grouping, the wording of each Portuguese string within the terminology above, commit
