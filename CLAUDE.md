@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-12-07 (polish group 1 on `feat/006-polish`, see §6; features 001–005 complete and APPROVED by `agy`, 005 on 2026-12-07; Feature 005 merged to `main` by PR #5 (`f65eecd`), deployed by CD, and its Cloud Scheduler sweep is live; the code default model is `gemini-4-hydrogen`, and production has used it since 2026-12-07 (PRs #3 and #4), see §6). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-12-07 (polish group 1 and the pt-BR interface on `feat/006-polish`, see §6; features 001–005 complete and APPROVED by `agy`, 005 on 2026-12-07; Feature 005 merged to `main` by PR #5 (`f65eecd`), deployed by CD, and its Cloud Scheduler sweep is live; the code default model is `gemini-4-hydrogen`, and production has used it since 2026-12-07 (PRs #3 and #4), see §6). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -59,6 +59,14 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
   - Verify: zero horizontal scroll at 390px, correct input focus/tab order, and `ErrorResponse` envelope rendering under failure states.
 
 ## 6. Current Project State (as of 2026-12-07)
+
+**pt-BR interface (branch `feat/006-polish`; user-directed, no `tasks.md`; design `docs/superpowers/specs/2026-12-07-ui-pt-br-design.md`, plan `docs/superpowers/plans/2026-12-07-ui-pt-br.md`). Implemented 2026-12-07 (`8d3f76b`..`044fd72`), not yet merged or reviewed by `agy`.**
+- `frontend/src/i18n/`: `en.ts` (the source of `Messages = typeof en`), `ptBR.ts` (`Messages`, so a missing key fails `tsc`), `messages.ts` (`Locale = "en" | "pt-BR"`), `locale.ts` (`detectLocale(stored, navigator.languages)`: a valid stored choice wins, else a `pt*` first language gives `pt-BR`; `localStorage["quantis.locale"]`, written only by the switch, storage errors swallowed), `format.ts` (`formattersFor(locale)`: count, decimal, amount, percent, currency, date (UTC), localDate, generatedAt; English reproduces the old `en-US` / `en-GB` output byte for byte; pt-BR shows `US$`), `I18nProvider.tsx` (mounted in `App`, mirrors `<html lang>`; outside a provider `useI18n()` is English, so isolated component tests are unchanged).
+- `components/LanguageSwitch.tsx`: EN / PT segmented control (`role="group"` "Language"/"Idioma", `aria-pressed`, names "English" / "Português (Brasil)") on the sign-in, registration and workspace pages; the workspace header row wraps at 390 px.
+- Errors are stored as data and worded at render time: `ApiError.kind` (`network`, `timeout`, `unexpected`, `malformed_export`, `session_ended`), `describeError(error, messages = en)` (pt words all 17 codes; a pt 422 adds "Detalhe:" and the server's English detail), keyed `FieldMessage`s in `validation/auth.ts`.
+- Backend content (narratives, explanations, flags, sample and file names, `observed_value`) stays English, as does the example batch JSON.
+- Tests: `i18nLocale`, `i18nFormat`, `I18nProvider`, `LanguageSwitch`, `describeErrorPtBR`, `AuthPagesPtBR`, `WorkspacePtBR`, `AuditDetailPtBR`, `BatchPanelPtBR`, `i18nCompleteness` (same keys, every leaf translated, no English sentinel in a Portuguese workspace render; mutation-checked), helpers in `tests/i18nTestUtils.tsx`; `tests/setup.ts` clears storage and `<html lang>`. The e2e journey switches to Portuguese at 390 px and reloads.
+- Gates: 466 vitest tests (30 files; 382 before, none edited), eslint and tsc clean; e2e 1 passed against the rebuilt nginx image. The backend was not touched.
 
 **Polish group 1 (branch `feat/006-polish` from `main` at `fa63cca`; user-directed, no `tasks.md`; design `docs/superpowers/specs/2026-12-07-polish-group1-design.md`, approved by `agy` before implementation with five notes; plan `docs/superpowers/plans/2026-12-07-polish-group1.md`). Implemented 2026-12-07 (`bcb3b64`..`d0e6a39`), not yet merged; `agy` does the final sign-off and syncs `GEMINI.md`.**
 - **P1** `resolve_client_ip` reads `X-Forwarded-For` from the right: Cloud Run keeps the client's header and appends the observed address, so the old first-hop read let any client reset every rate limit. `TRUSTED_PROXY_HOPS` (default 1, 1–10; `.env.example`) counts the believable entries; blanks are dropped; fewer entries than hops → socket peer. `ENV=local` still ignores the header.
@@ -660,6 +668,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
+- *pt-BR interface, for `agy`*: the Constitution's English mandate covers code, tests, commits and comments; the Portuguese UI copy in `frontend/src/i18n/ptBR.ts` is product content and needs ratifying (terminology: achado, anomalia, exposição financeira, valor atípico, Lei de Benford, lote, sinalizado). The `description` / Open Graph tags stay English (crawlers read static HTML).
 - *Feature 005* (builder's choices; `agy`'s verdict of 2026-12-07 ratified the paths, the empty `<v>` keyed on `t="str"` (now in `specs/domain.md`), command words read outside string literals while `|`, `[`, URIs, UNC paths and function names stay raw, the new identifier tokens also making inferred keys, and the physical row cap failing in the worker). Still noted, not ruled on one by one:
   - **Sweep scope.** The local sweep deletes only the app's own keys and `*.part` files; batch recovery also clears `storage_key`; files of deleted demo users are left to the local sweep / GCS lifecycle rule.
   - **Frontend URL check.** `downloadAuditExport` accepts only `https:` / `http:` `download_url`s (no `javascript:`), and a non-empty filename.
