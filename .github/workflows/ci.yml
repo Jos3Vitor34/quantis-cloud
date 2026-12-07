@@ -4,7 +4,10 @@ name: CI
 on:
   pull_request:
     branches: [main]
+  # Only main: a branch with a pull request is checked by the pull_request run, and CD follows
+  # the push run on main.
   push:
+    branches: [main]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
