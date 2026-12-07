@@ -23,8 +23,8 @@
 
 ## Phase 3: US2 — Production Export Delivery via JSON Signed URL (P1)
 
-- [ ] T008 [US2] Update/add failing backend integration tests in `backend/tests/integration/test_reporting_and_export_endpoints.py` verifying that `SigningStorage` returns `200 OK` with `application/json` (`AuditExportSignedUrlResponse`: `{download_url, expires_at, filename}`) instead of `307`, while `LocalStorageProvider` continues streaming `200 OK` binary `.xlsx` with `Content-Disposition`, and BOLA `404` / `409` guards remain intact.
-- [ ] T009 [US2] Update `exportAuditWorkbook` in `backend/app/api/v1/endpoints/audits.py` to return `200 OK` `AuditExportSignedUrlResponse` when `export_audit_workbook_for_user` returns `SignedWorkbookUrl` (removing `307` redirect logic).
+- [x] T008 [US2] Update/add failing backend integration tests in `backend/tests/integration/test_reporting_and_export_endpoints.py` verifying that `SigningStorage` returns `200 OK` with `application/json` (`AuditExportSignedUrlResponse`: `{download_url, expires_at, filename}`) instead of `307`, while `LocalStorageProvider` continues streaming `200 OK` binary `.xlsx` with `Content-Disposition`, and BOLA `404` / `409` guards remain intact.
+- [x] T009 [US2] Update `exportAuditWorkbook` in `backend/app/api/v1/endpoints/audits.py` to return `200 OK` `AuditExportSignedUrlResponse` when `export_audit_workbook_for_user` returns `SignedWorkbookUrl` (removing `307` redirect logic).
 - [ ] T010 [US2] Write failing frontend unit tests in `frontend/tests/auditApi.test.ts` verifying `downloadAuditExport` handles both `application/json` (`AuditExportSignedUrlResponse` -> direct anchor download with `download_url` and `filename`, no second `fetch`) and binary `.xlsx` Blob streaming.
 - [ ] T011 [US2] Update `downloadAuditExport` in `frontend/src/services/auditApi.ts` to support `200 OK` JSON signed URL responses alongside binary streaming and turn T010 Green.
 

@@ -532,10 +532,14 @@ class ExportedWorkbook:
 
 @dataclass(frozen=True, slots=True)
 class SignedWorkbookUrl:
-    """A time-limited URL to the stored workbook (`ENV=production`: 307 to GCS)."""
+    """A time-limited URL to the stored workbook (`ENV=production`: served as JSON).
+
+    `filename` is the attachment name the URL was signed with.
+    """
 
     url: str
     expires_at: datetime
+    filename: str
 
 
 ExportResult = ExportedWorkbook | SignedWorkbookUrl
@@ -551,7 +555,7 @@ async def _signed(storage: StorageProvider, key: str, filename: str) -> SignedWo
         download_filename=filename,
         expires_seconds=get_settings().GCS_SIGNED_URL_EXPIRE_SECONDS,
     )
-    return None if signed is None else SignedWorkbookUrl(*signed)
+    return None if signed is None else SignedWorkbookUrl(*signed, filename=filename)
 
 
 async def _stored_export(storage: StorageProvider, key: str, filename: str) -> ExportResult | None:
