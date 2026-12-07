@@ -12,6 +12,11 @@ Phase 5 (US3, T018) covers the public batch operations (`POST /api/v1/batches`,
 `GET /api/v1/batches`, `GET /api/v1/batches/{batch_id}`), the seven feature 004 component
 schemas, and whole-API parity of the generated `/openapi.json` with the canonical spec. The suite
 runs with `VERTEX_AI_ENABLED=false`, so every evaluation is the deterministic one.
+
+Feature 005 (T019) grew the canonical spec past the feature 004 copy: the maintenance sweep, two
+schemas, and a JSON `200` that supersedes the export's `307`. The feature 004 copy is therefore
+checked as the canonical spec before feature 005, and byte-identity with the canonical spec now
+lives in `test_operational_hardening_openapi.py`.
 """
 
 import uuid
@@ -30,7 +35,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import database
 from app.core.config import get_settings
 from app.core.database import get_db_session
-from tests.contract.openapi_helpers import generated_spec, normalize_schema, operations
+from tests.contract.openapi_helpers import (
+    error_code_enum,
+    generated_spec,
+    normalize_schema,
+    operations,
+)
 from tests.utils import build_app
 
 SPECS_DIR = Path(__file__).resolve().parents[3] / "specs"
@@ -611,8 +621,51 @@ def generated() -> dict[str, Any]:
     return generated_spec()
 
 
-def test_the_feature_004_contract_copy_is_byte_identical_to_the_canonical_spec() -> None:
-    assert CONTRACT_COPY.read_bytes() == (SPECS_DIR / "openapi.yaml").read_bytes()
+CONTRACT_004: dict[str, Any] = yaml.safe_load(CONTRACT_COPY.read_text(encoding="utf-8"))
+# What feature 005 added to the canonical spec, or replaced in it.
+FEATURE_005_OPERATIONS = {("/api/v1/internal/maintenance/sweep", "post")}
+FEATURE_005_SCHEMAS = {"AuditExportSignedUrlResponse", "MaintenanceSweepResponse"}
+EXPORT_PATH = "/api/v1/audits/{job_id}/export"
+
+
+def test_the_feature_004_contract_declares_the_canonical_operations_before_feature_005() -> None:
+    assert set(operations(CONTRACT_004)) == set(SPEC_OPERATIONS) - FEATURE_005_OPERATIONS
+
+
+def test_the_feature_004_contract_paths_equal_the_canonical_ones_but_the_superseded_export() -> (
+    None
+):
+    for path, item in CONTRACT_004["paths"].items():
+        if path != EXPORT_PATH:
+            assert item == SPEC["paths"][path], path
+
+
+def test_the_feature_004_export_still_documents_the_307_that_feature_005_superseded() -> None:
+    old = CONTRACT_004["paths"][EXPORT_PATH]["get"]["responses"]
+    new = SPEC["paths"][EXPORT_PATH]["get"]["responses"]
+
+    assert "307" in old
+    assert "307" not in new
+    assert set(old) - {"307"} == set(new)
+    assert set(new["200"]["content"]) == set(old["200"]["content"]) | {"application/json"}
+
+
+def test_the_feature_004_contract_schemas_equal_the_canonical_ones_before_feature_005() -> None:
+    canonical = SPEC["components"]["schemas"]
+    schemas = CONTRACT_004["components"]["schemas"]
+
+    assert set(schemas) == set(canonical) - FEATURE_005_SCHEMAS
+    for name, schema in schemas.items():
+        assert schema == canonical[name], name
+
+
+def test_the_feature_004_contract_shares_the_canonical_error_codes_and_security() -> None:
+    assert error_code_enum(CONTRACT_004) == error_code_enum(SPEC)
+    assert CONTRACT_004["components"]["securitySchemes"] == SPEC["components"]["securitySchemes"]
+    assert (CONTRACT_004["openapi"], CONTRACT_004["info"]["version"]) == (
+        SPEC["openapi"],
+        SPEC["info"]["version"],
+    )
 
 
 def test_the_spec_declares_the_seven_feature_004_schemas() -> None:
