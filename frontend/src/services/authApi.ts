@@ -14,7 +14,7 @@ import type {
 const AUTH_URL = `${API_BASE_URL}/api/v1/auth`;
 
 // Record<ErrorCode, true> makes the compiler flag this table whenever the contract adds a code.
-const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
+export const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
   AUTH_EMAIL_ALREADY_EXISTS: true,
   AUTH_INVALID_CREDENTIALS: true,
   AUTH_TOKEN_INVALID: true,
@@ -40,23 +40,29 @@ const TIMEOUT_ERROR_MESSAGE = "The server is taking too long to respond. Try aga
 // Long enough for a Cloud Run + Neon cold start, short enough that the UI never spins forever.
 const REQUEST_TIMEOUT_MS = 15_000;
 
+/** Failures the frontend detects itself; `describeError` words them in the active language. */
+export type ApiErrorKind = "network" | "timeout" | "unexpected" | "malformed_export" | "session_ended";
+
 /** A failed API call. `status` is 0 when the server could not be reached at all. */
 export class ApiError extends Error {
   readonly status: number;
   readonly errorCode: ErrorCode | null;
   readonly retryAfterSeconds: number | null;
+  readonly kind: ApiErrorKind | null;
 
   constructor(
     status: number,
     message: string,
     errorCode: ErrorCode | null = null,
     retryAfterSeconds: number | null = null,
+    kind: ApiErrorKind | null = null,
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.errorCode = errorCode;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.kind = kind;
   }
 }
 
@@ -83,10 +89,10 @@ async function toApiError(response: Response): Promise<ApiError> {
   try {
     body = await response.json();
   } catch {
-    return new ApiError(response.status, GENERIC_ERROR_MESSAGE, null, retryAfter);
+    return new ApiError(response.status, GENERIC_ERROR_MESSAGE, null, retryAfter, "unexpected");
   }
   if (!isErrorResponse(body)) {
-    return new ApiError(response.status, GENERIC_ERROR_MESSAGE, null, retryAfter);
+    return new ApiError(response.status, GENERIC_ERROR_MESSAGE, null, retryAfter, "unexpected");
   }
   return new ApiError(response.status, body.detail, body.error_code, retryAfter);
 }
@@ -109,7 +115,9 @@ export async function requestResponse(
   try {
     response = await fetch(url, { ...init, signal: controller.signal });
   } catch {
-    throw new ApiError(0, controller.signal.aborted ? TIMEOUT_ERROR_MESSAGE : NETWORK_ERROR_MESSAGE);
+    throw controller.signal.aborted
+      ? new ApiError(0, TIMEOUT_ERROR_MESSAGE, null, null, "timeout")
+      : new ApiError(0, NETWORK_ERROR_MESSAGE, null, null, "network");
   } finally {
     clearTimeout(timer);
   }
