@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 
+import { LanguageSwitch } from "../components/LanguageSwitch";
 import { TextField } from "../components/TextField";
 import { buttonClass, LINK } from "../components/ui/controls";
 import { useAuth } from "../context/AuthContext";
@@ -78,12 +79,15 @@ export function RegisterPage() {
 
   return (
     <main className="mx-auto max-w-md px-4 py-10 sm:px-6 md:py-16">
-      <Link
-        to="/"
-        className="font-display text-h3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
-      >
-        Quantis Cloud
-      </Link>
+      <div className="flex items-center justify-between gap-4">
+        <Link
+          to="/"
+          className="font-display text-h3 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
+        >
+          Quantis Cloud
+        </Link>
+        <LanguageSwitch />
+      </div>
       <h1 className="mt-12 font-display text-figure font-semibold tracking-[-0.01em] text-balance">
         Create your account
       </h1>

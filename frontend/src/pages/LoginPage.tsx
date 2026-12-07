@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 
+import { LanguageSwitch } from "../components/LanguageSwitch";
 import { TextField } from "../components/TextField";
 import { JudgementChip } from "../components/ui/Badges";
 import { buttonClass, LINK } from "../components/ui/controls";
@@ -189,7 +190,10 @@ export function LoginPage() {
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-10 sm:px-6 md:py-16">
-      <p className="font-display text-h3 font-semibold">Quantis Cloud</p>
+      <div className="flex items-center justify-between gap-4">
+        <p className="font-display text-h3 font-semibold">Quantis Cloud</p>
+        <LanguageSwitch />
+      </div>
       <div className="mt-12 grid gap-12 md:mt-20 md:grid-cols-[1.1fr_1fr] md:items-start">
         <section>
           <h1 className="font-display text-figure font-semibold tracking-[-0.01em] text-balance md:text-display">

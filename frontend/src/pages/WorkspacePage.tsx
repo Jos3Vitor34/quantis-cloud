@@ -17,6 +17,7 @@ import {
 } from "../components/auditLabels";
 import { BenfordChart } from "../components/BenfordChart";
 import { DemoSessionBanner } from "../components/DemoSessionBanner";
+import { LanguageSwitch } from "../components/LanguageSwitch";
 import { ExecutiveReportPanel } from "../components/ExecutiveReportPanel";
 import type { ExecutiveReportLoader } from "../components/ExecutiveReportPanel";
 import { buttonClass, RAIL_HEADING, RAIL_ITEM } from "../components/ui/controls";
@@ -739,18 +740,21 @@ export function WorkspacePage() {
     <>
       {session.user.is_demo && <DemoSessionBanner startedAt={session.user.created_at} />}
       <header className="border-b border-rule bg-surface px-4 sm:px-6">
-        <div className={`${PAGE_WIDTH} flex h-12 items-center justify-between gap-4`}>
+        <div className={`${PAGE_WIDTH} flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2`}>
           <p className="font-display text-h3 font-semibold">Quantis Cloud</p>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            // aria-disabled instead of `disabled` keeps keyboard focus on the button.
-            aria-disabled={signingOut}
-            aria-busy={signingOut}
-            className="shrink-0 text-ui text-ink-2 underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
-          >
-            {signingOut ? busyLabel : idleLabel}
-          </button>
+          <div className="flex items-center gap-4">
+            <LanguageSwitch />
+            <button
+              type="button"
+              onClick={handleSignOut}
+              // aria-disabled instead of `disabled` keeps keyboard focus on the button.
+              aria-disabled={signingOut}
+              aria-busy={signingOut}
+              className="shrink-0 text-ui text-ink-2 underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
+            >
+              {signingOut ? busyLabel : idleLabel}
+            </button>
+          </div>
         </div>
       </header>
       <main className={`${PAGE_WIDTH} px-4 py-8 sm:px-6`}>
