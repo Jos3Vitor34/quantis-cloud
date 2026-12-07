@@ -48,6 +48,12 @@ SETTINGS_ENV_VARS = (
     "CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL",
     "CLOUD_TASKS_OIDC_AUDIENCE",
     "BATCH_EVALUATION_RATE_LIMIT_PER_HOUR",
+    "STALE_AUDIT_JOB_TIMEOUT_MINUTES",
+    "STALE_BATCH_EVALUATION_TIMEOUT_MINUTES",
+    "DEMO_USER_RETENTION_HOURS",
+    "REFRESH_TOKEN_RETENTION_DAYS",
+    "LOCAL_STORAGE_RETENTION_HOURS",
+    "SYNC_BATCH_SLOT_TIMEOUT_SECONDS",
 )
 
 
@@ -286,6 +292,69 @@ def test_batch_evaluation_rate_limit_must_be_positive(value: int) -> None:
 
 def test_env_example_matches_the_batch_evaluation_rate_limit_default() -> None:
     assert env_example_values()["BATCH_EVALUATION_RATE_LIMIT_PER_HOUR"] == "10"
+
+
+# --- Feature 005: maintenance sweep windows and the sync batch slot timeout (T001) -----------
+
+FEATURE_005_DEFAULTS: dict[str, object] = {
+    "STALE_AUDIT_JOB_TIMEOUT_MINUTES": 30,
+    "STALE_BATCH_EVALUATION_TIMEOUT_MINUTES": 15,
+    "DEMO_USER_RETENTION_HOURS": 2,
+    "REFRESH_TOKEN_RETENTION_DAYS": 7,
+    "LOCAL_STORAGE_RETENTION_HOURS": 24,
+    "SYNC_BATCH_SLOT_TIMEOUT_SECONDS": 15.0,
+}
+
+
+def test_feature_005_defaults_match_spec() -> None:
+    settings = make_settings()
+
+    actual = {name: getattr(settings, name) for name in FEATURE_005_DEFAULTS}
+
+    assert actual == FEATURE_005_DEFAULTS
+    assert type(settings.SYNC_BATCH_SLOT_TIMEOUT_SECONDS) is float
+    for name in FEATURE_005_DEFAULTS:
+        if name != "SYNC_BATCH_SLOT_TIMEOUT_SECONDS":
+            assert type(getattr(settings, name)) is int, name
+
+
+def test_feature_005_values_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("STALE_AUDIT_JOB_TIMEOUT_MINUTES", "45")
+    monkeypatch.setenv("STALE_BATCH_EVALUATION_TIMEOUT_MINUTES", "20")
+    monkeypatch.setenv("DEMO_USER_RETENTION_HOURS", "3")
+    monkeypatch.setenv("REFRESH_TOKEN_RETENTION_DAYS", "14")
+    monkeypatch.setenv("LOCAL_STORAGE_RETENTION_HOURS", "48")
+    monkeypatch.setenv("SYNC_BATCH_SLOT_TIMEOUT_SECONDS", "2.5")
+
+    settings = make_settings()
+
+    assert settings.STALE_AUDIT_JOB_TIMEOUT_MINUTES == 45
+    assert settings.STALE_BATCH_EVALUATION_TIMEOUT_MINUTES == 20
+    assert settings.DEMO_USER_RETENTION_HOURS == 3
+    assert settings.REFRESH_TOKEN_RETENTION_DAYS == 14
+    assert settings.LOCAL_STORAGE_RETENTION_HOURS == 48
+    assert settings.SYNC_BATCH_SLOT_TIMEOUT_SECONDS == 2.5
+
+
+@pytest.mark.parametrize("name", list(FEATURE_005_DEFAULTS))
+@pytest.mark.parametrize("value", [0, -1])
+def test_feature_005_settings_must_be_strictly_positive(name: str, value: int) -> None:
+    with pytest.raises(ValidationError, match=name):
+        make_settings(**{name: value})
+
+
+def test_sync_batch_slot_timeout_accepts_a_fraction_of_a_second() -> None:
+    assert (
+        make_settings(SYNC_BATCH_SLOT_TIMEOUT_SECONDS=0.01).SYNC_BATCH_SLOT_TIMEOUT_SECONDS == 0.01
+    )
+
+
+def test_env_example_matches_the_feature_005_defaults() -> None:
+    values = env_example_values()
+
+    documented = {name: values.get(name) for name in FEATURE_005_DEFAULTS}
+
+    assert documented == {name: str(value) for name, value in FEATURE_005_DEFAULTS.items()}
 
 
 def test_env_example_database_url_uses_ipv4_loopback() -> None:
