@@ -102,11 +102,13 @@ def working_directory(job: dict[str, Any]) -> str | None:
 # --- ci.yml -----------------------------------------------------------------------------------
 
 
-def test_ci_runs_on_pull_requests_to_main_and_on_pushes() -> None:
+def test_ci_runs_on_pull_requests_to_main_and_on_pushes_to_main() -> None:
     on = triggers(workflow("ci.yml"))
 
     assert on["pull_request"]["branches"] == ["main"]
-    assert "push" in on
+    # A branch with a pull request is checked by the pull_request run; a push run of every
+    # branch would run the same jobs twice. CD follows the push run on main.
+    assert on["push"]["branches"] == ["main"]
 
 
 def test_ci_cancels_superseded_runs_of_the_same_ref() -> None:
@@ -503,9 +505,36 @@ def test_dependabot_updates_every_ecosystem_weekly_in_grouped_pull_requests() ->
     for update in updates:
         name = f"{update['package-ecosystem']} {update['directory']}"
         assert update["schedule"]["interval"] == "weekly", name
-        assert update["open-pull-requests-limit"] == 5, name
+        assert update["open-pull-requests-limit"] == 2, name
         groups = update["groups"].values()
         assert any(sorted(g["update-types"]) == ["minor", "patch"] for g in groups), name
+
+
+def _dependabot_ignores(ecosystem: str, directory: str) -> list[dict[str, Any]]:
+    config = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    (update,) = [
+        u
+        for u in config["updates"]
+        if u["package-ecosystem"] == ecosystem and u["directory"] == directory
+    ]
+    return list(update.get("ignore", []))
+
+
+def test_dependabot_keeps_the_stack_versions_the_constitution_names() -> None:
+    # The backend runs Python 3.12; Docker tags read 3.12 -> 3.15 as a minor update.
+    assert {"dependency-name": "python", "versions": [">=3.13"]} in _dependabot_ignores(
+        "docker", "/backend"
+    )
+    # Node images move to the next LTS by hand (24 -> 25 is not an LTS).
+    assert {
+        "dependency-name": "node",
+        "update-types": ["version-update:semver-major"],
+    } in _dependabot_ignores("docker", "/frontend")
+    # The frontend stack is TypeScript 5.x.
+    assert {
+        "dependency-name": "typescript",
+        "update-types": ["version-update:semver-major"],
+    } in _dependabot_ignores("npm", "/frontend")
 
 
 def test_backend_coverage_has_a_floor_of_93_percent() -> None:
