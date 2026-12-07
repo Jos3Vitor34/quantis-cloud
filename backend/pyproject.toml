@@ -62,6 +62,10 @@ testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra --strict-markers"
 
+# `pytest --cov=app` (CI) fails when line coverage drops below this floor.
+[tool.coverage.report]
+fail_under = 93
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"
