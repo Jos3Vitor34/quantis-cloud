@@ -30,10 +30,24 @@ def test_there_are_two_samples_with_the_specified_files() -> None:
     ]
 
 
-def test_sample_ids_are_uuid5_derived_from_the_filename() -> None:
+def test_sample_ids_are_uuid5_of_the_seed_version_and_filename() -> None:
+    assert demo_seed.SAMPLE_SEED_VERSION == 1
     for sample in demo_seed.SAMPLE_AUDITS:
-        assert sample.job_id == uuid.uuid5(demo_seed.SAMPLE_NAMESPACE, sample.filename)
+        assert sample.job_id == uuid.uuid5(
+            demo_seed.SAMPLE_NAMESPACE, f"v{demo_seed.SAMPLE_SEED_VERSION}:{sample.filename}"
+        )
         assert sample.job_id.version == 5
+
+
+# Re-pin only together with a SAMPLE_SEED_VERSION bump: the new ids make every database replace
+# its stored copy of the samples on the next demo read.
+SAMPLE_AUDITS_FINGERPRINT = "PIN_ME"
+
+
+def test_sample_fingerprint_is_pinned() -> None:
+    assert demo_seed.sample_fingerprint() == SAMPLE_AUDITS_FINGERPRINT, (
+        "Sample output changed: bump SAMPLE_SEED_VERSION and re-pin this fingerprint."
+    )
 
 
 def test_anomaly_ids_are_uuid5_derived_from_the_job_and_rank() -> None:

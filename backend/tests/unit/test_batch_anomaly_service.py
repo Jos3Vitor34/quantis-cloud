@@ -16,6 +16,7 @@ import logging
 import re
 import subprocess
 import sys
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, get_args
@@ -1842,6 +1843,24 @@ def test_there_are_two_deterministic_sample_batches() -> None:
         assert transactions == sample.transactions()
         assert 1 <= len(transactions) <= 1000
         assert service.sample_assessment(sample) == service.sample_assessment(sample)
+
+
+def test_sample_batch_ids_are_uuid5_of_the_seed_version_and_name() -> None:
+    assert service.SAMPLE_SEED_VERSION == 1
+    for sample in service.SAMPLE_BATCHES:
+        assert sample.batch_id == uuid.uuid5(
+            service.SAMPLE_NAMESPACE, f"v{service.SAMPLE_SEED_VERSION}:{sample.batch_name}"
+        )
+
+
+# Re-pin only together with a SAMPLE_SEED_VERSION bump (see test_demo_seed.py).
+SAMPLE_BATCHES_FINGERPRINT = "PIN_ME"
+
+
+def test_sample_batch_fingerprint_is_pinned() -> None:
+    assert service.sample_fingerprint() == SAMPLE_BATCHES_FINGERPRINT, (
+        "Sample output changed: bump SAMPLE_SEED_VERSION and re-pin this fingerprint."
+    )
 
 
 def test_the_sample_batches_cover_all_five_categories_between_them() -> None:
