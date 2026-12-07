@@ -297,7 +297,8 @@ function BatchForm({
   const [name, setName] = useState("");
   const [currency, setCurrency] = useState<string>("USD");
   const [transactions, setTransactions] = useState("");
-  const [background, setBackground] = useState(false);
+  // Queued by default: a synchronous evaluation can outlast the browser's wait in an outage.
+  const [background, setBackground] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
