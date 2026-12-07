@@ -535,6 +535,27 @@ def test_dependabot_keeps_the_stack_versions_the_constitution_names() -> None:
         "dependency-name": "typescript",
         "update-types": ["version-update:semver-major"],
     } in _dependabot_ignores("npm", "/frontend")
+    # The backend stack is SQLAlchemy 2.0.
+    assert {"dependency-name": "sqlalchemy", "versions": [">=2.1"]} in _dependabot_ignores(
+        "uv", "/backend"
+    )
+
+
+def test_dependabot_leaves_planned_frontend_majors_to_a_manual_upgrade() -> None:
+    ignores = _dependabot_ignores("npm", "/frontend")
+    # react-dom 19 alone cannot install (its types need @types/react 19); jest-dom 8's matcher
+    # types break the strict lint. Each is a planned migration, not an automatic bump.
+    for name in (
+        "react",
+        "react-dom",
+        "@types/react",
+        "@types/react-dom",
+        "@testing-library/jest-dom",
+    ):
+        assert {
+            "dependency-name": name,
+            "update-types": ["version-update:semver-major"],
+        } in ignores, name
 
 
 def test_backend_coverage_has_a_floor_of_93_percent() -> None:
