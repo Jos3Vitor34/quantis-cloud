@@ -478,6 +478,16 @@ def test_cd_failed_smoke_check_leaves_traffic_on_the_previous_revision() -> None
 REPO_ROOT = WORKFLOWS_DIR.parents[1]
 
 
+def test_cd_passes_the_optional_public_site_url_to_the_web_build() -> None:
+    document = workflow("cd.yml")
+    builds = [c for c in job_commands(deploy_job()) if c.startswith("docker build")]
+
+    # Absolute Open Graph URLs need the site's own address; unset, the tags are left out.
+    assert any('--build-arg VITE_SITE_URL="$SITE_URL"' in c and '"$WEB_IMAGE"' in c for c in builds)
+    assert document["env"]["SITE_URL"] == "${{ vars.SITE_URL }}"
+    assert "SITE_URL is not set" not in workflow_text("cd.yml")
+
+
 def test_dependabot_updates_every_ecosystem_weekly_in_grouped_pull_requests() -> None:
     config = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
 
