@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced with repository state: 2026-12-07 (features 001–004 complete and APPROVED by `agy`; Feature 005 implemented on branch `feat/005-operational-hardening-and-lifecycle`, 20/20 tasks ticked, committed, not pushed, awaiting `agy`'s sign-off, see §6; the code default model is `gemini-4-hydrogen`, merged to `main` by PR #3). If this file disagrees with the code, the code and `specs/` win — then fix this file.
+> Last synced with repository state: 2026-12-07 (features 001–005 complete and APPROVED by `agy`, 005 on 2026-12-07; branch `feat/005-operational-hardening-and-lifecycle` committed, not pushed, see §6; the code default model is `gemini-4-hydrogen`, merged to `main` by PR #3). If this file disagrees with the code, the code and `specs/` win — then fix this file.
 
 ## 1. Operating Role & Hierarchy
 - **Role**: Senior Implementation Engineer & Code Builder (Phase 1–6 implementations) operating under the **Superpowers framework** (sub-agent execution, rigorous TDD, atomic commits).
@@ -60,7 +60,7 @@ Local stack: `docker compose up -d postgres`, then (once T012 / T018 exist) `ale
 
 ## 6. Current Project State (as of 2026-12-07)
 
-**Feature 005 (`specs/005-operational-hardening-and-lifecycle/`, branch `feat/005-operational-hardening-and-lifecycle` from `main` at `d1622b1`): all 20 tasks done (`13fdab6`..`351e74c`, after `agy`'s spec commit `9a65361`); committed, not pushed. Next: `agy`'s review and sign-off; then the Cloud Scheduler job (§8). No reviewer subagent looked at Feature 005.**
+**Feature 005 (`specs/005-operational-hardening-and-lifecycle/`, branch `feat/005-operational-hardening-and-lifecycle` from `main` at `d1622b1`): all 20 tasks done (`13fdab6`..`351e74c`, after `agy`'s spec commit `9a65361`); committed, not pushed. **APPROVED by `agy` on 2026-12-07 (0 blockers, 20/20 tasks signed off); the five builder choices of §8 were ratified, and `agy` synced `specs/domain.md` (the `t="str"` detail) and `GEMINI.md` (left uncommitted in the working tree). Next: push and open a PR to `main` (Linux CI, then CD), create the Cloud Scheduler job (§8), and run one browser check of the JSON export and the background batch default. No reviewer subagent looked at Feature 005.**
 - **T001** `Settings` + `.env.example`: `STALE_AUDIT_JOB_TIMEOUT_MINUTES` 30, `STALE_BATCH_EVALUATION_TIMEOUT_MINUTES` 15, `DEMO_USER_RETENTION_HOURS` 2, `REFRESH_TOKEN_RETENTION_DAYS` 7, `LOCAL_STORAGE_RETENTION_HOURS` 24 (all `gt=0`), `SYNC_BATCH_SLOT_TIMEOUT_SECONDS` 15.0.
 - **T002/T003** `AuditExportSignedUrlResponse` (`schemas/audit.py`; `download_url` is a plain `str` with `format: uri`, so the signed URL is returned byte for byte) and `MaintenanceSweepResponse` (`schemas/maintenance.py`, five `ge=0` counters + `executed_at`, `extra="forbid"`); frontend type in `types/audit.ts`.
 - **T004–T007** `services/maintenance_service.run_maintenance_sweep(session, storage, settings, *, now=None)`, served by `POST /api/v1/internal/maintenance/sweep` (`runMaintenanceSweep`, tag `maintenance`, guarded by `verify_cloud_tasks_oidc_token`, mounted after `tasks`). In order, each step committed on its own:
@@ -641,12 +641,7 @@ Spec (3 user stories, FR-001–FR-011, SC-001–SC-005), clarifications, researc
 - *Missing from tasks*: CI workflow (`.github/workflows/` is in the constitution's layout) and `sample_data/` are not covered by any 001 task.
 
 **Open follow-ups** (each belongs to the task that creates the thing it touches)
-- *Feature 005, for `agy`* (builder's choices where the spec was silent or could not be followed literally, 2026-12-07):
-  - **Paths.** tasks.md names `audit_engine.py` / `test_audit_engine.py` and `frontend/tests/auditApi.test.ts`; the engine is `statistical_engine.py` (tests in `test_statistical_engine.py`) and the export tests live in `frontend/tests/auditExport.test.ts`.
-  - **Empty `<v>` keyed on `t="str"`.** research.md treats `<v></v>` and `<v/>` alike, but openpyxl writes `<v />` (no `t`) for every formula it saves without a result, and Feature 002's `test_benign_xlsx_formulas_without_a_cached_value_are_plain_text` pins those as inert text. Only Excel's empty-string result (`t="str"` + empty `<v>`) is read as missing.
-  - **Raw-text checks stay raw.** Only the command words are looked for after string literals are removed; `|`, `[`, URIs, UNC paths and the dangerous function names still read the raw formula, so `=VLOOKUP("a|b",A:B,2)` stays CRITICAL.
-  - **New identifier tokens also make inferred keys.** `IDENTIFIER_TOKENS` feeds both Benford suppression and partial-duplicate key inference, so a `check` or `line` column can now be an inferred key. The golden ledger and both samples are unchanged.
-  - **Physical row cap.** Header and data rows count too. The job fails in the worker (FAILED with the message), not with a 422 at upload (the spec allows either). The exporter re-reads a source with the standard cap.
+- *Feature 005* (builder's choices; `agy`'s verdict of 2026-12-07 ratified the paths, the empty `<v>` keyed on `t="str"` (now in `specs/domain.md`), command words read outside string literals while `|`, `[`, URIs, UNC paths and function names stay raw, the new identifier tokens also making inferred keys, and the physical row cap failing in the worker). Still noted, not ruled on one by one:
   - **Sweep scope.** The local sweep deletes only the app's own keys and `*.part` files; batch recovery also clears `storage_key`; files of deleted demo users are left to the local sweep / GCS lifecycle rule.
   - **Frontend URL check.** `downloadAuditExport` accepts only `https:` / `http:` `download_url`s (no `javascript:`), and a non-empty filename.
   - **Lint exemptions.** `report_worker_slot(timeout=...)` carries `# noqa: ASYNC109` (an `asyncio.timeout` around the caller would cancel the work, not just the wait); the `iterparse` call carries `# noqa: S314` (openpyxl parses the same part with the same stdlib parser; expat >= 2.4 caps entity expansion; no external entities).
