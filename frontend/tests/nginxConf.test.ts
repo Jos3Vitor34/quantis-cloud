@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { apiOrigin, renderNginxConf } from "../scripts/nginxConf";
 
-const TEMPLATE = readFileSync(new URL("../nginx.conf.template", import.meta.url), "utf8");
+// Vitest runs from frontend/ (jsdom gives import.meta.url a non-file scheme).
+const TEMPLATE = readFileSync(join(process.cwd(), "nginx.conf.template"), "utf8");
 
 describe("apiOrigin", () => {
   it("keeps only scheme, host and port", () => {
@@ -51,7 +53,9 @@ describe("renderNginxConf", () => {
   });
 
   it("sends every header on error responses too", () => {
-    const headerLines = rendered.split("\n").filter((line) => line.includes("add_header"));
+    const headerLines = rendered
+      .split("\n")
+      .filter((line) => line.trimStart().startsWith("add_header"));
     expect(headerLines).toHaveLength(5);
     for (const line of headerLines) {
       expect(line.trimEnd()).toMatch(/ always;$/);
