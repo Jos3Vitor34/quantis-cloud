@@ -6,7 +6,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.core.security import create_access_token
 from app.models import User
 from app.schemas.auth import ErrorCode
@@ -41,8 +41,8 @@ def _token_for(user: User, *, claim_is_demo: bool | None = None, **kwargs: objec
 
 async def _assert_rejected(
     session: AsyncSession, credentials: HTTPAuthorizationCredentials | None, code: ErrorCode
-) -> AuthError:
-    with pytest.raises(AuthError) as excinfo:
+) -> AppError:
+    with pytest.raises(AppError) as excinfo:
         await get_current_user(credentials, session)
     assert excinfo.value.status_code == 401
     assert excinfo.value.error_code is code

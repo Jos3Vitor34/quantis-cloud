@@ -1,19 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 
+import { useI18n } from "../i18n/I18nProvider";
 import { describeError } from "../services/describeError";
 import type {
   ExecutiveKeyPattern,
   ExecutiveRemediationPriority,
   ExecutiveReportResponse,
 } from "../types/audit";
-import {
-  ANOMALY_TYPE_LABELS,
-  Breakable,
-  SEVERITIES,
-  SeverityBadge,
-  formatCount,
-  withTrueMinus,
-} from "./auditLabels";
+import { Breakable, SEVERITIES, SeverityBadge } from "./auditLabels";
 import { JudgementChip } from "./ui/Badges";
 import type { Rank } from "./ui/Badges";
 import { buttonClass } from "./ui/controls";
@@ -32,12 +26,6 @@ export interface ExecutiveReportPanelProps {
   loadReport: ExecutiveReportLoader;
 }
 
-const PRIORITY_LABELS: Record<ExecutiveRemediationPriority, string> = {
-  IMMEDIATE: "Immediately",
-  SHORT_TERM: "Short term",
-  MEDIUM_TERM: "Medium term",
-};
-
 /** Urgency is a judgement too: the same chip and rank bars as severity. */
 const PRIORITY_RANK: Record<ExecutiveRemediationPriority, Rank> = {
   IMMEDIATE: 3,
@@ -45,49 +33,18 @@ const PRIORITY_RANK: Record<ExecutiveRemediationPriority, Rank> = {
   MEDIUM_TERM: 1,
 };
 
-const GENERATED_AT_FORMAT = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "short",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-  timeZone: "UTC",
-});
-
-/**
- * `$143,000.00`, `€1,250.50`, `−$75.00` (a true minus); a code Intl rejects is shown after the
- * amount instead.
- */
-export function formatMoney(amount: number, currency: string): string {
-  try {
-    return withTrueMinus(
-      new Intl.NumberFormat("en-US", {
-        style: "currency",
-        currency,
-        currencyDisplay: "narrowSymbol",
-      }).format(amount),
-    );
-  } catch {
-    const plain = new Intl.NumberFormat("en-US", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(amount);
-    return `${withTrueMinus(plain)} ${currency}`;
-  }
-}
-
 /** The settled first load of one (job, attempt). */
 interface Outcome {
   key: string;
   report: ExecutiveReportResponse | null;
-  error: string | null;
+  /** The caught error, worded at render time so it follows a language switch. */
+  error: { error: unknown } | null;
 }
 
 /** One job's latest regeneration; kept per job, so switching jobs never mixes them up. */
 interface Regeneration {
   pending: boolean;
-  error: string | null;
+  error: { error: unknown } | null;
   done: boolean;
 }
 
@@ -114,6 +71,7 @@ function keepNewest(previous: Outcome | null, next: Outcome): Outcome {
  */
 export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanelProps) {
   const headingId = useId();
+  const { t } = useI18n();
   const [attempt, setAttempt] = useState(0);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [regenerations, setRegenerations] = useState<Record<string, Regeneration>>({});
@@ -132,7 +90,7 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
       (error: unknown) => {
         if (active) {
           setOutcome((previous) =>
-            keepNewest(previous, { key, report: null, error: describeError(error) }),
+            keepNewest(previous, { key, report: null, error: { error } }),
           );
         }
       },
@@ -168,24 +126,24 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
         track(requestedFor, { pending: false, error: null, done: true });
       },
       (error: unknown) => {
-        track(requestedFor, { pending: false, error: describeError(error), done: false });
+        track(requestedFor, { pending: false, error: { error }, done: false });
       },
     );
   }
 
   let status = "";
   if (settled === null) {
-    status = "Preparing the executive summary… Writing a new one can take up to a minute.";
+    status = t.executiveReport.preparing;
   } else if (regenerating) {
-    status = "Regenerating the report…";
+    status = t.executiveReport.regeneratingStatus;
   } else if (regeneration?.done === true && report !== null) {
-    status = "Report regenerated.";
+    status = t.executiveReport.regenerated;
   }
 
   return (
     <Panel aria-labelledby={headingId} className="min-w-0">
       <h4 id={headingId} className="font-display text-h2 font-semibold">
-        Executive summary
+        {t.executiveReport.heading}
       </h4>
 
       {/* Mounted from the start, so screen readers announce each change of its text. Only the
@@ -200,7 +158,7 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
       {settled?.error != null && (
         <div className="mt-2">
           <p role="alert" className="max-w-[65ch] font-medium text-error">
-            {settled.error}
+            {describeError(settled.error.error, t)}
           </p>
           <button
             type="button"
@@ -209,7 +167,7 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
             }}
             className={`mt-3 ${SECONDARY_BUTTON}`}
           >
-            Try again
+            {t.executiveReport.tryAgain}
           </button>
         </div>
       )}
@@ -218,7 +176,9 @@ export function ExecutiveReportPanel({ jobId, loadReport }: ExecutiveReportPanel
         <ReportBody
           report={report}
           regenerating={regenerating}
-          regenerationError={regeneration?.error ?? null}
+          regenerationError={
+            regeneration?.error == null ? null : describeError(regeneration.error.error, t)
+          }
           onRegenerate={regenerate}
         />
       )}
@@ -240,7 +200,8 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
   const severityId = useId();
   const patternsId = useId();
   const stepsId = useId();
-  const generatedAt = `${GENERATED_AT_FORMAT.format(new Date(report.generated_at))} UTC`;
+  const { t, format } = useI18n();
+  const generatedAt = format.generatedAt(report.generated_at);
 
   return (
     <>
@@ -254,27 +215,25 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
           className="self-start md:border-l md:border-rule md:pl-6"
         >
           <p id={exposureId} className="text-label text-ink-3">
-            Calculated financial exposure
+            {t.executiveReport.exposure}
           </p>
           {report.exposure_column === null ? (
-            <p className="mt-1 text-ui text-ink-2">
-              No monetary column was found, so no exposure is calculated.
-            </p>
+            <p className="mt-1 text-ui text-ink-2">{t.executiveReport.noExposure}</p>
           ) : (
             <>
               <KeyFigure
                 className="mt-1"
-                value={formatMoney(
+                value={format.currency(
                   report.total_calculated_financial_exposure,
                   report.exposure_currency,
                 )}
               />
               <p className="mt-2 text-ui text-ink-2 [overflow-wrap:anywhere]">
-                From statistical outliers in the{" "}
+                {t.executiveReport.exposureFromBefore}{" "}
                 <span className="font-medium text-ink">
                   <Breakable text={report.exposure_column} />
-                </span>{" "}
-                column.
+                </span>
+                {t.executiveReport.exposureFromAfter}
               </p>
             </>
           )}
@@ -283,23 +242,23 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
 
       <div className="mt-5">
         <p id={severityId} className="text-label font-medium text-ink-3">
-          Findings by severity
+          {t.workspace.bySeverity}
         </p>
         <ul aria-labelledby={severityId} className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
           {SEVERITIES.map((level) => (
             <li key={level} className="inline-flex items-center gap-2 text-ui tabular-nums">
               <SeverityBadge severity={level} />
-              {formatCount(report.severity_breakdown[level])}
+              {format.count(report.severity_breakdown[level])}
             </li>
           ))}
         </ul>
       </div>
 
       <h5 id={patternsId} className="mt-8 font-display text-h3 font-semibold">
-        Risk patterns
+        {t.executiveReport.patterns}
       </h5>
       {report.key_patterns.length === 0 ? (
-        <p className="mt-2 max-w-[65ch] text-prose text-ink-2">No risk patterns to report.</p>
+        <p className="mt-2 max-w-[65ch] text-prose text-ink-2">{t.executiveReport.noPatterns}</p>
       ) : (
         <ul aria-labelledby={patternsId} className="mt-3 divide-y divide-rule border-y border-rule">
           {report.key_patterns.map((pattern, index) => (
@@ -310,7 +269,7 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
       )}
 
       <h5 id={stepsId} className="mt-8 font-display text-h3 font-semibold">
-        Remediation plan
+        {t.executiveReport.plan}
       </h5>
       {/* A real sequence, ordered by urgency, so it keeps its numbers. */}
       <ol
@@ -320,7 +279,7 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
         {report.priority_remediation_actions.map((step, index) => (
           <li key={index} className="pl-1">
             <JudgementChip rank={PRIORITY_RANK[step.priority]} className="mr-2">
-              {PRIORITY_LABELS[step.priority]}
+              {t.executiveReport.priority[step.priority]}
             </JudgementChip>
             <span className="font-medium">{step.control_area}</span>
             <p className="mt-1 text-prose text-ink-2">{step.action}</p>
@@ -330,17 +289,10 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
 
       <div className="mt-8 flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-t border-rule pt-4">
         <p className="max-w-[60ch] text-ui text-ink-3">
-          {report.is_fallback ? (
-            <>
-              Written by the Quantis rules engine on {generatedAt}, because the AI advisor was
-              not available.
-            </>
-          ) : (
-            <>
-              Narrative written by {report.model_name} on {generatedAt}.
-            </>
-          )}{" "}
-          The counts, severities and exposure are computed from the audit, not by the model.
+          {report.is_fallback
+            ? t.executiveReport.fallbackCredit(generatedAt)
+            : t.executiveReport.modelCredit(report.model_name, generatedAt)}{" "}
+          {t.executiveReport.computed}
         </p>
         <div>
           <button
@@ -349,7 +301,7 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
             onClick={onRegenerate}
             className={SECONDARY_BUTTON}
           >
-            {regenerating ? "Regenerating…" : "Regenerate report"}
+            {regenerating ? t.executiveReport.regenerating : t.executiveReport.regenerate}
           </button>
         </div>
       </div>
@@ -363,25 +315,26 @@ function ReportBody({ report, regenerating, regenerationError, onRegenerate }: R
 }
 
 function PatternItem({ pattern }: { pattern: ExecutiveKeyPattern }) {
+  const { t, format } = useI18n();
   return (
     <li className="py-4">
       <h6 className="text-prose font-semibold">{pattern.headline}</h6>
       <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ui text-ink-2">
         <SeverityBadge severity={pattern.severity} />
-        <span>{ANOMALY_TYPE_LABELS[pattern.anomaly_type]}</span>
+        <span>{t.labels.anomalyType[pattern.anomaly_type]}</span>
         <span className="tabular-nums">
-          {formatCount(pattern.anomaly_count)} {pattern.anomaly_count === 1 ? "finding" : "findings"}
+          {t.labels.findings(pattern.anomaly_count, format.count(pattern.anomaly_count))}
         </span>
       </p>
       <p className="mt-2 max-w-[65ch] text-prose">{pattern.narrative}</p>
       <dl className="mt-2 grid max-w-[65ch] grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-ui">
         {pattern.affected_columns.length > 0 && (
           <>
-            <dt className="text-ink-3">Columns</dt>
+            <dt className="text-ink-3">{t.executiveReport.patternColumns}</dt>
             <dd className="[overflow-wrap:anywhere]">{pattern.affected_columns.join(", ")}</dd>
           </>
         )}
-        <dt className="text-ink-3">Risk</dt>
+        <dt className="text-ink-3">{t.executiveReport.patternRisk}</dt>
         <dd>{pattern.financial_risk_impact}</dd>
       </dl>
     </li>

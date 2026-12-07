@@ -54,6 +54,7 @@ SETTINGS_ENV_VARS = (
     "REFRESH_TOKEN_RETENTION_DAYS",
     "LOCAL_STORAGE_RETENTION_HOURS",
     "SYNC_BATCH_SLOT_TIMEOUT_SECONDS",
+    "TRUSTED_PROXY_HOPS",
 )
 
 
@@ -355,6 +356,23 @@ def test_env_example_matches_the_feature_005_defaults() -> None:
     documented = {name: values.get(name) for name in FEATURE_005_DEFAULTS}
 
     assert documented == {name: str(value) for name, value in FEATURE_005_DEFAULTS.items()}
+
+
+# --- Polish P1: trusted proxy hops for the client IP -----------------------------------------
+
+
+def test_trusted_proxy_hops_defaults_to_one() -> None:
+    assert make_settings().TRUSTED_PROXY_HOPS == 1
+
+
+@pytest.mark.parametrize("value", [0, 11])
+def test_trusted_proxy_hops_must_be_between_one_and_ten(value: int) -> None:
+    with pytest.raises(ValidationError, match="TRUSTED_PROXY_HOPS"):
+        make_settings(TRUSTED_PROXY_HOPS=value)
+
+
+def test_env_example_matches_the_trusted_proxy_hops_default() -> None:
+    assert env_example_values()["TRUSTED_PROXY_HOPS"] == "1"
 
 
 def test_env_example_database_url_uses_ipv4_loopback() -> None:

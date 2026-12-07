@@ -134,10 +134,29 @@ async def test_rate_limit_budgets_are_per_client_ip_behind_cloud_run(
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         first = await client.post(DEMO_PATH, headers={"X-Forwarded-For": "198.51.100.1"})
-        again = await client.post(DEMO_PATH, headers={"X-Forwarded-For": "198.51.100.1, 10.0.0.1"})
+        again = await client.post(
+            DEMO_PATH, headers={"X-Forwarded-For": "203.0.113.66, 198.51.100.1"}
+        )
         other = await client.post(DEMO_PATH, headers={"X-Forwarded-For": "198.51.100.2"})
 
     assert (first.status_code, again.status_code, other.status_code) == (200, 429, 200)
+
+
+async def test_a_spoofed_leftmost_forwarded_entry_does_not_reset_the_budget(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("DEMO_RATE_LIMIT_PER_HOUR", "1")
+    get_settings.cache_clear()
+    transport = httpx.ASGITransport(app=build_app(db_session))
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        first = await client.post(DEMO_PATH, headers={"X-Forwarded-For": "198.51.100.1"})
+        spoofed = await client.post(
+            DEMO_PATH, headers={"X-Forwarded-For": "10.9.9.9, 198.51.100.1"}
+        )
+
+    assert (first.status_code, spoofed.status_code) == (200, 429)
 
 
 async def test_forwarded_header_is_ignored_outside_cloud_run(
@@ -590,7 +609,7 @@ async def test_budgets_are_per_client_ip_behind_cloud_run(
     async with client_for(db_session) as client:
         first = await client.post(path, json=payload, headers={"X-Forwarded-For": "198.51.100.1"})
         again = await client.post(
-            path, json=payload, headers={"X-Forwarded-For": "198.51.100.1, 10.0.0.1"}
+            path, json=payload, headers={"X-Forwarded-For": "203.0.113.66, 198.51.100.1"}
         )
         other = await client.post(path, json=payload, headers={"X-Forwarded-For": "198.51.100.2"})
 

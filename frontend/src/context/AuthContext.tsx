@@ -50,7 +50,13 @@ function toSession(tokens: TokenResponse): Session {
 }
 
 function sessionEnded(): ApiError {
-  return new ApiError(401, "Your session has ended. Sign in again.", "AUTH_TOKEN_INVALID");
+  return new ApiError(
+    401,
+    "Your session has ended. Sign in again.",
+    "AUTH_TOKEN_INVALID",
+    null,
+    "session_ended",
+  );
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {

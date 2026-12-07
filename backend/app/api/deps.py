@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db_session
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.core.security import TokenExpiredError, TokenInvalidError, decode_access_token
 from app.models import User
 from app.schemas.auth import ErrorCode
@@ -20,8 +20,8 @@ bearer_scheme = HTTPBearer(auto_error=False, bearerFormat="JWT", scheme_name="Be
 _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
 
 
-def _unauthorized(error_code: ErrorCode, detail: str) -> AuthError:
-    return AuthError(error_code, detail, headers=_WWW_AUTHENTICATE)
+def _unauthorized(error_code: ErrorCode, detail: str) -> AppError:
+    return AppError(error_code, detail, headers=_WWW_AUTHENTICATE)
 
 
 async def get_current_user(

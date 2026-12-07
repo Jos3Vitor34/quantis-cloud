@@ -22,7 +22,7 @@ from sqlalchemy.orm import defer
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_sessionmaker
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 from app.models import Anomaly, AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.models.audit_job import AuditFileFormat
@@ -192,7 +192,7 @@ async def get_audit_job_for_user(
         query = query.options(defer(AuditJob.executive_report))
     job = await session.scalar(query)
     if job is None:
-        raise AuthError(
+        raise AppError(
             ErrorCode.AUDIT_JOB_NOT_FOUND,
             JOB_NOT_FOUND_DETAIL,
             status_code=status.HTTP_404_NOT_FOUND,

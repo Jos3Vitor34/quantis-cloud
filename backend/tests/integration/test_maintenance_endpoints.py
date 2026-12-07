@@ -1,6 +1,7 @@
 """T005: `POST /api/v1/internal/maintenance/sweep` (`runMaintenanceSweep`) against Postgres."""
 
 import hashlib
+import logging
 import os
 import secrets
 import uuid
@@ -281,6 +282,28 @@ async def test_a_sweep_with_nothing_to_do_reports_zero_and_its_utc_time(
     executed_at = datetime.fromisoformat(body["executed_at"])
     assert executed_at.utcoffset() == timedelta(0)
     assert before <= executed_at <= datetime.now(UTC)
+
+
+async def test_a_sweep_logs_its_counters_at_info(
+    client: httpx.AsyncClient, db_session: AsyncSession, caplog: pytest.LogCaptureFixture
+) -> None:
+    user = await add_user(db_session, is_demo=False, created_at=ago(days=30))
+    await add_job(db_session, user=user, status="PROCESSING", updated_at=ago(hours=1))
+    await db_session.commit()
+    caplog.set_level(logging.INFO, logger="app.services.maintenance_service")
+
+    body = await sweep(client)
+
+    records = [
+        r for r in caplog.records if getattr(r, "event", None) == "maintenance_sweep_completed"
+    ]
+    assert len(records) == 1
+    [record] = records
+    assert record.levelno == logging.INFO
+    assert {name: getattr(record, name) for name in COUNTERS} == counters(body)
+    assert body["recovered_audit_jobs"] == 1
+    for name in COUNTERS:
+        assert f"{name}={body[name]}" in record.getMessage()
 
 
 # --- Stranded audit jobs -----------------------------------------------------------------------

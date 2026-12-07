@@ -1,6 +1,8 @@
 """The preloaded demo sample audits (T032): fixed ids and deterministic, realistic findings."""
 
+import io
 import uuid
+import zipfile
 
 import pytest
 
@@ -30,10 +32,24 @@ def test_there_are_two_samples_with_the_specified_files() -> None:
     ]
 
 
-def test_sample_ids_are_uuid5_derived_from_the_filename() -> None:
+def test_sample_ids_are_uuid5_of_the_seed_version_and_filename() -> None:
+    assert demo_seed.SAMPLE_SEED_VERSION == 1
     for sample in demo_seed.SAMPLE_AUDITS:
-        assert sample.job_id == uuid.uuid5(demo_seed.SAMPLE_NAMESPACE, sample.filename)
+        assert sample.job_id == uuid.uuid5(
+            demo_seed.SAMPLE_NAMESPACE, f"v{demo_seed.SAMPLE_SEED_VERSION}:{sample.filename}"
+        )
         assert sample.job_id.version == 5
+
+
+# Re-pin only together with a SAMPLE_SEED_VERSION bump: the new ids make every database replace
+# its stored copy of the samples on the next demo read.
+SAMPLE_AUDITS_FINGERPRINT = "37d2713ce01830387984b9784cfb887f2b85a1f4e30c428e6f412cd21d83d909"
+
+
+def test_sample_fingerprint_is_pinned() -> None:
+    assert demo_seed.sample_fingerprint() == SAMPLE_AUDITS_FINGERPRINT, (
+        "Sample output changed: bump SAMPLE_SEED_VERSION and re-pin this fingerprint."
+    )
 
 
 def test_anomaly_ids_are_uuid5_derived_from_the_job_and_rank() -> None:
@@ -83,3 +99,29 @@ def test_the_samples_show_every_kind_of_finding_between_them() -> None:
     }
 
     assert kinds == ALL_ANOMALY_TYPES
+
+
+def test_the_payables_workbook_records_fixed_document_times() -> None:
+    # openpyxl stamps "now" by default, which changes the file size (and the fingerprint).
+    with zipfile.ZipFile(io.BytesIO(demo_seed.build_payables_ledger())) as archive:
+        core = archive.read("docProps/core.xml").decode()
+
+    created = demo_seed.SAMPLE_AUDITS[0].created_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert f">{created}</dcterms:created>" in core
+    assert f">{created}</dcterms:modified>" in core
+
+
+def test_the_payables_workbook_is_stored_uncompressed() -> None:
+    # Its length is persisted (file_size_bytes); deflate output depends on the zlib build.
+    with zipfile.ZipFile(io.BytesIO(demo_seed.build_payables_ledger())) as archive:
+        assert {info.compress_type for info in archive.infolist()} == {zipfile.ZIP_STORED}
+
+
+def test_the_fingerprint_ignores_float_noise_inside_text() -> None:
+    noisy = [{"expected_or_threshold": "Within [-5291.86125, 10595.228749999998]"}]
+    clean = [{"expected_or_threshold": "Within [-5291.86125, 10595.22875]"}]
+
+    assert demo_seed.fingerprint_rows(noisy) == demo_seed.fingerprint_rows(clean)
+    assert demo_seed.fingerprint_rows(clean) != demo_seed.fingerprint_rows(
+        [{"expected_or_threshold": "Within [-5291.86125, 10595.3]"}]
+    )

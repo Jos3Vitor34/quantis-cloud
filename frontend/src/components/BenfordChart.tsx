@@ -1,28 +1,38 @@
 import { useId } from "react";
 
-import { Breakable, formatCount, formatPercent } from "./auditLabels";
+import { Breakable } from "./auditLabels";
 import { cx } from "./ui/cx";
 import { Cell, DataTable, HeaderCell, Row, RowHeaderCell, TableRegion } from "./ui/DataTable";
+import { useI18n } from "../i18n/I18nProvider";
+import type { Locale, Messages } from "../i18n/messages";
 import type { BenfordColumnAnalysis, BenfordStatus } from "../types/audit";
 
 /** The test's verdict: clear when it conforms, the alarm tint when it deviates, outlined when untested. */
-const STATUS: Record<BenfordStatus, { label: string; className: string }> = {
-  CONFORMS: {
-    label: "Conforms to Benford's Law",
-    className: "border-clear/30 bg-clear-tint text-clear",
-  },
-  VIOLATION: {
-    label: "Deviates from Benford's Law",
-    className: "border-error/30 bg-alarm text-error",
-  },
-  INSUFFICIENT_SAMPLE_SIZE: {
-    label: "Not tested",
-    className: "border-rule-strong text-ink-2",
-  },
+const STATUS_CLASS: Record<BenfordStatus, string> = {
+  CONFORMS: "border-clear/30 bg-clear-tint text-clear",
+  VIOLATION: "border-error/30 bg-alarm text-error",
+  INSUFFICIENT_SAMPLE_SIZE: "border-rule-strong text-ink-2",
 };
 
-function formatPValue(value: number): string {
-  return value < 0.001 ? "< 0.001" : value.toFixed(3);
+function statusLabel(status: BenfordStatus, t: Messages): string {
+  switch (status) {
+    case "CONFORMS":
+      return t.benford.conforms;
+    case "VIOLATION":
+      return t.benford.violation;
+    case "INSUFFICIENT_SAMPLE_SIZE":
+      return t.benford.untested;
+  }
+}
+
+/** Fixed decimals, with the locale's decimal separator (no grouping, as before). */
+function fixed(value: number, digits: number, locale: Locale): string {
+  const text = value.toFixed(digits);
+  return locale === "en" ? text : text.replace(".", ",");
+}
+
+function formatPValue(value: number, locale: Locale): string {
+  return value < 0.001 ? `< ${fixed(0.001, 3, locale)}` : fixed(value, 3, locale);
 }
 
 /**
@@ -57,7 +67,7 @@ interface BenfordChartProps {
  */
 export function BenfordChart({ analysis }: BenfordChartProps) {
   const captionId = useId();
-  const status = STATUS[analysis.status];
+  const { t, format, locale } = useI18n();
   const max = scaleMax(analysis);
   const gridSteps = Array.from({ length: Math.round(max * 10) + 1 }, (_, step) => step / 10);
   const tested = analysis.eligible && analysis.chi_square !== null && analysis.p_value !== null;
@@ -66,7 +76,7 @@ export function BenfordChart({ analysis }: BenfordChartProps) {
     <figure aria-labelledby={captionId} className="border-t border-rule pt-5 first:border-t-0 first:pt-0">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
         <figcaption id={captionId} className="font-display text-h3 font-semibold">
-          Leading digits of{" "}
+          {t.benford.captionPrefix}{" "}
           <span className="[overflow-wrap:anywhere]">
             <Breakable text={analysis.column_name} />
           </span>
@@ -74,25 +84,22 @@ export function BenfordChart({ analysis }: BenfordChartProps) {
         <span
           className={cx(
             "inline-block rounded-xs border px-1.5 py-0.5 text-xs leading-4 font-semibold whitespace-nowrap",
-            status.className,
+            STATUS_CLASS[analysis.status],
           )}
         >
-          {status.label}
+          {statusLabel(analysis.status, t)}
         </span>
       </div>
 
       {!tested ? (
-        <p className="mt-3 max-w-[60ch] text-prose text-ink-2">
-          Benford&rsquo;s Law needs at least 30 positive values and skips ID, date and sequence
-          columns, whose leading digits follow no natural pattern.
-        </p>
+        <p className="mt-3 max-w-[60ch] text-prose text-ink-2">{t.benford.needs}</p>
       ) : (
         <>
           <dl className="mt-4 flex flex-wrap gap-x-8 gap-y-3">
-            <Stat term="Values tested" value={formatCount(analysis.sample_size)} />
-            <Stat term="Chi-square (χ²)" value={(analysis.chi_square ?? 0).toFixed(2)} />
-            <Stat term="p-value" value={formatPValue(analysis.p_value ?? 0)} />
-            <Stat term="Limit at α = 0.05" value={analysis.critical_value.toFixed(2)} />
+            <Stat term={t.benford.valuesTested} value={format.count(analysis.sample_size)} />
+            <Stat term={t.benford.chiSquare} value={fixed(analysis.chi_square ?? 0, 2, locale)} />
+            <Stat term={t.benford.pValue} value={formatPValue(analysis.p_value ?? 0, locale)} />
+            <Stat term={t.benford.limit} value={fixed(analysis.critical_value, 2, locale)} />
           </dl>
 
           {/* Headroom above the tallest bar for its hover label. */}
@@ -127,15 +134,21 @@ export function BenfordChart({ analysis }: BenfordChartProps) {
                 ))}
                 <div className="absolute inset-0 flex gap-1.5 sm:gap-3">
                   {analysis.digit_distribution.map((stat) => {
-                    const observed = formatPercent(stat.observed_ratio);
-                    const expected = formatPercent(stat.expected_ratio);
-                    const count = formatCount(stat.observed_count);
+                    const observed = format.percent(stat.observed_ratio);
+                    const expected = format.percent(stat.expected_ratio);
+                    const count = format.count(stat.observed_count);
                     return (
                       <div
                         key={stat.digit}
                         role="img"
                         tabIndex={0}
-                        aria-label={`Digit ${String(stat.digit)}: ${observed} observed (${count} ${stat.observed_count === 1 ? "value" : "values"}), ${expected} expected`}
+                        aria-label={t.benford.digitLabel(
+                          stat.digit,
+                          observed,
+                          count,
+                          stat.observed_count,
+                          expected,
+                        )}
                         className="group relative flex-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
                       >
                         <div
@@ -154,11 +167,11 @@ export function BenfordChart({ analysis }: BenfordChartProps) {
                           }}
                           className="pointer-events-none absolute left-1/2 z-10 hidden w-max -translate-x-1/2 rounded-md bg-ink px-2.5 py-1.5 text-xs leading-snug text-white tabular-nums group-hover:block group-focus-visible:block"
                         >
-                          Digit {stat.digit}
+                          {t.benford.tipDigit(stat.digit)}
                           <br />
-                          {observed} observed ({count})
+                          {t.benford.tipObserved(observed, count)}
                           <br />
-                          {expected} expected
+                          {t.benford.tipExpected(expected)}
                         </span>
                       </div>
                     );
@@ -181,11 +194,11 @@ export function BenfordChart({ analysis }: BenfordChartProps) {
           <div aria-hidden="true" className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-ui text-ink-2">
             <span className="inline-flex items-center gap-2">
               <span className="inline-block h-3 w-3 rounded-t-xs bg-ink-3" />
-              Observed share
+              {t.benford.legendObserved}
             </span>
             <span className="inline-flex items-center gap-2">
               <span className="inline-block h-0.5 w-4 bg-ink" />
-              Benford&rsquo;s expectation
+              {t.benford.legendExpected}
             </span>
           </div>
         </>
@@ -193,25 +206,25 @@ export function BenfordChart({ analysis }: BenfordChartProps) {
 
       <details className="mt-3 text-ui">
         <summary className="cursor-pointer text-ink-2 underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen">
-          Show the digit table
+          {t.benford.showTable}
         </summary>
-        <TableRegion label={`Digit table for ${analysis.column_name}`} className="mt-2 max-w-md">
-          <DataTable caption={`Leading digits of ${analysis.column_name}`} density="compact">
+        <TableRegion label={t.benford.tableLabel(analysis.column_name)} className="mt-2 max-w-md">
+          <DataTable caption={t.benford.tableCaption(analysis.column_name)} density="compact">
             <thead>
               <tr>
-                <HeaderCell>Digit</HeaderCell>
-                <HeaderCell numeric>Values</HeaderCell>
-                <HeaderCell numeric>Observed</HeaderCell>
-                <HeaderCell numeric>Expected</HeaderCell>
+                <HeaderCell>{t.benford.colDigit}</HeaderCell>
+                <HeaderCell numeric>{t.benford.colValues}</HeaderCell>
+                <HeaderCell numeric>{t.benford.colObserved}</HeaderCell>
+                <HeaderCell numeric>{t.benford.colExpected}</HeaderCell>
               </tr>
             </thead>
             <tbody>
               {analysis.digit_distribution.map((stat) => (
                 <Row key={stat.digit}>
                   <RowHeaderCell className="tabular-nums">{stat.digit}</RowHeaderCell>
-                  <Cell numeric>{formatCount(stat.observed_count)}</Cell>
-                  <Cell numeric>{formatPercent(stat.observed_ratio)}</Cell>
-                  <Cell numeric>{formatPercent(stat.expected_ratio)}</Cell>
+                  <Cell numeric>{format.count(stat.observed_count)}</Cell>
+                  <Cell numeric>{format.percent(stat.observed_ratio)}</Cell>
+                  <Cell numeric>{format.percent(stat.expected_ratio)}</Cell>
                 </Row>
               ))}
             </tbody>

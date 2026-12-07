@@ -7,6 +7,7 @@ between every candidate and live traffic.
 """
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -470,3 +471,84 @@ def test_cd_failed_smoke_check_leaves_traffic_on_the_previous_revision() -> None
             assert "--to-latest" not in command
             if command.startswith("gcloud run deploy"):
                 assert "--no-traffic" in command.split()
+
+
+# --- Polish P3 / P6: dependency updates and the coverage floor ------------------------------
+
+REPO_ROOT = WORKFLOWS_DIR.parents[1]
+
+
+def test_cd_passes_the_optional_public_site_url_to_the_web_build() -> None:
+    document = workflow("cd.yml")
+    builds = [c for c in job_commands(deploy_job()) if c.startswith("docker build")]
+
+    # Absolute Open Graph URLs need the site's own address; unset, the tags are left out.
+    assert any('--build-arg VITE_SITE_URL="$SITE_URL"' in c and '"$WEB_IMAGE"' in c for c in builds)
+    assert document["env"]["SITE_URL"] == "${{ vars.SITE_URL }}"
+    assert "SITE_URL is not set" not in workflow_text("cd.yml")
+
+
+def test_dependabot_updates_every_ecosystem_weekly_in_grouped_pull_requests() -> None:
+    config = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+
+    assert config["version"] == 2
+    updates = config["updates"]
+    assert {(u["package-ecosystem"], u["directory"]) for u in updates} == {
+        ("uv", "/backend"),
+        ("npm", "/frontend"),
+        ("github-actions", "/"),
+        ("docker", "/backend"),
+        ("docker", "/frontend"),
+    }
+    for update in updates:
+        name = f"{update['package-ecosystem']} {update['directory']}"
+        assert update["schedule"]["interval"] == "weekly", name
+        assert update["open-pull-requests-limit"] == 5, name
+        groups = update["groups"].values()
+        assert any(sorted(g["update-types"]) == ["minor", "patch"] for g in groups), name
+
+
+def test_backend_coverage_has_a_floor_of_93_percent() -> None:
+    pyproject = tomllib.loads(
+        (REPO_ROOT / "backend" / "pyproject.toml").read_text(encoding="utf-8")
+    )
+
+    assert pyproject["tool"]["coverage"]["report"]["fail_under"] == 93
+
+
+# --- Polish P5: the end-to-end job ----------------------------------------------------------
+
+
+def test_ci_e2e_job_runs_playwright_against_the_built_web_image() -> None:
+    e2e = workflow("ci.yml")["jobs"]["e2e"]
+    lines = job_commands(e2e)
+
+    postgres = e2e["services"]["postgres"]
+    assert postgres["image"] == "postgres:16-alpine"
+    assert postgres["ports"] == ["127.0.0.1:5432:5432"]
+    assert e2e["env"]["ENV"] == "local"
+    assert "@127.0.0.1:5432/" in e2e["env"]["DATABASE_URL"]
+    # Deterministic: the rules engine only, never a live model call.
+    assert str(e2e["env"]["VERTEX_AI_ENABLED"]).lower() == "false"
+    assert any("JWT_SECRET_KEY=$(openssl rand -hex 32)" in c for c in lines)
+
+    order = [
+        position(lines, fragment)
+        for fragment in (
+            "uv sync --frozen --extra dev",
+            "alembic upgrade head",
+            "uvicorn app.main:app --host 127.0.0.1 --port 8000",
+            "docker build --build-arg VITE_API_BASE_URL=http://127.0.0.1:8000",
+            "docker run --detach --publish 5173:8080",
+            "http://127.0.0.1:8000/api/v1/health",
+            "http://localhost:5173/",
+            "npm ci",
+            "npx playwright install --with-deps chromium",
+            "npm run test:e2e",
+        )
+    ]
+    assert order == sorted(order)
+    assert len(set(order)) == len(order)
+    waits = [c for c in lines if c.startswith("curl")]
+    assert len(waits) == 2
+    assert all("--fail" in c and "--retry" in c for c in waits)

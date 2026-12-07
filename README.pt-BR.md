@@ -37,7 +37,9 @@
 
 > **URL no Cloud Run:** https://quantis-web-1025217367368.us-central1.run.app/
 >
-> Clique em **Start the 1-click recruiter demo**. Não é preciso criar conta; a sessão de demonstração expira após uma hora e abre duas auditorias de planilhas e dois lotes de transações já carregados.
+> Clique em **Iniciar a demonstração de 1 clique para recrutadores** (**Start the 1-click recruiter demo** com a interface em inglês). Não é preciso criar conta; a sessão de demonstração expira após uma hora e abre duas auditorias de planilhas e dois lotes de transações já carregados.
+>
+> A interface está disponível em português do Brasil e em inglês: segue o idioma do navegador, e o seletor **EN / PT** no topo de cada página troca o idioma (a escolha fica salva). O conteúdo gerado pelo backend, como as narrativas dos relatórios e os nomes dos exemplos, continua em inglês.
 
 ## Visão geral
 
@@ -263,6 +265,9 @@ npm run lint
 npx tsc --noEmit
 npx vitest run
 npm run build
+
+# Ponta a ponta (de frontend/; requer a API em 127.0.0.1:8000 e a imagem web em localhost:5173)
+npm run test:e2e
 ```
 
 O harness de testes cria e remove seu próprio banco `quantis_test` a cada execução, portanto

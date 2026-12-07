@@ -72,14 +72,20 @@ async def run_maintenance_sweep(
     deleted_local_files = await sweep_local_storage(
         storage, now=now, retention=timedelta(hours=settings.LOCAL_STORAGE_RETENTION_HOURS)
     )
-    return MaintenanceSweepResponse(
-        recovered_audit_jobs=recovered_audit_jobs,
-        recovered_batch_evaluations=recovered_batches,
-        deleted_demo_users=deleted_demo_users,
-        deleted_refresh_tokens=deleted_refresh_tokens,
-        deleted_local_files=deleted_local_files,
-        executed_at=datetime.now(UTC),
+    counters = {
+        "recovered_audit_jobs": recovered_audit_jobs,
+        "recovered_batch_evaluations": recovered_batches,
+        "deleted_demo_users": deleted_demo_users,
+        "deleted_refresh_tokens": deleted_refresh_tokens,
+        "deleted_local_files": deleted_local_files,
+    }
+    # Cloud Scheduler does not record response bodies: this line is the sweep's only trace.
+    logger.info(
+        "Maintenance sweep completed: %s",
+        " ".join(f"{name}={count}" for name, count in counters.items()),
+        extra={"event": "maintenance_sweep_completed", **counters},
     )
+    return MaintenanceSweepResponse(**counters, executed_at=datetime.now(UTC))
 
 
 async def _recover_stranded_audit_jobs(

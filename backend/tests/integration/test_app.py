@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.api.v1.router import api_router
 from app.core.config import get_settings
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.core.security import create_access_token
 from app.main import app as module_level_app
 from app.models import User
@@ -39,7 +39,7 @@ def _add_probe_routes(app: FastAPI) -> FastAPI:
 
     @app.get("/_probe/denied")
     async def denied() -> None:
-        raise AuthError(
+        raise AppError(
             ErrorCode.AUTH_DEMO_RATE_LIMITED,
             "Too many demo sessions.",
             status_code=429,

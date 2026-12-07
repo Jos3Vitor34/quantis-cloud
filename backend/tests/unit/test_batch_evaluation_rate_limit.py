@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI, Request
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 from app.core.rate_limit import (
     BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
@@ -34,7 +34,7 @@ def test_the_submission_past_the_budget_is_a_429_with_retry_after() -> None:
     app = limited_app(1)
     enforce_batch_evaluation_rate_limit(request_from(app))
 
-    with pytest.raises(AuthError) as raised:
+    with pytest.raises(AppError) as raised:
         enforce_batch_evaluation_rate_limit(request_from(app))
 
     assert raised.value.status_code == 429
@@ -62,7 +62,7 @@ def test_each_app_gets_a_limiter_sized_by_the_setting(monkeypatch: pytest.Monkey
     app = create_app()
     enforce_batch_evaluation_rate_limit(request_from(app))
 
-    with pytest.raises(AuthError):
+    with pytest.raises(AppError):
         enforce_batch_evaluation_rate_limit(request_from(app))
     assert create_app().state.batch_evaluation_rate_limiter is not (
         app.state.batch_evaluation_rate_limiter
@@ -76,5 +76,5 @@ def test_the_default_budget_is_ten_per_hour() -> None:
     for _ in range(10):
         enforce_batch_evaluation_rate_limit(request_from(app))
 
-    with pytest.raises(AuthError):
+    with pytest.raises(AppError):
         enforce_batch_evaluation_rate_limit(request_from(app))

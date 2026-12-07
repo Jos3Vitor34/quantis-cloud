@@ -7,7 +7,7 @@ from collections.abc import Callable
 from fastapi import Request
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 
 DEMO_RATE_LIMIT_WINDOW_SECONDS = 3600
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600
@@ -95,12 +95,17 @@ def hash_client_ip(ip: str, *, secret: str) -> str:
 
 
 def resolve_client_ip(request: Request) -> str:
-    # Behind Cloud Run the socket peer is the Google front end, so the client is the first
-    # X-Forwarded-For hop. Locally that header is client-controlled and must be ignored.
-    if get_settings().ENV != "local":
-        forwarded = request.headers.get("x-forwarded-for")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
+    # Behind Cloud Run the socket peer is the Google front end. It keeps whatever
+    # X-Forwarded-For the client sent and appends the address it observed, so only the entries
+    # added by trusted proxies, counted from the right, can be believed. Locally the whole
+    # header is client-controlled and is ignored.
+    settings = get_settings()
+    if settings.ENV != "local":
+        # Every header line counts: a client may send its own lines before the appended one.
+        forwarded = ",".join(request.headers.getlist("x-forwarded-for"))
+        hops = [hop.strip() for hop in forwarded.split(",") if hop.strip()]
+        if len(hops) >= settings.TRUSTED_PROXY_HOPS:
+            return hops[-settings.TRUSTED_PROXY_HOPS]
     return request.client.host if request.client else UNKNOWN_CLIENT
 
 
@@ -114,7 +119,7 @@ def _enforce(
     """429 + `Retry-After` once the client's budget on `limiter` is spent."""
     retry_after = limiter.hit(_client_key(request))
     if retry_after is not None:
-        raise AuthError(
+        raise AppError(
             error_code,
             detail,
             status_code=429,

@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI, Request
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 from app.core.rate_limit import (
     EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
@@ -35,7 +35,7 @@ def test_the_generation_past_the_budget_is_a_429_with_retry_after() -> None:
     app = limited_app(1)
     check_executive_report_rate_limit(request_from(app))
 
-    with pytest.raises(AuthError) as raised:
+    with pytest.raises(AppError) as raised:
         check_executive_report_rate_limit(request_from(app))
 
     assert raised.value.status_code == 429
@@ -63,7 +63,7 @@ def test_each_app_gets_a_limiter_sized_by_the_setting(monkeypatch: pytest.Monkey
     app = create_app()
     check_executive_report_rate_limit(request_from(app))
 
-    with pytest.raises(AuthError):
+    with pytest.raises(AppError):
         check_executive_report_rate_limit(request_from(app))
     assert create_app().state.executive_report_rate_limiter is not (
         app.state.executive_report_rate_limiter
@@ -99,7 +99,7 @@ def test_a_refunded_generation_can_be_spent_again() -> None:
     refund_executive_report_rate_limit(request_from(app))
 
     check_executive_report_rate_limit(request_from(app))
-    with pytest.raises(AuthError):
+    with pytest.raises(AppError):
         check_executive_report_rate_limit(request_from(app))
 
 

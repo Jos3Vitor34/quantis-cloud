@@ -45,7 +45,7 @@ from sqlalchemy import CursorResult, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 from app.models import Anomaly, AuditJob, User
 from app.models.anomaly import AnomalySeverity
 from app.models.audit_job import AuditFileFormat
@@ -613,7 +613,7 @@ async def export_audit_workbook_for_user(
         session, user, job_id, with_summary=True, with_report=True
     )
     if job.status != "COMPLETED":
-        raise AuthError(
+        raise AppError(
             ErrorCode.AUDIT_JOB_NOT_COMPLETED,
             JOB_NOT_COMPLETED_DETAIL,
             status_code=status.HTTP_409_CONFLICT,

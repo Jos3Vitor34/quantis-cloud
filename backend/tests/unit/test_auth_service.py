@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.core.rate_limit import SlidingWindowRateLimiter, hash_client_ip, resolve_client_ip
 from app.core.security import hash_password, hash_refresh_token, verify_password
 from app.main import summarize_validation_errors
@@ -143,7 +143,7 @@ def test_demo_refresh_token_expiry_is_capped_at_the_user_creation_time_not_issue
 def test_no_refresh_token_is_issued_once_the_demo_session_has_expired() -> None:
     user = make_demo_user(created_at=NOW)
 
-    with pytest.raises(AuthError) as exc_info:
+    with pytest.raises(AppError) as exc_info:
         new_demo_refresh_token(user, now=NOW + timedelta(hours=1))
 
     assert exc_info.value.error_code == ErrorCode.AUTH_DEMO_SESSION_EXPIRED
@@ -166,7 +166,7 @@ def test_access_lifetime_is_clamped_to_the_remaining_demo_session() -> None:
 def test_no_access_token_is_issued_once_the_demo_session_has_expired() -> None:
     user = make_demo_user(created_at=NOW)
 
-    with pytest.raises(AuthError) as exc_info:
+    with pytest.raises(AppError) as exc_info:
         demo_access_lifetime(user, now=NOW + timedelta(hours=1))
 
     assert exc_info.value.error_code == ErrorCode.AUTH_DEMO_SESSION_EXPIRED
@@ -283,12 +283,43 @@ def test_locally_the_socket_address_is_used_and_forwarded_headers_are_ignored() 
     assert resolve_client_ip(request) == "127.0.0.1"
 
 
-def test_on_cloud_run_the_first_forwarded_hop_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_on_cloud_run_the_hop_appended_by_the_front_end_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Cloud Run keeps whatever the client sent and appends the address it observed.
     monkeypatch.setenv("ENV", "staging")
     get_settings.cache_clear()
-    request = make_request(("10.0.0.1", 5000), forwarded_for=" 198.51.100.9 , 10.0.0.1")
+    request = make_request(("10.0.0.1", 5000), forwarded_for=" 203.0.113.66 , 198.51.100.9 ")
 
     assert resolve_client_ip(request) == "198.51.100.9"
+
+
+def test_blank_forwarded_entries_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENV", "production")
+    get_settings.cache_clear()
+    request = make_request(("10.0.0.1", 5000), forwarded_for="198.51.100.9, , ")
+
+    assert resolve_client_ip(request) == "198.51.100.9"
+
+
+def test_trusted_proxy_hops_counts_from_the_right(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "2")
+    get_settings.cache_clear()
+    request = make_request(("10.0.0.1", 5000), forwarded_for="203.0.113.66, 198.51.100.9, 10.0.0.1")
+
+    assert resolve_client_ip(request) == "198.51.100.9"
+
+
+def test_fewer_forwarded_entries_than_trusted_hops_falls_back_to_the_socket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ENV", "production")
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "2")
+    get_settings.cache_clear()
+    request = make_request(("10.0.0.1", 5000), forwarded_for="198.51.100.9")
+
+    assert resolve_client_ip(request) == "10.0.0.1"
 
 
 def test_on_cloud_run_without_a_forwarded_header_the_socket_address_is_used(
@@ -298,6 +329,16 @@ def test_on_cloud_run_without_a_forwarded_header_the_socket_address_is_used(
     get_settings.cache_clear()
 
     assert resolve_client_ip(make_request(("10.0.0.1", 5000))) == "10.0.0.1"
+
+
+def test_repeated_forwarded_headers_are_read_as_one_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A client may send its own X-Forwarded-For lines; the front end's entry is still last.
+    monkeypatch.setenv("ENV", "production")
+    get_settings.cache_clear()
+    headers = [(b"x-forwarded-for", b"10.9.9.9"), (b"x-forwarded-for", b"198.51.100.9")]
+    request = Request({"type": "http", "headers": headers, "client": ("10.0.0.1", 5000)})
+
+    assert resolve_client_ip(request) == "198.51.100.9"
 
 
 def test_a_request_without_a_client_address_maps_to_a_shared_bucket() -> None:
@@ -447,7 +488,7 @@ async def test_the_right_password_returns_the_user(standard_hash: str) -> None:
 
 
 async def test_a_wrong_password_is_invalid_credentials(standard_hash: str) -> None:
-    with pytest.raises(AuthError) as exc_info:
+    with pytest.raises(AppError) as exc_info:
         await auth_service.verify_credentials(make_user(standard_hash), "Wr0ngPassword")
 
     assert exc_info.value.error_code == ErrorCode.AUTH_INVALID_CREDENTIALS
@@ -466,7 +507,7 @@ async def test_unknown_wrong_password_and_demo_accounts_are_indistinguishable(
 
     errors = []
     for user, password in cases:
-        with pytest.raises(AuthError) as exc_info:
+        with pytest.raises(AppError) as exc_info:
             await auth_service.verify_credentials(user, password)
         errors.append(exc_info.value)
 
@@ -486,7 +527,7 @@ async def test_every_login_attempt_costs_one_password_verification(
 
     for user in (None, demo, standard):
         spy.hashes.clear()
-        with pytest.raises(AuthError):
+        with pytest.raises(AppError):
             await auth_service.verify_credentials(user, VALID_PASSWORD)
         assert len(spy.hashes) == 1
 
@@ -494,7 +535,7 @@ async def test_every_login_attempt_costs_one_password_verification(
     # never against the demo account's own hash.
     spy.hashes.clear()
     for user in (None, demo):
-        with pytest.raises(AuthError):
+        with pytest.raises(AppError):
             await auth_service.verify_credentials(user, VALID_PASSWORD)
     assert spy.hashes[0] == spy.hashes[1]
     assert spy.hashes[0] != demo.hashed_password
@@ -611,7 +652,7 @@ async def test_a_saturated_password_pool_answers_429_instead_of_queueing(
     holders = await occupy_both_password_slots(monkeypatch)
 
     started = time.perf_counter()
-    with pytest.raises(AuthError) as exc_info:
+    with pytest.raises(AppError) as exc_info:
         if operation == "verify":
             await auth_service.verify_credentials(make_user(LOCKED_HASH), VALID_PASSWORD)
         else:
@@ -631,7 +672,7 @@ async def test_a_timed_out_waiter_does_not_leak_a_password_slot(
 ) -> None:
     set_password_op_timeout(monkeypatch, "0.1")
     holders = await occupy_both_password_slots(monkeypatch)
-    with pytest.raises(AuthError):
+    with pytest.raises(AppError):
         await auth_service.verify_credentials(make_user(LOCKED_HASH), VALID_PASSWORD)
     await asyncio.gather(*holders)
 

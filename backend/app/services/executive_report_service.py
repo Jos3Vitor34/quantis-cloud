@@ -41,7 +41,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 from app.core.rate_limit import (
     check_executive_report_rate_limit,
     refund_executive_report_rate_limit,
@@ -1190,7 +1190,7 @@ async def get_or_generate_executive_report(
         session, user, job_id, with_summary=True, with_report=True
     )
     if job.status != "COMPLETED":
-        raise AuthError(
+        raise AppError(
             ErrorCode.AUDIT_JOB_NOT_COMPLETED,
             JOB_NOT_COMPLETED_DETAIL,
             status_code=status.HTTP_409_CONFLICT,

@@ -189,7 +189,7 @@ export async function downloadAuditExport(
   if (isJsonResponse(response)) {
     const body: unknown = await response.json().catch(() => null);
     if (!isSignedUrlResponse(body)) {
-      throw new ApiError(response.status, MALFORMED_EXPORT_MESSAGE);
+      throw new ApiError(response.status, MALFORMED_EXPORT_MESSAGE, null, null, "malformed_export");
     }
     clickDownloadLink(body.download_url, body.filename);
     return;

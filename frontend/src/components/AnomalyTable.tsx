@@ -1,19 +1,12 @@
 import { useId } from "react";
 import type { ReactNode } from "react";
 
-import {
-  ANOMALY_TYPE_LABELS,
-  ANOMALY_TYPES,
-  Breakable,
-  formatCount,
-  SEVERITIES,
-  SEVERITY_LABELS,
-  SeverityBadge,
-} from "./auditLabels";
+import { ANOMALY_TYPES, Breakable, SEVERITIES, SeverityBadge } from "./auditLabels";
 import { buttonClass, FIELD, FIELD_LABEL } from "./ui/controls";
 import { cx } from "./ui/cx";
 import { Cell, DataTable, HeaderCell, Row, TableRegion } from "./ui/DataTable";
 import { Identifier } from "./ui/Surface";
+import { useI18n } from "../i18n/I18nProvider";
 import type { AnomalyResponse, AnomalySeverity, AnomalyType } from "../types/audit";
 
 export interface AnomalyFilters {
@@ -49,8 +42,9 @@ function Muted({ children }: { children: ReactNode }) {
 
 /** A value the engine neutralized with a leading apostrophe is a payload: set it as one. */
 function ObservedValue({ value }: { value: string }) {
+  const { t } = useI18n();
   if (value === "") {
-    return <Muted>Blank</Muted>;
+    return <Muted>{t.anomalyTable.blank}</Muted>;
   }
   return value.startsWith("'") ? <Identifier>{value}</Identifier> : <>{value}</>;
 }
@@ -69,6 +63,7 @@ export function AnomalyTable({
 }: AnomalyTableProps) {
   const typeId = useId();
   const severityId = useId();
+  const { t, format } = useI18n();
   const filtered = anomalyType !== null || severity !== null;
   const first = offset + 1;
   const last = offset + anomalies.length;
@@ -81,7 +76,7 @@ export function AnomalyTable({
       <div className="flex flex-col gap-4 sm:flex-row">
         <div>
           <label htmlFor={typeId} className={FIELD_LABEL}>
-            Finding type
+            {t.anomalyTable.typeFilter}
           </label>
           <select
             id={typeId}
@@ -94,17 +89,17 @@ export function AnomalyTable({
             }}
             className={SELECT_CLASS}
           >
-            <option value="">All types</option>
+            <option value="">{t.anomalyTable.allTypes}</option>
             {ANOMALY_TYPES.map((type) => (
               <option key={type} value={type}>
-                {ANOMALY_TYPE_LABELS[type]}
+                {t.labels.anomalyType[type]}
               </option>
             ))}
           </select>
         </div>
         <div>
           <label htmlFor={severityId} className={FIELD_LABEL}>
-            Severity
+            {t.anomalyTable.severityFilter}
           </label>
           <select
             id={severityId}
@@ -118,10 +113,10 @@ export function AnomalyTable({
             }}
             className={SELECT_CLASS}
           >
-            <option value="">All severities</option>
+            <option value="">{t.anomalyTable.allSeverities}</option>
             {SEVERITIES.map((level) => (
               <option key={level} value={level}>
-                {SEVERITY_LABELS[level]}
+                {t.labels.severity[level]}
               </option>
             ))}
           </select>
@@ -130,20 +125,23 @@ export function AnomalyTable({
 
       {total === 0 ? (
         <p className="mt-6 text-prose font-medium">
-          {filtered ? "No findings match these filters." : "No findings. Every check passed."}
+          {filtered ? t.anomalyTable.noMatch : t.anomalyTable.none}
         </p>
       ) : (
         <>
-          <TableRegion label="Findings table" className="mt-6">
-            <DataTable caption="Findings" className={cx("min-w-[44rem]", busy && "opacity-60")}>
+          <TableRegion label={t.anomalyTable.tableLabel} className="mt-6">
+            <DataTable
+              caption={t.anomalyTable.caption}
+              className={cx("min-w-[44rem]", busy && "opacity-60")}
+            >
               <thead>
                 <tr>
-                  <HeaderCell>Severity</HeaderCell>
-                  <HeaderCell>Finding</HeaderCell>
-                  <HeaderCell numeric>Row</HeaderCell>
-                  <HeaderCell>Column</HeaderCell>
-                  <HeaderCell>Value</HeaderCell>
-                  <HeaderCell>Expected</HeaderCell>
+                  <HeaderCell>{t.anomalyTable.colSeverity}</HeaderCell>
+                  <HeaderCell>{t.anomalyTable.colFinding}</HeaderCell>
+                  <HeaderCell numeric>{t.anomalyTable.colRow}</HeaderCell>
+                  <HeaderCell>{t.anomalyTable.colColumn}</HeaderCell>
+                  <HeaderCell>{t.anomalyTable.colValue}</HeaderCell>
+                  <HeaderCell>{t.anomalyTable.colExpected}</HeaderCell>
                 </tr>
               </thead>
               <tbody>
@@ -152,17 +150,19 @@ export function AnomalyTable({
                     <Cell>
                       <SeverityBadge severity={finding.severity} />
                     </Cell>
-                    <Cell className="font-medium">{ANOMALY_TYPE_LABELS[finding.anomaly_type]}</Cell>
+                    <Cell className="font-medium">
+                      {t.labels.anomalyType[finding.anomaly_type]}
+                    </Cell>
                     <Cell numeric>
                       {finding.row_index === null ? (
-                        <Muted>Whole column</Muted>
+                        <Muted>{t.anomalyTable.wholeColumn}</Muted>
                       ) : (
-                        formatCount(finding.row_index)
+                        format.count(finding.row_index)
                       )}
                     </Cell>
                     <Cell className="break-words">
                       {finding.column_name === null ? (
-                        <Muted>Whole row</Muted>
+                        <Muted>{t.anomalyTable.wholeRow}</Muted>
                       ) : (
                         <Breakable text={finding.column_name} />
                       )}
@@ -179,10 +179,7 @@ export function AnomalyTable({
             </DataTable>
           </TableRegion>
           {neutralized && (
-            <p className="mt-2 max-w-[60ch] text-ui text-ink-2">
-              Values that would run as spreadsheet formulas are shown with a leading apostrophe
-              (&apos;) that disables them.
-            </p>
+            <p className="mt-2 max-w-[60ch] text-ui text-ink-2">{t.anomalyTable.neutralized}</p>
           )}
         </>
       )}
@@ -190,8 +187,12 @@ export function AnomalyTable({
       {total > 0 && (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <p aria-live="polite" className="text-ui text-ink-3 tabular-nums">
-            Showing {formatCount(first)}–{formatCount(last)} of {formatCount(total)}{" "}
-            {total === 1 ? "finding" : "findings"}
+            {t.anomalyTable.showing(
+              format.count(first),
+              format.count(last),
+              format.count(total),
+              total,
+            )}
           </p>
           <div className="flex gap-2">
             {/* aria-disabled, not `disabled`: reaching the last page keeps focus on the button. */}
@@ -205,7 +206,7 @@ export function AnomalyTable({
               }}
               className={PAGE_BUTTON_CLASS}
             >
-              Previous page
+              {t.anomalyTable.previous}
             </button>
             <button
               type="button"
@@ -217,7 +218,7 @@ export function AnomalyTable({
               }}
               className={PAGE_BUTTON_CLASS}
             >
-              Next page
+              {t.anomalyTable.next}
             </button>
           </div>
         </div>
