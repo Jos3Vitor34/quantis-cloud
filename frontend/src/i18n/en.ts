@@ -105,11 +105,11 @@ export const en = {
     } as Record<AnomalyType, string>,
     /** Shown with CSS `capitalize`. */
     columnType: {
-      NUMERIC: "numeric",
-      CATEGORICAL: "categorical",
-      DATETIME: "datetime",
-      BOOLEAN: "boolean",
-      EMPTY: "empty",
+      NUMERIC: "Numeric",
+      CATEGORICAL: "Categorical",
+      DATETIME: "Datetime",
+      BOOLEAN: "Boolean",
+      EMPTY: "Empty",
     } as Record<ColumnInferredType, string>,
     sample: "Sample",
     sampleTitle: "A read-only sample included with demo sessions",

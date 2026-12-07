@@ -30,7 +30,6 @@ export function fieldMessageText(message: FieldMessage, messages: Messages = en)
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 128;
 export const EMAIL_MAX_LENGTH = 255;
-export const PASSWORD_RULES_HINT = en.validation.passwordRules;
 
 // Registration needs a dotted domain; sign-in only needs the "@" shape the server checks, so a
 // demo address (`@demo.quantis.local`) still reaches the server and gets the same 401.

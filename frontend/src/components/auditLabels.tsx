@@ -8,11 +8,8 @@ import {
   StatusMark,
 } from "./ui/Badges";
 import { en } from "../i18n/en";
-import { formattersFor } from "../i18n/format";
 import { useI18n } from "../i18n/I18nProvider";
 import type { AnomalySeverity, AnomalyType, AuditJobStatus } from "../types/audit";
-
-export { withTrueMinus } from "../i18n/format";
 
 /**
  * File and column names with line-break opportunities after `_`, `-` and `.`, so
@@ -34,17 +31,11 @@ export function Breakable({ text }: { text: string }) {
 }
 
 /**
- * Display order and English names; the API's own order of severities is most severe first.
- * Components word them with `t.labels` from `useI18n()`.
+ * Display order, taken from the English labels; the API's own order of severities is most
+ * severe first. Components word them with `t.labels` from `useI18n()`.
  */
-export const ANOMALY_TYPE_LABELS: Record<AnomalyType, string> = en.labels.anomalyType;
-
-export const SEVERITY_LABELS: Record<AnomalySeverity, string> = en.labels.severity;
-
-export const SEVERITIES = Object.keys(SEVERITY_LABELS) as AnomalySeverity[];
-export const ANOMALY_TYPES = Object.keys(ANOMALY_TYPE_LABELS) as AnomalyType[];
-
-export const STATUS_LABELS: Record<AuditJobStatus, string> = en.labels.status;
+export const SEVERITIES = Object.keys(en.labels.severity) as AnomalySeverity[];
+export const ANOMALY_TYPES = Object.keys(en.labels.anomalyType) as AnomalyType[];
 
 /** The severity in words on a tint that ranks it, with a rank glyph; never colour alone. */
 export function SeverityBadge({ severity }: { severity: AnomalySeverity }) {
@@ -68,15 +59,4 @@ export function SampleBadge({ title }: { title?: string }) {
 export function AuditStatusMark({ status }: { status: AuditJobStatus }) {
   const { t } = useI18n();
   return <StatusMark state={lifecycleOf(status)}>{t.labels.status[status]}</StatusMark>;
-}
-
-const english = formattersFor("en");
-
-/** English figures, for code outside components; components use `format` from `useI18n()`. */
-export function formatCount(value: number): string {
-  return english.count(value);
-}
-
-export function formatPercent(ratio: number): string {
-  return english.percent(ratio);
 }

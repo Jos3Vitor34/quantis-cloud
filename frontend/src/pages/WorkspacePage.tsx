@@ -209,7 +209,7 @@ function ColumnTable({ columns }: { columns: ColumnProfile[] }) {
               <RowHeaderCell className="break-words">
                 <Breakable text={column.name} />
               </RowHeaderCell>
-              <Cell className="text-ink-2 capitalize">
+              <Cell className="text-ink-2">
                 {t.labels.columnType[column.inferred_type]}
               </Cell>
               <Cell numeric>

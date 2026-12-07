@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
 
-import { formattersFor } from "../i18n/format";
 import { useI18n } from "../i18n/I18nProvider";
 import { describeError } from "../services/describeError";
 import type {
@@ -33,14 +32,6 @@ const PRIORITY_RANK: Record<ExecutiveRemediationPriority, Rank> = {
   SHORT_TERM: 2,
   MEDIUM_TERM: 1,
 };
-
-/**
- * English money: `$143,000.00`, `€1,250.50`, `−$75.00` (a true minus); a code Intl rejects is
- * shown after the amount instead. Components use `format.currency` from `useI18n()`.
- */
-export function formatMoney(amount: number, currency: string): string {
-  return formattersFor("en").currency(amount, currency);
-}
 
 /** The settled first load of one (job, attempt). */
 interface Outcome {

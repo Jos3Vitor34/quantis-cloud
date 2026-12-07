@@ -2,7 +2,6 @@ import { useCallback, useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 
 import { useAuth } from "../context/AuthContext";
-import { en } from "../i18n/en";
 import { useI18n } from "../i18n/I18nProvider";
 import type { Locale, Messages } from "../i18n/messages";
 import {
@@ -15,7 +14,6 @@ import type {
   BatchEvaluationStatus,
   BatchRiskTier,
   FlaggedTransactionAnomalyResponse,
-  TransactionAnomalyCategory,
   TransactionBatchEvaluationResponse,
   TransactionBatchEvaluationSummaryResponse,
   TransactionItemInput,
@@ -35,9 +33,6 @@ const MAX_POLLS = 120;
 const MAX_TRANSACTIONS = 1_000;
 const CURRENCIES = ["USD", "EUR", "GBP", "BRL"] as const;
 const ACTIVE_STATUSES: ReadonlySet<BatchEvaluationStatus> = new Set(["QUEUED", "RUNNING"]);
-
-/** English names; components word categories with `t.batch.category`. */
-export const CATEGORY_LABELS: Record<TransactionAnomalyCategory, string> = en.batch.category;
 
 /**
  * The scale's bands, as data-model.md defines the tiers (lower bound inclusive), tinted like the
