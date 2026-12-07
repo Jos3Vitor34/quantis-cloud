@@ -716,11 +716,15 @@ def _withheld(length: int) -> str:
     return f"[formula payload withheld: {length} characters]"
 
 
+def _withheld_length(candidate: CandidateAnomaly, name: str) -> int:
+    """The length the prompt shows for a formula field: without the neutralizing apostrophe."""
+    return len(cast(str, getattr(candidate, name))) - 1
+
+
 def _prompt_text(candidate: CandidateAnomaly, name: str) -> str:
-    value = cast(str, getattr(candidate, name))
     if name in candidate.formula_fields:
-        return _withheld(len(value) - 1)  # without the neutralizing apostrophe
-    return value[:PROMPT_TEXT_LIMIT]
+        return _withheld(_withheld_length(candidate, name))
+    return cast(str, getattr(candidate, name))[:PROMPT_TEXT_LIMIT]
 
 
 def build_batch_prompt(batch_name: str, currency: str, baseline: BatchAssessment) -> str:
@@ -921,20 +925,29 @@ def batch_identifier_figures(
     and timestamp: quoting a name is not stating a figure (`Q4_2026_...` gives 4 and 2026, never
     20).
 
-    Only what the prompt shows: unflagged transactions give none, and neither does formula text,
-    which the prompt withholds, so the model cannot be quoting either.
+    Only what the prompt shows: unflagged transactions give none, and formula text, which the
+    prompt withholds, gives only the length the prompt states in its place
+    (`[formula payload withheld: 47 characters]` gives 47), never its own numbers.
     """
     # The worker passes the stored name, which is already `'`-prefixed.
     name = batch_name.removeprefix("'")
-    texts = [] if is_formula_injection(name) else [name]
+    texts: list[str] = []
+    lengths: list[float] = []
+    if is_formula_injection(name):
+        lengths.append(len(name))
+    else:
+        texts.append(name)
     for candidate in anomalies:
-        texts += [
-            cast(str, getattr(candidate, field_name))
-            for field_name in _IDENTIFIER_FIELDS
-            if field_name not in candidate.formula_fields
-        ]
+        for field_name in _IDENTIFIER_FIELDS:
+            if field_name in candidate.formula_fields:
+                lengths.append(_withheld_length(candidate, field_name))
+            else:
+                texts.append(cast(str, getattr(candidate, field_name)))
     return frozenset(
-        value for text in texts for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)
+        [
+            *lengths,
+            *(value for text in texts for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)),
+        ]
     )
 
 

@@ -614,7 +614,10 @@ def _ground_truth_values(context: ReportContext, exposure: FinancialExposure) ->
     for finding in context.findings[:PROMPT_FINDINGS_LIMIT]:
         values += [finding.row_index, _finding_amount(finding)]
         texts = [finding.expected_or_threshold]
-        if finding.anomaly_type != "FORMULA_INJECTION":  # withheld from the prompt
+        if finding.anomaly_type == "FORMULA_INJECTION":
+            # Withheld from the prompt, which shows only its length.
+            values.append(len(finding.observed_value))
+        else:
             texts.append(finding.observed_value)
         for text in texts:
             values += [value for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)]
