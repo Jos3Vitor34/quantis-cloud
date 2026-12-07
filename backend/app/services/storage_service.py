@@ -45,8 +45,13 @@ def batch_key(batch_id: uuid.UUID) -> str:
     return f"{batch_id}.batch.json"
 
 
+def is_storage_key(name: str) -> bool:
+    """Whether `name` is a key this app stores (an upload, an export or a batch payload)."""
+    return _KEY_PATTERN.fullmatch(name) is not None
+
+
 def _check_key(key: str) -> str:
-    if not _KEY_PATTERN.fullmatch(key):
+    if not is_storage_key(key):
         raise ValueError(f"invalid storage key: {key!r}")
     return key
 

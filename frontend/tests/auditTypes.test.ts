@@ -4,6 +4,7 @@ import type {
   AnomalyResponse,
   AnomalySeverity,
   AnomalyType,
+  AuditExportSignedUrlResponse,
   AuditFileFormat,
   AuditJobListResponse,
   AuditJobResponse,
@@ -204,6 +205,14 @@ describe("executive report types mirror specs/openapi.yaml (feature 003)", () =>
       model_name: string;
       is_fallback: boolean;
       generated_at: string;
+    }>();
+  });
+
+  it("AuditExportSignedUrlResponse carries a signed download URL as JSON", () => {
+    expectTypeOf<AuditExportSignedUrlResponse>().toEqualTypeOf<{
+      download_url: string;
+      expires_at: string;
+      filename: string;
     }>();
   });
 });

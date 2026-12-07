@@ -9,6 +9,11 @@ spec does. Phase 4 (US2, T018) adds `GET /api/v1/audits/{job_id}/export`. Phase 
 adds the internal Cloud Tasks operation `POST /api/v1/internal/tasks/audit-jobs/{job_id}` and
 parity of the generated `/openapi.json` with this slice: every contract operation and component
 schema is declared, structurally equal to the spec, and nothing outside the canonical spec is.
+
+Feature 005 (T019) superseded the export's `307` redirect with a JSON `200`
+(`AuditExportSignedUrlResponse`). The feature 003 copy keeps the old operation, so for the export
+the generated document is compared with the canonical spec instead (see
+`SUPERSEDED_BY_FEATURE_005`).
 """
 
 import uuid
@@ -456,10 +461,11 @@ def test_generated_openapi_declares_the_export_operation(generated: dict[str, An
 
 
 def test_generated_export_operation_matches_the_spec(generated: dict[str, Any]) -> None:
+    # The canonical (feature 005) export: the 307 of the feature 003 copy was superseded.
     actual = operations(generated)[(EXPORT_PATH, "get")]
-    documented = SPEC["paths"][EXPORT_PATH]["get"]
+    documented = CANONICAL_SPEC["paths"][EXPORT_PATH]["get"]
     actual_schemas = generated["components"]["schemas"]
-    spec_schemas = SPEC["components"]["schemas"]
+    spec_schemas = CANONICAL_SPEC["components"]["schemas"]
 
     assert "requestBody" not in actual
     assert normalize_schema(actual.get("parameters", []), actual_schemas) == normalize_schema(
@@ -587,6 +593,8 @@ FEATURE_003_OPERATIONS = sorted(
     [(EXECUTIVE_REPORT_PATH, "get"), (EXPORT_PATH, "get"), (TASK_PATH, "post")]
 )
 SPEC_OPERATIONS = sorted(operations(SPEC))
+# Operations whose feature 003 shape a later feature replaced in the canonical spec.
+SUPERSEDED_BY_FEATURE_005 = {(EXPORT_PATH, "get")}
 
 
 def test_the_feature_003_contract_declares_exactly_the_feature_001_to_003_operations() -> None:
@@ -595,8 +603,21 @@ def test_the_feature_003_contract_declares_exactly_the_feature_001_to_003_operat
 
 
 def test_the_feature_003_contract_paths_equal_the_canonical_ones() -> None:
+    superseded_paths = {path for path, _method in SUPERSEDED_BY_FEATURE_005}
     for path, item in SPEC["paths"].items():
-        assert item == CANONICAL_SPEC["paths"][path], path
+        if path not in superseded_paths:
+            assert item == CANONICAL_SPEC["paths"][path], path
+
+
+def test_the_feature_003_export_documents_the_307_that_feature_005_superseded() -> None:
+    old = SPEC["paths"][EXPORT_PATH]["get"]["responses"]
+    new = CANONICAL_SPEC["paths"][EXPORT_PATH]["get"]["responses"]
+
+    assert "307" in old
+    assert "307" not in new
+    assert new["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/AuditExportSignedUrlResponse"
+    }
 
 
 def test_the_feature_003_contract_shares_the_canonical_version_info_servers_and_security() -> None:
@@ -681,9 +702,10 @@ def test_every_generated_operation_matches_the_feature_003_contract(
     path: str, method: str, generated: dict[str, Any]
 ) -> None:
     actual = operations(generated)[(path, method)]
-    documented = SPEC["paths"][path][method]
+    contract = CANONICAL_SPEC if (path, method) in SUPERSEDED_BY_FEATURE_005 else SPEC
+    documented = contract["paths"][path][method]
     actual_schemas = generated["components"]["schemas"]
-    spec_schemas = SPEC["components"]["schemas"]
+    spec_schemas = contract["components"]["schemas"]
 
     for key in ("operationId", "tags", "security"):
         assert actual.get(key) == documented.get(key), key

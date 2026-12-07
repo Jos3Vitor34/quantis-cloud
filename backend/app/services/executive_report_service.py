@@ -1106,15 +1106,36 @@ _report_worker_slots: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, async
 )
 
 
+class ReportSlotTimeoutError(TimeoutError):
+    """No report slot was free within the caller's timeout (raised only by the wait)."""
+
+
+# ASYNC109: `asyncio.timeout` around the `async with` would also cancel the work done in the
+# slot; this parameter bounds the wait for the slot alone (feature 005, T013).
 @asynccontextmanager
-async def report_worker_slot() -> AsyncIterator[None]:
-    """Hold one of `REPORT_WORKER_CONCURRENCY` report-generation slots on this event loop."""
+async def report_worker_slot(timeout: float | None = None) -> AsyncIterator[None]:  # noqa: ASYNC109
+    """Hold one of `REPORT_WORKER_CONCURRENCY` report-generation slots on this event loop.
+
+    With a `timeout` (seconds), the wait for a slot raises `ReportSlotTimeoutError` once it has
+    lasted that long; the default waits as long as it takes.
+    """
     loop = asyncio.get_running_loop()
     slots = _report_worker_slots.get(loop)
     if slots is None:
         slots = _report_worker_slots[loop] = asyncio.Semaphore(REPORT_WORKER_CONCURRENCY)
-    async with slots:
+    if timeout is None:
+        await slots.acquire()
+    else:
+        try:
+            await asyncio.wait_for(slots.acquire(), timeout=timeout)
+        except TimeoutError as exc:
+            raise ReportSlotTimeoutError(
+                f"No report worker slot was free within {timeout} s."
+            ) from exc
+    try:
         yield
+    finally:
+        slots.release()
 
 
 def metadata_summary_of(

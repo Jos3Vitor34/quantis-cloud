@@ -2,9 +2,9 @@
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.models.audit_job import AuditFileFormat, AuditJobStatus
@@ -155,3 +155,13 @@ class ExecutiveReportResponse(_AuditModel):
     model_name: str
     is_fallback: bool
     generated_at: datetime
+
+
+class AuditExportSignedUrlResponse(_AuditModel):
+    """`GET /audits/{job_id}/export` when storage signs a download URL (GCS, Feature 005)."""
+
+    # A plain string, not `AnyUrl`: a signed URL must be returned byte for byte, and `AnyUrl`
+    # would also add `minLength` to the schema the spec defines.
+    download_url: Annotated[str, Field(json_schema_extra={"format": "uri"})]
+    expires_at: datetime
+    filename: Annotated[str, Field(min_length=1, max_length=255)]

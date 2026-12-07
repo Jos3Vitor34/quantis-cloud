@@ -1413,6 +1413,68 @@ def test_the_report_slot_does_not_wait_for_the_audit_worker() -> None:
     assert asyncio.run(scenario())
 
 
+# --- Feature 005 (T013): a bounded wait for a report slot ---------------------------------------
+
+
+def test_a_free_report_slot_is_taken_at_once_with_a_timeout() -> None:
+    async def scenario() -> bool:
+        async with asyncio.timeout(1), service.report_worker_slot(timeout=0.01):
+            return True
+
+    assert asyncio.run(scenario())
+
+
+def test_a_full_report_slot_times_out_with_its_own_timeout_error() -> None:
+    async def scenario() -> tuple[type[BaseException], float]:
+        loop = asyncio.get_running_loop()
+        async with service.report_worker_slot(), service.report_worker_slot():
+            started = loop.time()
+            try:
+                # The 5 s guard turns a wait that ignores its timeout into a failure, not a hang.
+                async with asyncio.timeout(5), service.report_worker_slot(timeout=0.05):
+                    raise AssertionError("a third slot must not be granted")
+            except TimeoutError as error:
+                return type(error), loop.time() - started
+        raise AssertionError("the wait did not time out")
+
+    error_type, waited = asyncio.run(scenario())
+
+    assert error_type is service.ReportSlotTimeoutError
+    assert issubclass(service.ReportSlotTimeoutError, TimeoutError)
+    assert 0.04 <= waited < 1.0
+
+
+def test_a_timed_out_wait_leaks_no_slot() -> None:
+    async def scenario() -> int:
+        async with service.report_worker_slot(), service.report_worker_slot():
+            for _ in range(3):
+                with pytest.raises(service.ReportSlotTimeoutError):
+                    async with asyncio.timeout(5), service.report_worker_slot(timeout=0.01):
+                        pass
+        granted = 0
+        async with asyncio.timeout(1):
+            async with service.report_worker_slot(timeout=0.01):
+                granted += 1
+                async with service.report_worker_slot(timeout=0.01):
+                    granted += 1
+        return granted
+
+    assert asyncio.run(scenario()) == 2
+
+
+def test_a_timeout_inside_the_slot_is_not_a_slot_timeout() -> None:
+    # Only the wait for a slot raises ReportSlotTimeoutError; the held slot is released.
+    async def scenario() -> bool:
+        with pytest.raises(TimeoutError) as caught:
+            async with service.report_worker_slot(timeout=1.0):
+                raise TimeoutError("raised by the work itself")
+        assert type(caught.value) is TimeoutError
+        async with asyncio.timeout(1), service.report_worker_slot(), service.report_worker_slot():
+            return True
+
+    assert asyncio.run(scenario())
+
+
 # --- Phase 4 review: signed, comma-grouped figures -----------------------------------------------
 
 

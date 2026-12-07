@@ -22,7 +22,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 from openpyxl.worksheet.formula import ArrayFormula
 
-from app.services import statistical_engine
+from app.services import file_validator, statistical_engine
 from app.services.file_validator import is_formula_injection
 from app.services.statistical_engine import (
     BENFORD_CRITICAL_VALUE,
@@ -1473,3 +1473,304 @@ def test_array_formulas_are_classified_by_their_text() -> None:
     [finding] = of_type(audit_xlsx(buffer.getvalue()), "FORMULA_INJECTION")
 
     assert (finding.row_index, finding.column_name) == (1, "note")
+
+
+# --- Feature 005 (T015): Feature 002 hardening ---------------------------------------------------
+
+# (1) XLSX: a formula whose cached result is an empty string is a missing value.
+
+
+def with_empty_string_results(content: bytes, refs: Sequence[str]) -> bytes:
+    """Mark formula cells as Excel does for an empty-string result: `t="str"` and `<v></v>`."""
+    source = zipfile.ZipFile(io.BytesIO(content))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                for ref in refs:
+                    data, replaced = re.subn(
+                        rf'<c r="{ref}"([^>]*)>(\s*<f[^>]*>[^<]*</f>\s*)<v\s*/>'.encode(),
+                        rf'<c r="{ref}" t="str"\1>\2<v></v>'.encode(),
+                        data,
+                    )
+                    assert replaced == 1, ref
+            target.writestr(item, data)
+    return buffer.getvalue()
+
+
+def net_amount_xlsx() -> bytes:
+    content = xlsx_bytes(
+        {
+            "Data": [
+                ["amount", "net"],
+                [10, '=IF(A2>0,A2,"")'],
+                [-5, '=IF(A3>0,A3,"")'],
+                [30, '=IF(A4>0,A4,"")'],
+                [40, '=IF(A5>0,A5,"")'],
+            ]
+        }
+    )
+    content = with_cached_values(content, {"B2": "10", "B4": "30", "B5": "40"})
+    return with_empty_string_results(content, ["B3"])
+
+
+def test_an_empty_string_formula_result_is_a_missing_value() -> None:
+    outcome = audit_xlsx(net_amount_xlsx())
+
+    assert of_type(outcome, "FORMULA_INJECTION") == []
+    net = outcome.metadata_summary.columns[1]
+    assert (net.inferred_type, net.non_null_count, net.missing_count) == ("NUMERIC", 3, 1)
+    assert net.mean == pytest.approx(80 / 3)
+    [missing] = of_type(outcome, "MISSING_VALUE")
+    assert (missing.row_index, missing.column_name) == (2, "net")
+
+
+def test_empty_string_results_are_found_with_prefixed_namespaces() -> None:
+    outcome = audit_xlsx(with_prefixed_namespace(net_amount_xlsx()))
+
+    net = outcome.metadata_summary.columns[1]
+    assert (net.inferred_type, net.missing_count) == ("NUMERIC", 1)
+
+
+def test_empty_string_results_are_matched_on_the_sheet_that_is_audited() -> None:
+    # The first sheet is hidden; the audited sheet's own XML part decides which cells are empty.
+    workbook = Workbook()
+    hidden = workbook.active
+    hidden.title = "Hidden"
+    hidden.append(["x"])
+    hidden.append([1])
+    hidden.sheet_state = "hidden"
+    data = workbook.create_sheet("Data")
+    for row in [["amount", "net"], [10, "=A2"], [-5, '=IF(A3>0,A3,"")'], [30, "=A4"]]:
+        data.append(row)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    content = buffer.getvalue()
+    source = zipfile.ZipFile(io.BytesIO(content))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as target:
+        for item in source.infolist():
+            part = source.read(item.filename)
+            if item.filename == "xl/worksheets/sheet2.xml":
+                part = part.replace(b'<c r="B2"><f>A2</f><v />', b'<c r="B2"><f>A2</f><v>10</v>')
+                part = part.replace(b'<c r="B4"><f>A4</f><v />', b'<c r="B4"><f>A4</f><v>30</v>')
+                part = re.sub(
+                    rb'<c r="B3">(<f>[^<]*</f>)<v />', rb'<c r="B3" t="str">\1<v></v>', part
+                )
+            target.writestr(item, part)
+
+    outcome = audit_xlsx(out.getvalue())
+
+    net = outcome.metadata_summary.columns[1]
+    assert (net.inferred_type, net.non_null_count, net.missing_count) == ("NUMERIC", 2, 1)
+
+
+def test_a_dangerous_formula_with_an_empty_string_result_is_still_critical() -> None:
+    content = xlsx_bytes({"Data": [["amount", "note"], [1, '=WEBSERVICE("x")'], [2, "ok"]]})
+    content = with_empty_string_results(content, ["B2"])
+
+    [finding] = of_type(audit_xlsx(content), "FORMULA_INJECTION")
+
+    assert (finding.row_index, finding.column_name, finding.severity) == (1, "note", "CRITICAL")
+
+
+# (2) Benford: more identifier tokens, and sequences with a few gaps.
+
+
+@pytest.mark.parametrize("header", ["voucher", "check", "seq", "line", "Voucher", "Line Item"])
+def test_voucher_check_seq_and_line_columns_are_not_benford_eligible(header: str) -> None:
+    outcome = audit(column_csv(header, benford_values(BENFORD_HIGH)))
+
+    assert_benford_suppressed(outcome, 100)
+
+
+@pytest.mark.parametrize("header", ["voucher", "check", "seq", "line"])
+def test_the_new_identifier_tokens_are_identifier_tokens(header: str) -> None:
+    assert header in statistical_engine.IDENTIFIER_TOKENS
+
+
+def shuffled(values: list[int]) -> list[int]:
+    """A fixed permutation, so neither the row order nor its reverse is a sequence."""
+    size = len(values)
+    step = next(s for s in range(37, size) if math.gcd(s, size) == 1)
+    return [values[(i * step) % size] for i in range(size)]
+
+
+def gapped_sequence(irregular_steps: int, size: int = 100) -> list[int]:
+    """`size` unique values with step 7, except `irregular_steps` steps of 11."""
+    steps = [11] * irregular_steps + [7] * (size - 1 - irregular_steps)
+    values = [1000]
+    for step in steps:
+        values.append(values[-1] + step)
+    return values
+
+
+def test_a_filtered_id_range_missing_one_value_is_not_benford_eligible() -> None:
+    # 5000..5199 without 5100: 197 of 198 sorted steps equal the modal step of 1.
+    values = shuffled([v for v in range(5000, 5200) if v != 5100])
+
+    outcome = audit(column_csv("amount", values))
+
+    assert_benford_suppressed(outcome, 199)
+
+
+def test_a_sequence_where_95_percent_of_steps_are_modal_is_not_benford_eligible() -> None:
+    # 4 irregular steps of 99: 95 / 99 = 96.0% equal the modal step.
+    outcome = audit(column_csv("amount", shuffled(gapped_sequence(4))))
+
+    assert_benford_suppressed(outcome, 100)
+
+
+def test_a_sequence_where_fewer_than_95_percent_of_steps_are_modal_is_benford_eligible() -> None:
+    # 5 irregular steps of 99: 94 / 99 = 94.9% equal the modal step.
+    [analysis] = audit(
+        column_csv("amount", shuffled(gapped_sequence(5)))
+    ).metadata_summary.benford_analyses
+
+    assert analysis.eligible is True
+
+
+def test_a_near_sequence_of_cents_is_matched_despite_float_noise() -> None:
+    # Steps of 0.01 differ in their last bits once parsed as floats.
+    values = [f"{100 + 0.01 * i:.2f}" for i in range(60) if i != 30]
+
+    outcome = audit(column_csv("amount", values))
+
+    assert_benford_suppressed(outcome, 59)
+
+
+def test_a_near_sequence_with_many_repeats_is_still_benford_eligible() -> None:
+    # Unique ratio 0.5 < 0.9: the sorted-value check does not apply.
+    values = [v for v in range(5000, 5051) if v != 5025 for _ in range(2)]
+
+    [analysis] = audit(column_csv("amount", shuffled(values))).metadata_summary.benford_analyses
+
+    assert analysis.eligible is True
+
+
+# (3) XLSX: a command word in a string literal is benign; IMAGE and REGISTER are not.
+
+
+def test_a_quoted_command_word_in_a_benign_xlsx_formula_uses_its_cached_value() -> None:
+    content = xlsx_bytes(
+        {
+            "Data": [
+                ["amount", "rate"],
+                [1, '=VLOOKUP("cmd",Rates!A:B,2,FALSE)'],
+                [2, '=IF(A3="sh",1.5,2.5)'],
+                [3, 4.5],
+            ]
+        }
+    )
+    content = with_cached_values(content, {"B2": "3.5", "B3": "2.5"})
+
+    outcome = audit_xlsx(content)
+
+    assert of_type(outcome, "FORMULA_INJECTION") == []
+    rate = outcome.metadata_summary.columns[1]
+    assert (rate.inferred_type, rate.non_null_count) == ("NUMERIC", 3)
+
+
+@pytest.mark.parametrize(
+    "formula", ['=IMAGE("x")', '=_xlfn.IMAGE(A1,"alt")', '=REGISTER("Kernel32","WinExec")']
+)
+def test_image_and_register_formulas_are_critical_even_with_a_cached_value(formula: str) -> None:
+    content = xlsx_bytes({"Data": [["amount", "note"], [1, formula], [2, "ok"]]})
+    content = with_cached_values(content, {"B2": "0"})
+
+    [finding] = of_type(audit_xlsx(content), "FORMULA_INJECTION")
+
+    assert (finding.row_index, finding.column_name, finding.severity) == (1, "note", "CRITICAL")
+    assert finding.observed_value == "'" + formula
+
+
+# (4) A physical row cap that also counts blank and styled filler rows.
+
+
+def test_the_physical_row_caps_are_250_000_standard_and_62_500_demo() -> None:
+    assert file_validator.MAX_PHYSICAL_ROWS_STANDARD == 250_000
+    assert file_validator.MAX_PHYSICAL_ROWS_DEMO == 62_500
+
+
+def physical_csv(data_rows: int, blank_rows: int) -> str:
+    return "amount\n" + "".join(f"{i}\n" for i in range(1, data_rows + 1)) + "\n" * blank_rows
+
+
+def audit_with_physical_cap(csv_text: str, cap: int) -> AuditOutcome:
+    return audit_spreadsheet(
+        csv_text.encode(), "CSV", max_rows=100_000, is_demo=False, max_physical_rows=cap
+    )
+
+
+def test_a_csv_at_the_physical_row_cap_is_audited() -> None:
+    # 1 header + 3 data rows + 6 blank lines = 10 physical rows.
+    outcome = audit_with_physical_cap(physical_csv(3, 6), cap=10)
+
+    assert outcome.row_count == 3
+
+
+def test_blank_csv_lines_past_the_physical_row_cap_fail_the_audit() -> None:
+    with pytest.raises(
+        SpreadsheetAuditError,
+        match=r"^Spreadsheet exceeds the maximum allowed physical row limit of 10 rows "
+        r"for standard accounts\.$",
+    ):
+        audit_with_physical_cap(physical_csv(3, 7), cap=10)
+
+
+def test_leading_blank_lines_count_toward_the_physical_row_cap() -> None:
+    with pytest.raises(SpreadsheetAuditError, match="physical row limit"):
+        audit_with_physical_cap("\n" * 8 + "amount\n1\n2\n", cap=10)
+
+
+@pytest.mark.parametrize(
+    ("is_demo", "message"),
+    [
+        (True, "physical row limit of 62,500 rows for demo sessions."),
+        (False, "physical row limit of 250,000 rows for standard accounts."),
+    ],
+)
+def test_the_physical_row_cap_defaults_to_the_tier_cap(is_demo: bool, message: str) -> None:
+    cap = 62_500 if is_demo else 250_000
+    csv_text = physical_csv(2, cap - 2)  # cap + 1 physical rows
+
+    with pytest.raises(SpreadsheetAuditError, match=re.escape(message)):
+        audit_spreadsheet(csv_text.encode(), "CSV", max_rows=100_000, is_demo=is_demo)
+
+
+def test_a_demo_csv_under_the_standard_cap_passes_for_a_standard_user() -> None:
+    csv_text = physical_csv(2, 62_500)
+
+    outcome = audit_spreadsheet(csv_text.encode(), "CSV", max_rows=100_000, is_demo=False)
+
+    assert outcome.row_count == 2
+
+
+def styled_filler_xlsx(last_row: int) -> bytes:
+    """Two data rows, then one styled, value-less cell at `last_row` (gaps filled by openpyxl)."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["invoice", "amount"])
+    sheet.append(["INV-1", 10])
+    sheet.append(["INV-2", 20])
+    sheet.cell(row=last_row, column=1).font = Font(bold=True)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def test_styled_xlsx_filler_rows_past_the_physical_row_cap_fail_the_audit() -> None:
+    content = styled_filler_xlsx(62_501)
+    started = time.perf_counter()
+
+    with pytest.raises(SpreadsheetAuditError, match="physical row limit of 62,500 rows"):
+        audit_spreadsheet(content, "XLSX", max_rows=25_000, is_demo=True)
+
+    assert time.perf_counter() - started < 10
+
+
+def test_styled_xlsx_filler_rows_within_the_physical_row_cap_are_audited() -> None:
+    outcome = audit_spreadsheet(styled_filler_xlsx(62_500), "XLSX", max_rows=25_000, is_demo=True)
+
+    assert outcome.row_count == 2

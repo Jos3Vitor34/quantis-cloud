@@ -1,8 +1,8 @@
 # Quantis Cloud (`quantis-cloud`) — Antigravity Gemini Context & Operational Guide
 
 **Status**: Active | **Methodology**: Spec-Driven Development (SDD) & Strict Red-Green-Refactor TDD  
-**Constitution Version**: `1.0.0` ([`.specify/memory/constitution.md`](.specify/memory/constitution.md))  
-**Active Feature**: `004-automated-cloud-delivery-anomaly-detection` ([`specs/004-automated-cloud-delivery-anomaly-detection/`](specs/004-automated-cloud-delivery-anomaly-detection/), Features `001`–`004` 100% Complete & Signed Off; active branch `feat/vertex-gemini-4-hydrogen` — Ruling 3 Live Smoke Test **PASSED 3/3** on `quantis-cloud-jvf` in `global` for `gemini-4-hydrogen` with `thinking_level=LOW`, establishing `VERTEX_TIMEOUT_SECONDS=35.0` and `max_output_tokens=8192` ahead of Gemini 3.5/3.6/3.7 Flash retirement on `2027-01-28`)
+**Constitution Version**: `1.1.0` ([`.specify/memory/constitution.md`](.specify/memory/constitution.md))  
+**Active Feature**: None — Features `001`–`005` 100% Complete & Signed Off (Feature `005-operational-hardening-and-lifecycle` `T001`–`T020` APPROVED with 0 blockers on `2026-12-07`; Webhooks/`WebhookLog` retired via Constitution v1.1.0)
 
 ---
 
@@ -14,12 +14,12 @@
 
 | Layer | Technology Stack | Architectural Responsibility |
 | :--- | :--- | :--- |
-| **Backend & API (`quantis-api`)** | Python 3.12, FastAPI, Pydantic v2, `pydantic-settings`, SQLAlchemy 2.0 (Async + `asyncpg`), Alembic, `pwdlib[argon2]`, `PyJWT`, `httpx` | Stateless REST API on GCP Cloud Run handling JWT authentication, single-use refresh token rotation, 1-Click Recruiter Demo provisioning, GCS Signed URLs v4, OIDC worker endpoints, and outbound webhooks. |
+| **Backend & API (`quantis-api`)** | Python 3.12, FastAPI, Pydantic v2, `pydantic-settings`, SQLAlchemy 2.0 (Async + `asyncpg`), Alembic, `pwdlib[argon2]`, `PyJWT`, `httpx` | Stateless REST API on GCP Cloud Run handling JWT authentication, single-use refresh token rotation, 1-Click Recruiter Demo provisioning, GCS Signed URLs v4, and OIDC worker/maintenance endpoints. |
 | **Analytical Engine** | Pandas, NumPy, OpenPyXL | 100% deterministic math to detect duplicates, missing values, formula injection, and statistical outliers ($Z\text{-Score} > 3.0$ / IQR), generating highlighted Excel reports. |
 | **AI Advisor** | Google Vertex AI (Gemini 4 Hydrogen via `google-genai` SDK; `VERTEX_MODEL_NAME=gemini-4-hydrogen`, `GCP_LOCATION=global`) | Authenticates via GCP IAM Service Accounts; uses Pydantic Structured Outputs (`thinking_level=LOW` for `gemini-4*`, `thinking_budget=0` for legacy `flash`) to translate deterministic Pandas metrics into executive summaries (never performs raw math in the LLM). |
 | **Frontend (`quantis-web`)** | React 18+, TypeScript 5.x, Vite, Tailwind CSS, React Router, Vitest | Multi-stage Docker SPA (Node build -> Nginx Alpine) on Cloud Run featuring prominent 1-Click Recruiter Demo onboarding, direct GCS uploads, and audit dashboards. |
 | **Database** | PostgreSQL 16+ | Neon Serverless Free Tier (SSL) in production; local PostgreSQL 16 via Docker Compose in development. |
-| **Cloud & Async Infrastructure** | GCP Cloud Run, Cloud Storage (GCS), Cloud Tasks, Secret Manager | `ENV=local`: `/tmp/uploads` + FastAPI `BackgroundTasks`. `ENV=production`: GCS Signed URLs v4 (`PUT`) + Cloud Tasks with OIDC authentication. |
+| **Cloud & Async Infrastructure** | GCP Cloud Run, Cloud Storage (GCS), Cloud Tasks, Cloud Scheduler, Secret Manager | `ENV=local`: `/tmp/uploads` + FastAPI `BackgroundTasks`. `ENV=production`: GCS Signed URLs v4 (`GET` via JSON export contract) + Cloud Tasks & Cloud Scheduler (within 3-job Free Tier) with OIDC authentication. |
 
 ---
 
@@ -118,17 +118,25 @@ quantis-cloud/
 │   │   │   └── requirements.md
 │   │   └── contracts/
 │   │       └── openapi.yaml   # Feature 003 OpenAPI 3.1 contract (exact 001+002+003 subset of specs/openapi.yaml)
-│   └── 004-automated-cloud-delivery-anomaly-detection/
-│       ├── spec.md            # Feature 004 requirements, user stories, & clarifications
-│       ├── plan.md            # Technical architecture, WIF IAM, & Constitution check
-│       ├── research.md        # Phase 0 CI/CD, Cloud Tasks, & Vertex AI batch anomaly decisions
-│       ├── data-model.md      # ERD, TransactionBatchEvaluation & FlaggedTransactionAnomaly tables
-│       ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
-│       ├── tasks.md           # 33 dependency-ordered TDD implementation tasks (T001–T030 + T026a–c)
-│       ├── checklists/
-│       │   └── requirements.md
+│   ├── 004-automated-cloud-delivery-anomaly-detection/
+│   │   ├── spec.md            # Feature 004 requirements, user stories, & clarifications
+│   │   ├── plan.md            # Technical architecture, WIF IAM, & Constitution check
+│   │   ├── research.md        # Phase 0 CI/CD, Cloud Tasks, & Vertex AI batch anomaly decisions
+│   │   ├── data-model.md      # ERD, TransactionBatchEvaluation & FlaggedTransactionAnomaly tables
+│   │   ├── quickstart.md      # Local setup, test commands, & E2E curl validation scenarios
+│   │   ├── tasks.md           # 33 dependency-ordered TDD implementation tasks (T001–T030 + T026a–c)
+│   │   ├── checklists/
+│   │   │   └── requirements.md
+│   │   └── contracts/
+│   │       └── openapi.yaml   # Feature 004 OpenAPI 3.1 contract (18 operations)
+│   └── 005-operational-hardening-and-lifecycle/
+│       ├── spec.md            # Feature 005 requirements & operational hardening stories (US1–US5)
+│       ├── plan.md            # Serverless sweep, JSON export, sync timeout, F002 hardening & CI gates
+│       ├── research.md        # Phase 0 architectural & operational decisions
+│       ├── quickstart.md      # Verification commands & Cloud Scheduler Free Tier runbook
+│       ├── tasks.md           # 20 dependency-ordered TDD implementation tasks (T001–T020)
 │       └── contracts/
-│           └── openapi.yaml   # Feature 004 OpenAPI 3.1 contract (byte-identical to specs/openapi.yaml, 18 operations)
+│           └── openapi.yaml   # Feature 005 OpenAPI 3.1 contract (byte-identical to specs/openapi.yaml, 19 operations)
 ├── .github/workflows/         # Automated CI (ci.yml) & keyless WIF CD (cd.yml) pipelines
 ├── backend/                   # FastAPI + SQLAlchemy 2.0 + Alembic + Pytest (Features 001–004 complete)
 ├── frontend/                  # React + TypeScript + Vite + Tailwind (Features 001–004 complete)
@@ -181,8 +189,15 @@ quantis-cloud/
   - **Phase 5: User Story 3 — Intelligent Batch Financial Anomaly Detection & Risk Scoring (`T018`–`T026` — Complete & Approved)**: Implemented `batch_anomaly_service.py` (upper-tail `AMOUNT_OUTLIER`, `DUPLICATE_TRANSACTION`, `ROUND_NUMBER_SPIKE`, `THRESHOLD_SPLITTING`, `SUSPICIOUS_DESCRIPTION_OR_INJECTION`, `VertexAIBatchAdvisor` with 3-attempt backoff and `DETERMINISTIC_FALLBACK`, batch risk score floored at deterministic baseline and clamped to `[0.0, 100.0]`, confidence clamped to `[0.0, 1.0]`, 2 preloaded demo sample batches), `/api/v1/batches*` endpoints, `10/hr/IP` rate limiting, and `BatchAnomalyPanel.tsx`.
   - **Post-Phase 5 Hardening (`T026a`–`T026c` — Complete & Approved)**: Ported Feature 003's numeric consistency guard (`_validate_batch_prose_numerals`, `345c004`, `d7a8a86`, `dc2964b`) and completed pre-smoke-test guard refinements (`T026c`, `9cc1b07`, `a2b36b5`: extending to surviving model `audit_flags`, excluding model-generated `batch_risk_score`/`confidence_score` and raw `1..N` unflagged row indices/amounts/identifiers, using post-reconciliation severity/category counts, and adding the derived batch anomaly rate `%` and clean complement `%`, candidate shares, median multiples, batch `min`/`max`, and risk tier floors `20.0`/`50.0`/`75.0`).
   - **Phase 6: Polish & Cross-Cutting Concerns (`T027`–`T030` — Complete & Approved)**: Full-stack OpenAPI 3.1 parity (`18` operations and `17` `ErrorCode` values across all 4 contract suites, `271` contract tests), static analysis gates (`ruff`, `mypy`, `eslint`, `tsc`), full `pytest --cov=app` (`2,196` passed, `95%` coverage) + `vitest` (`238` passed) suite, and E2E Quickstart sign-off (`31 / 31` checks).
+- **Feature `005-operational-hardening-and-lifecycle` (`T001`–`T020` — `20 / 20` tasks complete, 100% Complete & Signed Off on `2026-12-07`, APPROVED, 0 blockers)**:
+  - Serverless lifecycle maintenance sweep (`POST /api/v1/internal/maintenance/sweep`, OIDC-protected) recovering stranded `AuditJob`/`TransactionBatchEvaluation` rows, pruning expired demo users (`ON DELETE CASCADE`) and stale `RefreshToken` rows, and sweeping expired local storage/staging files (`follow_symlinks=False`, age-based).
+  - CORS-free production export delivery (`200 OK` JSON `AuditExportSignedUrlResponse` `{download_url, expires_at, filename}` with strict `http:`/`https:` protocol check in `auditApi.ts`, superseding `307`).
+  - Sync batch timeout protection (`SYNC_BATCH_SLOT_TIMEOUT_SECONDS=15.0` via `ReportSlotTimeoutError` -> `429 BATCH_EVALUATION_RATE_LIMITED` + `Retry-After: 5` before row insert; `BatchAnomalyPanel` defaults to background `sync=false`).
+  - All 4 deferred Feature 002 hardening items closed (`<c t="str"><f>...</f><v></v></c>` empty-string formula results -> `None`/`MISSING_VALUE`, Benford `>= 95%` modal-step sequence suppression + `voucher`/`check`/`seq`/`line` tokens, string-literal-stripped command-word matching + `REGISTER`/`IMAGE`/`_xlfn.IMAGE` blocking, and physical row cap `250k`/`62.5k`).
+  - CI guardrails: real `google.cloud.tasks_v2.CreateTaskRequest` protobuf test (`T017`), Expand-and-Contract Alembic offline SQL migration safety gate (`T018`), and whole-API `19`-operation / `17`-`ErrorCode` OpenAPI 3.1 parity (`T019`).
+  - **Gates**: `2,443` backend tests passed (1 POSIX-only skip), `ruff` / `mypy` clean; `363` frontend Vitest tests passed, `eslint` / `tsc` clean.
 - **Next Active Phase**:
-  - All local and CI tasks for Features `001`–`004` are 100% complete and signed off. On `feat/vertex-gemini-4-hydrogen`, Ruling 3 live smoke test for `gemini-4-hydrogen` (`GCP_LOCATION=global`, `thinking_level=LOW`) **passed 3/3 batches on attempt 1** (`9.46s`, `17.91s`, `25.43s`, zero refused numeral-guard figures, ~$0.022/batch). Claude Code landed the Hydrogen defaults (`f6e1922`: `VERTEX_MODEL_NAME=gemini-4-hydrogen`, `VERTEX_TIMEOUT_SECONDS=35.0`, `MAX_OUTPUT_TOKENS=8192`, smoke-test `LATENCY_LIMIT_SECONDS=35.0`) and the frontend 150s timeout (`7941fbc`). Remaining cutover actions: push/PR `feat/vertex-gemini-4-hydrogen` to verify CI on GitHub, merge to `main` (activating `cd.yml`'s `workflow_run` trigger), and remove or update the Cloud Run `VERTEX_MODEL_NAME` override on `quantis-api` before `2027-01-28`.
+  - Push `feat/005-operational-hardening-and-lifecycle` and open a PR to `main` to run Linux CI + CD (`workflow_run`), provision the free-tier Cloud Scheduler job (`gcloud scheduler jobs create http quantis-maintenance-sweep ...` from `specs/005-operational-hardening-and-lifecycle/quickstart.md` §2), and run one live browser check of production JSON export + background batch default.
 
 ---
 

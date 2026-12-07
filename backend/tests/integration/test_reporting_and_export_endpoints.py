@@ -10,8 +10,9 @@ deterministic fallback. httpx's ASGI transport returns only after background tas
 uploaded job is already audited when the upload response arrives.
 
 Phase 4 (US2, T020) covers `GET /api/v1/audits/{job_id}/export`. Phase 5 (US3, T028) adds the
-production paths: the 307 redirect to a signed URL when the storage provider signs one, the
-upload's dispatch through the `TaskDispatcher`, and the OIDC-guarded Cloud Tasks worker endpoint.
+production paths: the signed URL when the storage provider signs one (a 200 JSON body since
+feature 005, T008; it was a 307 redirect), the upload's dispatch through the `TaskDispatcher`,
+and the OIDC-guarded Cloud Tasks worker endpoint.
 """
 
 import asyncio
@@ -1100,7 +1101,9 @@ async def test_a_failed_cache_write_still_delivers_the_workbook(
     assert (await stored_job(db_session, job_id)).export_storage_key is None
 
 
-# Phase 5 / US3 (T028): the 307 redirect to a GCS Signed URL v4 ----------------------------------
+# Phase 5 / US3 (T028), feature 005 (T008): a GCS Signed URL v4 served as JSON -----------------
+
+SIGNED_URL_KEYS = {"download_url", "expires_at", "filename"}
 
 
 class SigningStorage(storage_service.LocalStorageProvider):
@@ -1136,14 +1139,26 @@ def signing_storage(app: FastAPI, upload_dir: Path) -> SigningStorage:
     return storage
 
 
-def parse_expiry(response: httpx.Response) -> datetime:
-    header = response.headers["x-export-expires-at"]
-    assert header.endswith("Z"), header
-    assert "+00:00" not in header
-    return datetime.fromisoformat(header)
+def signed_url_body(response: httpx.Response) -> dict[str, Any]:
+    """The `AuditExportSignedUrlResponse` of a 200 export, checked for its exact shape."""
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/json"
+    # No redirect and no attachment: the browser downloads `download_url` itself.
+    for header in ("location", "x-export-expires-at", "content-disposition"):
+        assert header not in response.headers
+    body: dict[str, Any] = response.json()
+    assert set(body) == SIGNED_URL_KEYS
+    return body
 
 
-async def test_an_export_redirects_to_a_signed_url_when_storage_signs(
+def parse_expiry(body: dict[str, Any]) -> datetime:
+    expires_at: str = body["expires_at"]
+    assert expires_at.endswith("Z"), expires_at
+    assert "+00:00" not in expires_at
+    return datetime.fromisoformat(expires_at)
+
+
+async def test_an_export_returns_a_signed_url_as_json_when_storage_signs(
     client: httpx.AsyncClient, db_session: AsyncSession, signing_storage: SigningStorage
 ) -> None:
     token = await standard_token(client)
@@ -1153,13 +1168,14 @@ async def test_an_export_redirects_to_a_signed_url_when_storage_signs(
     response = await client.get(export_path(job_id), headers=bearer(token))
 
     key = f"{job_id}.export.xlsx"
-    assert response.status_code == 307, response.text
-    assert response.content == b""
-    assert response.headers["location"].startswith(
-        f"https://storage.googleapis.com/quantis-uploads/{key}?"
+    body = signed_url_body(response)
+    assert body["download_url"] == (
+        f"https://storage.googleapis.com/quantis-uploads/{key}"
+        "?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires=900&X-Goog-Signature=0f1e2d"
     )
+    assert body["filename"] == "ledger_audit_report.xlsx"
     assert signing_storage.signed == [(key, "ledger_audit_report.xlsx", 900)]
-    expires_at = parse_expiry(response)
+    expires_at = parse_expiry(body)
     assert before + timedelta(seconds=899) <= expires_at
     assert expires_at <= datetime.now(UTC) + timedelta(seconds=901)
     # The workbook was built and cached under its export key before it was signed.
@@ -1167,12 +1183,24 @@ async def test_an_export_redirects_to_a_signed_url_when_storage_signs(
     assert load_workbook(signing_storage.path_for(key)).sheetnames == EXPORT_SHEETS
 
 
+async def test_the_signed_url_filename_is_the_sanitized_attachment_name(
+    client: httpx.AsyncClient, signing_storage: SigningStorage
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token, filename="Relatório Q3 (final).csv")
+
+    body = signed_url_body(await client.get(export_path(job_id), headers=bearer(token)))
+
+    assert body["filename"] == excel_exporter.sanitize_export_filename("Relatório Q3 (final).csv")
+    assert signing_storage.signed[0][1] == body["filename"]
+
+
 async def test_a_cached_export_is_signed_without_reading_or_rebuilding_it(
     client: httpx.AsyncClient, signing_storage: SigningStorage, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     token = await standard_token(client)
     job_id = await upload(client, token)
-    assert (await client.get(export_path(job_id), headers=bearer(token))).status_code == 307
+    signed_url_body(await client.get(export_path(job_id), headers=bearer(token)))
     signing_storage.reads.clear()
 
     def no_build(*args: Any, **kwargs: Any) -> bytes:
@@ -1181,7 +1209,7 @@ async def test_a_cached_export_is_signed_without_reading_or_rebuilding_it(
     monkeypatch.setattr(excel_exporter, "build_highlighted_audit_workbook", no_build)
     response = await client.get(export_path(job_id), headers=bearer(token))
 
-    assert response.status_code == 307
+    assert signed_url_body(response)["filename"] == "ledger_audit_report.xlsx"
     assert signing_storage.reads == []
     assert len(signing_storage.signed) == 2
 
@@ -1191,12 +1219,12 @@ async def test_an_evicted_cached_export_is_rebuilt_before_it_is_signed(
 ) -> None:
     token = await standard_token(client)
     job_id = await upload(client, token)
-    assert (await client.get(export_path(job_id), headers=bearer(token))).status_code == 307
+    signed_url_body(await client.get(export_path(job_id), headers=bearer(token)))
     (upload_dir / f"{job_id}.export.xlsx").unlink()
 
     response = await client.get(export_path(job_id), headers=bearer(token))
 
-    assert response.status_code == 307
+    signed_url_body(response)
     assert (upload_dir / f"{job_id}.export.xlsx").is_file()
 
 
@@ -1210,12 +1238,11 @@ async def test_the_signed_url_lifetime_comes_from_the_settings(
 
     response = await client.get(export_path(job_id), headers=bearer(token))
 
-    assert response.status_code == 307
     assert signing_storage.signed[0][2] == 120
-    assert parse_expiry(response) <= datetime.now(UTC) + timedelta(seconds=121)
+    assert parse_expiry(signed_url_body(response)) <= datetime.now(UTC) + timedelta(seconds=121)
 
 
-async def test_a_sample_export_redirects_for_a_demo_user(
+async def test_a_sample_export_is_signed_for_a_demo_user(
     client: httpx.AsyncClient, signing_storage: SigningStorage
 ) -> None:
     token = await demo_token(client)
@@ -1223,8 +1250,24 @@ async def test_a_sample_export_redirects_for_a_demo_user(
 
     response = await client.get(export_path(sample_id), headers=bearer(token))
 
-    assert response.status_code == 307
+    signed_url_body(response)
     assert signing_storage.signed[0][0] == f"{sample_id}.export.xlsx"
+
+
+async def test_local_storage_still_streams_the_workbook_itself(
+    client: httpx.AsyncClient,
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    response = await client.get(export_path(job_id), headers=bearer(token))
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == XLSX_MEDIA_TYPE
+    assert response.headers["content-disposition"] == (
+        'attachment; filename="ledger_audit_report.xlsx"'
+    )
+    assert load_workbook(io.BytesIO(response.content)).sheetnames == EXPORT_SHEETS
 
 
 @pytest.mark.usefixtures("signing_storage")
@@ -1237,6 +1280,34 @@ async def test_signing_storage_keeps_tenant_isolation(client: httpx.AsyncClient)
     assert response.status_code == 404
     assert response.json() == NOT_FOUND
     assert "location" not in response.headers
+
+
+@pytest.mark.parametrize("status", ["PENDING", "PROCESSING", "FAILED"])
+async def test_signing_storage_keeps_the_not_completed_guard(
+    status: AuditJobStatus,
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    signing_storage: SigningStorage,
+) -> None:
+    token, job_id = await job_in_status(client, db_session, status)
+
+    response = await client.get(export_path(job_id), headers=bearer(token))
+
+    assert (response.status_code, response.json()) == (409, NOT_COMPLETED)
+    assert signing_storage.signed == []
+
+
+async def test_signing_storage_still_requires_a_bearer_token(
+    client: httpx.AsyncClient, signing_storage: SigningStorage
+) -> None:
+    owner = await standard_token(client)
+    job_id = await upload(client, owner)
+
+    response = await client.get(export_path(job_id))
+
+    assert response.status_code == 401
+    assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
+    assert signing_storage.signed == []
 
 
 # Phase 5 / US3 (T028): uploads dispatch through the TaskDispatcher ------------------------------

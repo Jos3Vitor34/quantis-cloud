@@ -75,6 +75,19 @@ class Settings(BaseSettings):
     # POST /api/v1/batches submissions per hour per IP (each may call Vertex AI).
     BATCH_EVALUATION_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
 
+    # --- Feature 005: maintenance sweep windows and the sync batch slot timeout ---
+    # PENDING/PROCESSING audit jobs and QUEUED/RUNNING batches untouched for this long are FAILED.
+    STALE_AUDIT_JOB_TIMEOUT_MINUTES: int = Field(default=30, gt=0)
+    STALE_BATCH_EVALUATION_TIMEOUT_MINUTES: int = Field(default=15, gt=0)
+    # Demo users are deleted this long after creation (the session itself ends after 1 hour).
+    DEMO_USER_RETENTION_HOURS: int = Field(default=2, gt=0)
+    # Refresh tokens expired or revoked longer ago than this are deleted.
+    REFRESH_TOKEN_RETENTION_DAYS: int = Field(default=7, gt=0)
+    # ENV=local: upload, export and batch files older than this are deleted (*.part after 1 h).
+    LOCAL_STORAGE_RETENTION_HOURS: int = Field(default=24, gt=0)
+    # How long a sync=true batch may wait for a report worker slot before it gets a 429.
+    SYNC_BATCH_SLOT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
+
     @model_validator(mode="after")
     def demo_caps_do_not_exceed_standard_caps(self) -> Self:
         # Demo is the restricted tier (domain.md); a larger demo cap is a misconfiguration.

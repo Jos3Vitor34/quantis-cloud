@@ -7,9 +7,11 @@ the OIDC worker route and then deleted; (3) the two read-only demo samples; (4) 
 (`VERTEX_AI_ENABLED=false`), so every evaluation is the deterministic one.
 """
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_batch_task_dispatcher
 from app.core.config import get_settings
 from app.models import FlaggedTransactionAnomaly, TransactionBatchEvaluation
-from app.services import batch_anomaly_service
+from app.services import batch_anomaly_service, executive_report_service
 from tests.utils import build_app
 
 BATCHES_PATH = "/api/v1/batches"
@@ -705,3 +707,112 @@ async def test_the_batch_limit_is_independent_of_the_upload_limit(
     )
 
     assert upload.status_code == 202, upload.text
+
+
+# --- Feature 005 (T012): a sync batch waits a bounded time for a worker slot -------------------
+
+SLOTS_BUSY = {
+    "detail": (
+        "Batch evaluation workers are currently busy. Please retry or submit with sync=false."
+    ),
+    "error_code": "BATCH_EVALUATION_RATE_LIMITED",
+}
+
+
+@pytest.fixture
+def short_slot_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SYNC_BATCH_SLOT_TIMEOUT_SECONDS", "0.05")
+    get_settings.cache_clear()
+
+
+async def batch_count(db_session: AsyncSession) -> int:
+    count = await db_session.scalar(select(func.count()).select_from(TransactionBatchEvaluation))
+    return count or 0
+
+
+# A request that waits forever for a slot fails the test instead of hanging the suite.
+HANG_GUARD_SECONDS = 10
+
+
+async def hold_every_report_slot(stack: AsyncExitStack) -> None:
+    for _ in range(executive_report_service.REPORT_WORKER_CONCURRENCY):
+        await stack.enter_async_context(executive_report_service.report_worker_slot())
+
+
+@pytest.mark.usefixtures("short_slot_timeout")
+async def test_a_sync_batch_is_refused_when_every_slot_stays_busy(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    headers = await standard_headers(client)
+    before = await batch_count(db_session)
+
+    async with AsyncExitStack() as stack:
+        await hold_every_report_slot(stack)
+        async with asyncio.timeout(HANG_GUARD_SECONDS):
+            response = await client.post(
+                BATCHES_PATH, json=batch_request(sync=True), headers=headers
+            )
+
+    assert response.status_code == 429
+    assert response.json() == SLOTS_BUSY
+    assert response.headers["Retry-After"] == "5"
+    assert await batch_count(db_session) == before
+
+
+@pytest.mark.usefixtures("short_slot_timeout")
+async def test_a_sync_batch_runs_once_a_slot_is_free_again(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    headers = await standard_headers(client)
+    async with AsyncExitStack() as stack:
+        await hold_every_report_slot(stack)
+        async with asyncio.timeout(HANG_GUARD_SECONDS):
+            refused = await client.post(BATCHES_PATH, json=batch_request(), headers=headers)
+    assert refused.status_code == 429
+
+    response = await client.post(BATCHES_PATH, json=batch_request(), headers=headers)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["status"] == "COMPLETED"
+    assert await batch_count(db_session) == 1
+
+
+@pytest.mark.usefixtures("short_slot_timeout")
+async def test_a_queued_batch_is_accepted_while_every_slot_is_busy(
+    client: httpx.AsyncClient, recording_dispatcher: RecordingBatchDispatcher
+) -> None:
+    # Only sync=true waits for a slot inside the request; a queued batch is just stored.
+    headers = await standard_headers(client)
+
+    async with AsyncExitStack() as stack:
+        await hold_every_report_slot(stack)
+        async with asyncio.timeout(HANG_GUARD_SECONDS):
+            response = await client.post(
+                BATCHES_PATH, json=batch_request(sync=False), headers=headers
+            )
+
+    assert response.status_code == 202, response.text
+    assert response.json()["status"] == "QUEUED"
+    assert [str(batch_id) for batch_id in recording_dispatcher.batch_ids] == [response.json()["id"]]
+
+
+async def test_a_sync_batch_waits_up_to_the_configured_timeout(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 2 s is far longer than this slot stays busy, so the request is served, not refused.
+    monkeypatch.setenv("SYNC_BATCH_SLOT_TIMEOUT_SECONDS", "2.0")
+    get_settings.cache_clear()
+    headers = await standard_headers(client)
+
+    async def release_soon(stack: AsyncExitStack) -> None:
+        await asyncio.sleep(0.1)
+        await stack.aclose()
+
+    stack = AsyncExitStack()
+    await hold_every_report_slot(stack)
+    releaser = asyncio.create_task(release_soon(stack))
+    async with asyncio.timeout(HANG_GUARD_SECONDS):
+        response = await client.post(BATCHES_PATH, json=batch_request(), headers=headers)
+    await releaser
+
+    assert response.status_code == 201, response.text

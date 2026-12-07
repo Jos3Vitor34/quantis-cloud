@@ -12,6 +12,7 @@ from pydantic import BaseModel, ValidationError
 from app.models import Anomaly, AuditJob
 from app.schemas.audit import (
     AnomalyResponse,
+    AuditExportSignedUrlResponse,
     AuditJobListResponse,
     AuditJobResponse,
     AuditMetadataSummary,
@@ -46,6 +47,8 @@ SCHEMAS: list[type[BaseModel]] = [
     ExecutiveKeyPattern,
     ExecutiveRemediationAction,
     ExecutiveReportResponse,
+    # Feature 005 (T002)
+    AuditExportSignedUrlResponse,
 ]
 
 
@@ -313,3 +316,45 @@ def test_severity_breakdown_requires_all_four_levels() -> None:
 def test_executive_report_rejects_unknown_keys() -> None:
     with pytest.raises(ValidationError, match="unexpected"):
         ExecutiveReportResponse.model_validate(_executive_report(unexpected=True))
+
+
+# --- Feature 005 (T002): the signed export URL served as JSON -------------------------------
+
+SIGNED_URL = (
+    "https://storage.googleapis.com/quantis-uploads/0f6c.export.xlsx"
+    "?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires=900"
+    "&response-content-disposition=attachment%3B%20filename%3D%22ledger_audit_report.xlsx%22"
+    "&X-Goog-Signature=ab%2Fcd"
+)
+
+
+def test_signed_url_response_keeps_the_url_byte_for_byte_and_the_expiry_in_utc() -> None:
+    response = AuditExportSignedUrlResponse(
+        download_url=SIGNED_URL,
+        expires_at=datetime(2026, 12, 7, 12, 15, tzinfo=UTC),
+        filename="ledger_audit_report.xlsx",
+    )
+
+    assert response.model_dump(mode="json") == {
+        "download_url": SIGNED_URL,
+        "expires_at": "2026-12-07T12:15:00Z",
+        "filename": "ledger_audit_report.xlsx",
+    }
+
+
+@pytest.mark.parametrize("filename", ["", "x" * 256])
+def test_signed_url_response_bounds_the_filename(filename: str) -> None:
+    with pytest.raises(ValidationError):
+        AuditExportSignedUrlResponse(download_url=SIGNED_URL, expires_at=NOW, filename=filename)
+
+
+def test_signed_url_response_rejects_unknown_keys() -> None:
+    with pytest.raises(ValidationError):
+        AuditExportSignedUrlResponse.model_validate(
+            {
+                "download_url": SIGNED_URL,
+                "expires_at": NOW,
+                "filename": "a.xlsx",
+                "location": SIGNED_URL,
+            }
+        )

@@ -15,6 +15,7 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_audit_task_dispatcher, get_current_user, get_upload_storage
@@ -25,6 +26,7 @@ from app.core.rate_limit import enforce_audit_upload_rate_limit
 from app.models import AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.schemas.audit import (
+    AuditExportSignedUrlResponse,
     AuditJobListResponse,
     AuditJobResponse,
     AuditReportResponse,
@@ -232,32 +234,21 @@ async def get_executive_report(
     response_class=Response,
     response_model=None,
     responses={
+        # The workbook itself (ENV=local), or, when storage signs download URLs (GCS,
+        # ENV=staging/production), JSON naming a signed URL that the browser downloads directly.
         200: {
-            "description": "Streamed multi-sheet highlighted Excel workbook (`ENV=local`).",
+            "description": "Streamed Excel workbook (`ENV=local`) or JSON signed download URL "
+            "(`ENV=production` / `ENV=staging`).",
+            "model": AuditExportSignedUrlResponse,
             "headers": {
                 "Content-Disposition": {
-                    "description": "Attachment filename for the exported `.xlsx` workbook.",
+                    "description": "Attachment filename for the streamed `.xlsx` workbook "
+                    "(`ENV=local` only).",
                     "schema": {"type": "string"},
                 }
             },
             "content": {
                 excel_exporter.XLSX_MEDIA_TYPE: {"schema": {"type": "string", "format": "binary"}}
-            },
-        },
-        # When the storage signs download URLs (GCS, ENV=staging/production).
-        307: {
-            "description": "Temporary redirect to a time-limited (15-minute) GCS Signed URL v4 "
-            "(`ENV=production`).",
-            "headers": {
-                "Location": {
-                    "description": "Time-limited (15-minute expiration) Google Cloud Storage "
-                    "Signed URL v4 (`GET`).",
-                    "schema": {"type": "string", "format": "uri"},
-                },
-                "X-Export-Expires-At": {
-                    "description": "ISO-8601 UTC expiration timestamp of the GCS Signed URL v4.",
-                    "schema": {"type": "string", "format": "date-time"},
-                },
             },
         },
         **UNAUTHORIZED_RESPONSE,
@@ -274,11 +265,14 @@ async def export_audit_workbook(
 ) -> Response:
     workbook = await excel_exporter.export_audit_workbook_for_user(session, user, job_id, storage)
     if isinstance(workbook, excel_exporter.SignedWorkbookUrl):
-        expires_at = workbook.expires_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
-        return Response(
-            status_code=status.HTTP_307_TEMPORARY_REDIRECT,
-            headers={"Location": workbook.url, "X-Export-Expires-At": expires_at},
+        # JSON rather than a 307: a cross-origin redirect from fetch() would need bucket CORS,
+        # send `Origin: null`, and may forward the Authorization header to GCS.
+        signed = AuditExportSignedUrlResponse(
+            download_url=workbook.url,
+            expires_at=workbook.expires_at.astimezone(UTC),
+            filename=workbook.filename,
         )
+        return JSONResponse(content=signed.model_dump(mode="json"))
     return Response(
         content=workbook.content,
         media_type=excel_exporter.XLSX_MEDIA_TYPE,

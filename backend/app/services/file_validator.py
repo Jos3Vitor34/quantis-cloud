@@ -28,6 +28,10 @@ UPLOAD_CHUNK_BYTES = 64 * 1024
 CSV_SNIFF_BYTES = 4096
 MAX_FILENAME_LENGTH = 255  # audit_jobs.filename is VARCHAR(255)
 MAX_HEADER_LENGTH = 255  # anomalies.column_name is VARCHAR(255)
+# Feature 005: every physical row read (blank and styled filler rows too) counts toward these,
+# so a sparse sheet cannot spend CPU on millions of empty rows. Header and data rows count too.
+MAX_PHYSICAL_ROWS_STANDARD = 250_000
+MAX_PHYSICAL_ROWS_DEMO = 62_500
 _BYTES_PER_MB = 1024 * 1024
 
 FORMAT_BY_EXTENSION: dict[str, AuditFileFormat] = {".csv": "CSV", ".xlsx": "XLSX"}
@@ -60,15 +64,25 @@ _SIGNED_NUMBER_OR_PLACEHOLDER = re.compile(
 # Formula content that reaches outside the workbook (research.md section 3, T029b). A `|` is DDE
 # (`program|topic!item`); a plain `Sheet2!A1` bang is an in-workbook reference and is not
 # matched. `[` marks an external workbook (`[1]Sheet1!A1`, `'C:\dir\[book.xlsx]Sheet'!A1`).
+# IMAGE (also `_xlfn.IMAGE`) fetches a remote picture; REGISTER loads an XLM/DLL entry point.
 _DANGEROUS_XLSX_FORMULA = re.compile(
     r"\|"
-    r"|\b(?:cmd|powershell|pwsh|msexe|sh|bash)\b"
-    r"|\b(?:WEBSERVICE|FILTERXML|HYPERLINK|CALL|REGISTER\.ID|EXEC|SYSTEM|SHELL|RTD|INFO)\s*\("
+    r"|\b(?:WEBSERVICE|FILTERXML|HYPERLINK|CALL|REGISTER(?:\.ID)?|EXEC|SYSTEM|SHELL|RTD|INFO"
+    r"|(?:_xlfn\.)?IMAGE)\s*\("
     r"|\b(?:https?|ftp|file)://"
     r"|\\\\"
     r"|\[",
     re.IGNORECASE,
 )
+# Feature 005: a command word is dangerous only where Excel would run it, right after the
+# formula prefix (`=cmd`, `@ powershell`) or before a DDE `|` / `!` (`cmd|' /C calc'!A0`).
+# It is looked for once the string literals are removed, so `=VLOOKUP("cmd",A:B,2)` is benign.
+_COMMAND_WORDS = r"(?:cmd|powershell|pwsh|msexe|sh|bash)"
+_EXECUTED_COMMAND_WORD = re.compile(
+    rf"^[=+\-@]\s*{_COMMAND_WORDS}\b|\b{_COMMAND_WORDS}\s*[|!]", re.IGNORECASE
+)
+# A run of double-quoted literals; Excel escapes a quote by doubling it (`"say ""hi"""`).
+_STRING_LITERALS = re.compile(r'(?:"[^"]*")+')
 _PANDAS_PLACEHOLDER = re.compile(r"Unnamed:\s*\d+")
 _WHITESPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f]+")
 
@@ -82,6 +96,11 @@ class ValidatedUpload:
     @property
     def size_bytes(self) -> int:
         return len(self.content)
+
+
+def physical_row_cap(*, is_demo: bool) -> int:
+    """The tier's physical row cap: 62,500 rows for demo sessions, 250,000 for standard users."""
+    return MAX_PHYSICAL_ROWS_DEMO if is_demo else MAX_PHYSICAL_ROWS_STANDARD
 
 
 def max_upload_bytes(settings: Settings, *, is_demo: bool) -> int:
@@ -203,15 +222,21 @@ def is_formula_injection(value: object) -> bool:
 def is_dangerous_xlsx_formula(value: object) -> bool:
     """True for formula text that runs commands or reaches outside the workbook.
 
-    DDE (`=cmd|' /C calc'!A0`), command names, WEBSERVICE/FILTERXML/HYPERLINK/CALL/REGISTER.ID/
-    EXEC/SYSTEM/SHELL/RTD/INFO calls, URIs, UNC paths and external workbook references. Plain
-    computations (`=SUM(A1:A9)`, `=A2*B2`, `=Rates!B4`) are not dangerous. Only text that starts
+    DDE (`=cmd|' /C calc'!A0`), command names where they run (right after the formula prefix,
+    or before `|` / `!`, outside string literals), WEBSERVICE/FILTERXML/HYPERLINK/CALL/REGISTER/
+    REGISTER.ID/EXEC/SYSTEM/SHELL/RTD/INFO/IMAGE calls, URIs, UNC paths and external workbook
+    references. Plain computations (`=SUM(A1:A9)`, `=A2*B2`, `=Rates!B4`) and command words
+    inside a string literal (`=VLOOKUP("cmd",A:B,2)`) are not dangerous. Only text that starts
     with a formula trigger (`=`, `+`, `-`, `@`) can be dangerous.
     """
     if not isinstance(value, str):
         return False
     text = value.strip()
-    return text.startswith(FORMULA_TRIGGERS) and _DANGEROUS_XLSX_FORMULA.search(text) is not None
+    if not text.startswith(FORMULA_TRIGGERS):
+        return False
+    if _DANGEROUS_XLSX_FORMULA.search(text) is not None:
+        return True
+    return _EXECUTED_COMMAND_WORD.search(_STRING_LITERALS.sub('""', text)) is not None
 
 
 def neutralize_formula_value(value: str) -> str:

@@ -934,3 +934,35 @@ def test_a_dispatcher_without_batch_dispatch_is_not_a_task_dispatcher() -> None:
             return None
 
     assert not isinstance(AuditOnlyDispatcher(), TaskDispatcher)
+
+
+# --- Feature 005 (T017): the real Cloud Tasks request message -----------------------------------
+
+
+async def test_real_create_task_request_protobuf_for_audit_and_batch() -> None:
+    """The dispatcher's plain-dict requests build real `CreateTaskRequest` messages.
+
+    proto-plus refuses an unknown field or a wrong enum name, so a typo in the dict (which the
+    fake client accepts) fails here. Skipped where gRPC cannot be imported.
+    """
+    tasks_v2 = pytest.importorskip("google.cloud.tasks_v2")
+    client = FakeTasksClient()
+    dispatcher = cloud_dispatcher(client)
+
+    await dispatcher.dispatch_audit_job(JOB_ID, BackgroundTasks())
+    await dispatcher.dispatch_batch_evaluation(BATCH_ID, BackgroundTasks())
+
+    expected_paths = [
+        f"/api/v1/internal/tasks/audit-jobs/{JOB_ID}",
+        f"/api/v1/internal/tasks/batch-evaluations/{BATCH_ID}",
+    ]
+    assert len(client.requests) == len(expected_paths)
+    for payload, path in zip(client.requests, expected_paths, strict=True):
+        request = tasks_v2.CreateTaskRequest(payload)
+        http_request = request.task.http_request
+        assert request.parent == QUEUE_PATH
+        assert http_request.http_method == tasks_v2.HttpMethod.POST
+        assert http_request.url == HANDLER_URL + path
+        assert http_request.oidc_token.service_account_email == INVOKER_EMAIL
+        assert http_request.oidc_token.audience == AUDIENCE
+        assert http_request.body == b""  # the id travels in the path; the body is empty

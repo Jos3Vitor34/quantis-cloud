@@ -62,7 +62,11 @@ from app.services.executive_report_service import (
     compute_financial_exposure,
     metadata_summary_of,
 )
-from app.services.file_validator import neutralize_formula_value, sanitize_headers
+from app.services.file_validator import (
+    MAX_PHYSICAL_ROWS_STANDARD,
+    neutralize_formula_value,
+    sanitize_headers,
+)
 from app.services.statistical_engine import SpreadsheetAuditError, _load_csv, _load_xlsx
 from app.services.storage_service import StorageProvider, export_key, upload_key
 
@@ -376,7 +380,11 @@ def _load_source(source: bytes | None, context: ExportContext) -> Any:
     loader = _load_csv if context.file_format == "CSV" else _load_xlsx
     try:
         return loader(
-            source, max_rows=context.max_rows, max_columns=context.max_columns, is_demo=False
+            source,
+            max_rows=context.max_rows,
+            max_columns=context.max_columns,
+            max_physical_rows=MAX_PHYSICAL_ROWS_STANDARD,
+            is_demo=False,
         )
     except SpreadsheetAuditError:
         logger.warning("The source spreadsheet could not be re-read for the export")
@@ -532,10 +540,14 @@ class ExportedWorkbook:
 
 @dataclass(frozen=True, slots=True)
 class SignedWorkbookUrl:
-    """A time-limited URL to the stored workbook (`ENV=production`: 307 to GCS)."""
+    """A time-limited URL to the stored workbook (`ENV=production`: served as JSON).
+
+    `filename` is the attachment name the URL was signed with.
+    """
 
     url: str
     expires_at: datetime
+    filename: str
 
 
 ExportResult = ExportedWorkbook | SignedWorkbookUrl
@@ -551,7 +563,7 @@ async def _signed(storage: StorageProvider, key: str, filename: str) -> SignedWo
         download_filename=filename,
         expires_seconds=get_settings().GCS_SIGNED_URL_EXPIRE_SECONDS,
     )
-    return None if signed is None else SignedWorkbookUrl(*signed)
+    return None if signed is None else SignedWorkbookUrl(*signed, filename=filename)
 
 
 async def _stored_export(storage: StorageProvider, key: str, filename: str) -> ExportResult | None:

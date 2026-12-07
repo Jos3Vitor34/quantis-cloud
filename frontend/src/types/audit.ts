@@ -170,3 +170,16 @@ export interface ExecutiveReportResponse {
   is_fallback: boolean;
   generated_at: string;
 }
+
+/**
+ * `GET /audits/{job_id}/export` when the server signs a download URL (production and staging).
+ * The browser downloads `download_url` directly; locally the workbook itself is streamed.
+ */
+export interface AuditExportSignedUrlResponse {
+  /** Time-limited (15-minute) GCS Signed URL v4 with an attachment disposition. */
+  download_url: string;
+  /** ISO-8601 UTC expiry of the signed URL. */
+  expires_at: string;
+  /** Sanitized attachment filename, e.g. "ledger_audit_report.xlsx". */
+  filename: string;
+}

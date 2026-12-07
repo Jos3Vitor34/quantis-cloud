@@ -33,6 +33,7 @@ import uuid
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast, get_args
@@ -71,6 +72,7 @@ from app.services.executive_report_service import (
     TEMPERATURE,
     TOP_P,
     AdvisorUnavailableError,
+    ReportSlotTimeoutError,
     _finish_reason,
     _GenerativeClient,
     _is_audit_figure,
@@ -1359,6 +1361,14 @@ def _findings(batch_id: uuid.UUID, assessment: BatchAssessment) -> list[FlaggedT
     ]
 
 
+# A sync batch that cannot get a slot within SYNC_BATCH_SLOT_TIMEOUT_SECONDS is refused, so the
+# request (slot wait + up to ~106.5 s of Vertex AI attempts) ends before the browser's 150 s.
+SYNC_SLOTS_BUSY_DETAIL = (
+    "Batch evaluation workers are currently busy. Please retry or submit with sync=false."
+)
+SYNC_SLOTS_BUSY_RETRY_AFTER_SECONDS = 5
+
+
 async def create_batch_evaluation(
     session: AsyncSession,
     *,
@@ -1386,7 +1396,20 @@ async def create_batch_evaluation(
     if request.sync:
         # Give the connection back while waiting for a slot and for Vertex AI.
         await session.commit()
-        async with report_worker_slot():
+        async with AsyncExitStack() as slot:
+            # Only the wait for the slot is caught: a timeout inside the work is not "busy".
+            try:
+                await slot.enter_async_context(
+                    report_worker_slot(timeout=settings.SYNC_BATCH_SLOT_TIMEOUT_SECONDS)
+                )
+            except ReportSlotTimeoutError as exc:
+                # Nothing is stored: a retry, or sync=false, starts afresh (feature 005, US3).
+                raise AuthError(
+                    ErrorCode.BATCH_EVALUATION_RATE_LIMITED,
+                    SYNC_SLOTS_BUSY_DETAIL,
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    headers={"Retry-After": str(SYNC_SLOTS_BUSY_RETRY_AFTER_SECONDS)},
+                ) from exc
             assessment = await asyncio.to_thread(
                 evaluate_batch,
                 request.batch_name,

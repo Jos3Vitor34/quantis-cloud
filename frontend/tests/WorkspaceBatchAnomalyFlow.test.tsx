@@ -273,6 +273,9 @@ describe("transaction batch anomaly panel", () => {
     const name = batchForm().getByLabelText(/batch name/i);
     await userEvent.clear(name);
     await userEvent.type(name, "October vendor payments");
+    // Background evaluation is the default; a synchronous one is asked for by unchecking it.
+    await userEvent.click(batchForm().getByLabelText(/evaluate in the background/i));
+    expect(batchForm().getByLabelText(/evaluate in the background/i)).not.toBeChecked();
     await userEvent.click(batchForm().getByRole("button", { name: /evaluate batch/i }));
 
     const [call] = postCalls(fetchMock);
@@ -300,6 +303,26 @@ describe("transaction batch anomaly panel", () => {
     expect(await batchForm().findByRole("status")).toHaveTextContent(/evaluated/i);
   });
 
+  it("evaluates in the background unless asked otherwise", async () => {
+    // A synchronous evaluation can outlast the browser's wait during a Vertex AI outage.
+    routeFetch(fetchMock, {
+      [`POST ${BATCHES_URL}`]: () =>
+        jsonResponse(submitted({ status: "QUEUED", anomalies: [], completed_at: null }), {
+          status: 202,
+        }),
+    });
+    await openStandardWorkspace();
+    await screen.findByText(/no batches yet/i);
+
+    const background = batchForm().getByLabelText(/evaluate in the background/i);
+    expect(background).toBeChecked();
+    await userEvent.click(batchForm().getByRole("button", { name: /load the example batch/i }));
+    await userEvent.click(batchForm().getByRole("button", { name: /evaluate batch/i }));
+
+    expect(sentBatch(postCalls(fetchMock)[0]).sync).toBe(false);
+    expect(postCalls(fetchMock)).toHaveLength(1);
+  });
+
   it("queues a background evaluation and follows it until it completes", { timeout: 10_000 }, async () => {
     let reads = 0;
     routeFetch(fetchMock, {
@@ -324,7 +347,6 @@ describe("transaction batch anomaly panel", () => {
     await screen.findByText(/no batches yet/i);
 
     await userEvent.click(batchForm().getByRole("button", { name: /load the example batch/i }));
-    await userEvent.click(batchForm().getByLabelText(/evaluate in the background/i));
     await userEvent.click(batchForm().getByRole("button", { name: /evaluate batch/i }));
 
     expect(sentBatch(postCalls(fetchMock)[0]).sync).toBe(false);
