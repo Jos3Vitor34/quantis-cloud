@@ -10,6 +10,8 @@ info:
     Executive Financial Reporting, Highlighted Excel Export & Production Cloud
     Task Integration. Feature 004 defines Automated Quality & Cloud Delivery,
     Service Health Readiness & Intelligent Financial Transaction Batch Anomaly Detection.
+    Feature 005 defines Operational Hardening, Serverless Lifecycle Maintenance,
+    Signed-URL JSON Export Delivery & Migration Safety.
   contact:
     name: José Vitor Ferreira (Jos3Vitor34)
 servers:
@@ -29,6 +31,8 @@ tags:
     description: Intelligent financial transaction batch risk scoring, anomaly detection, and tenant-isolated batch evaluation retrieval.
   - name: tasks
     description: Internal OIDC-authenticated Google Cloud Tasks worker endpoints for asynchronous audit job and transaction batch execution.
+  - name: maintenance
+    description: Internal OIDC-authenticated Google Cloud Scheduler maintenance endpoints for stranded job recovery and database/storage lifecycle sweeps.
 
 paths:
   /api/v1/health:
@@ -574,8 +578,10 @@ paths:
         `Anomaly Findings Log`) with conditional severity cell/row fills, borders,
         embedded audit comments across all 7 anomaly classes, and strict formula
         injection neutralization (`'=cmd`). In `ENV=local`, streams the binary
-        `.xlsx` response directly (`200 OK`). In `ENV=production`, returns `307
-        Temporary Redirect` to a 15-minute (`900s`) GCS Signed URL v4.
+        `.xlsx` response directly (`200 OK`). In `ENV=production` and `ENV=staging`,
+        returns `200 OK` (`application/json`) containing a 15-minute (`900s`) GCS
+        Signed URL v4 (`AuditExportSignedUrlResponse`) so the frontend can initiate
+        a direct browser download without cross-origin redirects or bucket CORS.
       operationId: exportAuditWorkbook
       security:
         - BearerAuth: []
@@ -588,10 +594,10 @@ paths:
             format: uuid
       responses:
         "200":
-          description: Streamed multi-sheet highlighted Excel workbook (`ENV=local`).
+          description: Streamed Excel workbook (`ENV=local`) or JSON signed download URL (`ENV=production` / `ENV=staging`).
           headers:
             Content-Disposition:
-              description: Attachment filename for the exported `.xlsx` workbook.
+              description: Attachment filename for the streamed `.xlsx` workbook (`ENV=local` only).
               schema:
                 type: string
                 example: 'attachment; filename="Q3_2026_Accounts_Payable_Ledger_audit_report.xlsx"'
@@ -600,19 +606,9 @@ paths:
               schema:
                 type: string
                 format: binary
-        "307":
-          description: Temporary redirect to a time-limited (15-minute) GCS Signed URL v4 (`ENV=production`).
-          headers:
-            Location:
-              description: Time-limited (15-minute expiration) Google Cloud Storage Signed URL v4 (`GET`).
+            application/json:
               schema:
-                type: string
-                format: uri
-            X-Export-Expires-At:
-              description: ISO-8601 UTC expiration timestamp of the GCS Signed URL v4.
-              schema:
-                type: string
-                format: date-time
+                $ref: "#/components/schemas/AuditExportSignedUrlResponse"
         "401":
           description: Missing, malformed, or expired access token, or demo session TTL expired.
           content:
@@ -847,6 +843,35 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Path parameter validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/internal/maintenance/sweep:
+    post:
+      tags:
+        - maintenance
+      summary: Run an idempotent serverless lifecycle maintenance sweep
+      description: >-
+        Internal maintenance endpoint invoked periodically by Google Cloud Scheduler
+        (OIDC Bearer token verified against `CLOUD_TASKS_OIDC_AUDIENCE` and
+        `CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL`). Recovers stranded `AuditJob` and
+        `TransactionBatchEvaluation` records, prunes expired demo users (cascading
+        their rows) and stale `RefreshToken` records, and sweeps expired local
+        storage files in `ENV=local`.
+      operationId: runMaintenanceSweep
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Maintenance sweep completed and summary counts returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MaintenanceSweepResponse"
+        "401":
+          description: Missing, malformed, expired, or unauthorized OIDC Bearer token.
           content:
             application/json:
               schema:
@@ -1896,6 +1921,65 @@ components:
             $ref: "#/components/schemas/TransactionBatchEvaluationSummaryResponse"
         total:
           type: integer
+
+    AuditExportSignedUrlResponse:
+      type: object
+      required:
+        - download_url
+        - expires_at
+        - filename
+      additionalProperties: false
+      properties:
+        download_url:
+          type: string
+          format: uri
+          description: Time-limited (15-minute expiration) Google Cloud Storage Signed URL v4 (`GET`) with attachment disposition.
+        expires_at:
+          type: string
+          format: date-time
+          description: ISO-8601 UTC expiration timestamp of the signed URL.
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: Sanitized attachment filename for the exported `.xlsx` workbook.
+          example: Q3_2026_Accounts_Payable_Ledger_audit_report.xlsx
+
+    MaintenanceSweepResponse:
+      type: object
+      required:
+        - recovered_audit_jobs
+        - recovered_batch_evaluations
+        - deleted_demo_users
+        - deleted_refresh_tokens
+        - deleted_local_files
+        - executed_at
+      additionalProperties: false
+      properties:
+        recovered_audit_jobs:
+          type: integer
+          minimum: 0
+          description: Number of stranded PENDING/PROCESSING audit jobs marked FAILED.
+        recovered_batch_evaluations:
+          type: integer
+          minimum: 0
+          description: Number of stranded QUEUED/RUNNING batch evaluations marked FAILED.
+        deleted_demo_users:
+          type: integer
+          minimum: 0
+          description: Number of expired demo users deleted (cascading their child records).
+        deleted_refresh_tokens:
+          type: integer
+          minimum: 0
+          description: Number of expired or revoked refresh tokens pruned.
+        deleted_local_files:
+          type: integer
+          minimum: 0
+          description: Number of expired local storage or staging files removed (`0` in GCS mode).
+        executed_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the maintenance sweep finished.
 
     ErrorResponse:
       type: object

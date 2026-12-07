@@ -1,18 +1,16 @@
 <!--
 Sync Impact Report
-- Version change: Template (unversioned) -> 1.0.0
+- Version change: 1.0.0 -> 1.1.0
 - Modified principles:
-  - [PRINCIPLE_1_NAME] -> I. Strict English Policy & Code Quality
-  - [PRINCIPLE_2_NAME] -> II. Contract-First Spec-Driven Development (SDD)
-  - [PRINCIPLE_3_NAME] -> III. Test-First (TDD Red-Green-Refactor) (NON-NEGOTIABLE)
-  - [PRINCIPLE_4_NAME] -> IV. AI Role Separation & Execution Boundaries
-  - [PRINCIPLE_5_NAME] -> V. Security by Design (NON-NEGOTIABLE)
-  - Added Principle -> VI. GCP FinOps & Scale-to-Zero Cost Guardrails
-- Added sections:
-  - Core Tech Stack & Architectural Boundaries (from [SECTION_2_NAME])
-  - Monorepo Structure & Operational Workflow (from [SECTION_3_NAME])
+  - II. Contract-First Spec-Driven Development (SDD): Replaced unimplemented `WebhookLog` example with implemented `RefreshToken`, `TransactionBatchEvaluation`, and `FlaggedTransactionAnomaly`.
+- Modified sections:
+  - Core Tech Stack & Architectural Boundaries:
+    - Removed unimplemented outbound `httpx` webhooks from Backend & API boundary.
+    - Updated AI Advisor default model from `Gemini 2.5 Flash` to `Gemini 4 Hydrogen` (ahead of Gemini 3.5/3.6/3.7 Flash retirement on 2027-01-28).
+    - Added mandatory Expand-and-Contract backward-compatibility guardrail for Alembic migrations under Database.
+    - Added Cloud Scheduler (GCP Free Tier, <= 3 jobs) for serverless lifecycle maintenance sweeps under Cloud & Async Infrastructure.
 - Removed sections: None
-- Follow-up TODOs: None
+- Follow-up TODOs: Execute Feature `005-operational-hardening-and-lifecycle` tasks in `specs/005-operational-hardening-and-lifecycle/tasks.md`.
 -->
 # Quantis Cloud (quantis-cloud) Constitution
 
@@ -35,8 +33,8 @@ interface text, and documentation (`specs/`, `README.md`, `CLAUDE.md`).
 ### II. Contract-First Spec-Driven Development (SDD)
 No application code may be written before updating the corresponding specifications in `specs/`,
 which serve as the Single Source of Truth:
-- `specs/domain.md`: Defines domain entities (`User`, `AuditJob`, `Anomaly`, `WebhookLog`),
-  invariants, and business logic rules.
+- `specs/domain.md`: Defines domain entities (`User`, `RefreshToken`, `AuditJob`, `Anomaly`,
+  `TransactionBatchEvaluation`, `FlaggedTransactionAnomaly`), invariants, and business logic rules.
 - `specs/openapi.yaml`: Defines the OpenAPI 3.1 REST contract, which MUST be mirrored by FastAPI
   schemas and TypeScript frontend types.
 - **Rationale**: Contract-first design prevents schema drift between backend services, async
@@ -100,23 +98,27 @@ Infrastructure and service configuration MUST maintain total cloud expenditure u
 All components MUST adhere to the designated technology stack and service boundaries:
 
 - **Backend & API**: Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2.0 (Async), Alembic. Runs as a
-  stateless REST API (`quantis-api` on Cloud Run) handling JWT auth, Signed URL generation, OIDC
-  worker endpoints, and `httpx` webhooks.
+  stateless REST API (`quantis-api` on Cloud Run) handling JWT auth, Signed URL generation, and OIDC
+  worker and maintenance endpoints.
 - **Analytical Engine**: Pandas, NumPy, OpenPyXL. MUST execute 100% deterministic math to detect
   duplicates, missing values, and statistical outliers ($Z\text{-Score} > 3.0$ / IQR), generating
   highlighted Excel reports.
-- **AI Advisor**: Google Vertex AI (Gemini 2.5 Flash via `google-genai` SDK). Authenticates via GCP
+- **AI Advisor**: Google Vertex AI (Gemini 4 Hydrogen via `google-genai` SDK). Authenticates via GCP
   IAM Service Accounts and MUST use Pydantic Structured Outputs to translate Pandas metrics into
   executive summaries (never performing raw math in the LLM).
 - **Frontend**: React, TypeScript, Vite, Tailwind CSS. Packaged as a multi-stage Docker SPA (Node
   build to Nginx Alpine) deployed on Cloud Run (`quantis-web`), featuring 1-click Demo Login and
-  direct GCS uploads.
+  direct GCS downloads via Signed URLs v4.
 - **Database**: PostgreSQL (Neon Serverless Free Tier) with SSL connections from Cloud Run in
-  production, and local PostgreSQL via Docker Compose in development.
+  production, and local PostgreSQL via Docker Compose in development. Because CD runs Alembic
+  migrations before shifting Cloud Run traffic, every migration MUST follow Expand-and-Contract
+  backward compatibility with the immediately preceding API revision.
 - **Cloud & Async Infrastructure**: 100% GCP native using Cloud Run, Cloud Storage (GCS), Cloud
-  Tasks, and Secret Manager with strict environment abstraction:
+  Tasks, Cloud Scheduler (within the 3-job GCP Free Tier), and Secret Manager with strict
+  environment abstraction:
   - `ENV=local`: Uses local `/tmp/uploads` storage and FastAPI `BackgroundTasks`.
-  - `ENV=production`: Uses GCS Signed URLs v4 and Cloud Tasks with OIDC token authentication.
+  - `ENV=production`: Uses GCS Signed URLs v4, Cloud Tasks, and Cloud Scheduler with OIDC token
+    authentication.
 
 ## Monorepo Structure & Operational Workflow
 
@@ -155,4 +157,4 @@ This Constitution defines the immutable architectural, security, and operational
 - **Runtime Guidance**: Operational terminal rules for Claude Code are maintained in
   `CLAUDE.md` and MUST remain subordinate to this Constitution.
 
-**Version**: 1.0.0 | **Ratified**: 2026-10-24 | **Last Amended**: 2026-10-24
+**Version**: 1.1.0 | **Ratified**: 2026-10-24 | **Last Amended**: 2026-12-07
