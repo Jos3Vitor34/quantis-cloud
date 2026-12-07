@@ -7,6 +7,7 @@ between every candidate and live traffic.
 """
 
 import re
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -470,3 +471,36 @@ def test_cd_failed_smoke_check_leaves_traffic_on_the_previous_revision() -> None
             assert "--to-latest" not in command
             if command.startswith("gcloud run deploy"):
                 assert "--no-traffic" in command.split()
+
+
+# --- Polish P3 / P6: dependency updates and the coverage floor ------------------------------
+
+REPO_ROOT = WORKFLOWS_DIR.parents[1]
+
+
+def test_dependabot_updates_every_ecosystem_weekly_in_grouped_pull_requests() -> None:
+    config = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+
+    assert config["version"] == 2
+    updates = config["updates"]
+    assert {(u["package-ecosystem"], u["directory"]) for u in updates} == {
+        ("uv", "/backend"),
+        ("npm", "/frontend"),
+        ("github-actions", "/"),
+        ("docker", "/backend"),
+        ("docker", "/frontend"),
+    }
+    for update in updates:
+        name = f"{update['package-ecosystem']} {update['directory']}"
+        assert update["schedule"]["interval"] == "weekly", name
+        assert update["open-pull-requests-limit"] == 5, name
+        groups = update["groups"].values()
+        assert any(sorted(g["update-types"]) == ["minor", "patch"] for g in groups), name
+
+
+def test_backend_coverage_has_a_floor_of_93_percent() -> None:
+    pyproject = tomllib.loads(
+        (REPO_ROOT / "backend" / "pyproject.toml").read_text(encoding="utf-8")
+    )
+
+    assert pyproject["tool"]["coverage"]["report"]["fail_under"] == 93
