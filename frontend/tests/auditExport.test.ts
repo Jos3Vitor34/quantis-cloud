@@ -15,6 +15,23 @@ function workbookResponse(headers: Record<string, string> = {}): Response {
   });
 }
 
+const SIGNED_URL =
+  "https://storage.googleapis.com/quantis-uploads/0b9f8a5e.export.xlsx" +
+  "?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires=900&X-Goog-Signature=0f1e2d";
+
+function signedUrlResponse(
+  override: Record<string, unknown> = {},
+  headers: Record<string, string> = { "Content-Type": "application/json" },
+): Response {
+  const body = {
+    download_url: SIGNED_URL,
+    expires_at: "2026-12-07T12:15:00Z",
+    filename: "Q3_2026_Ledger_audit_report.xlsx",
+    ...override,
+  };
+  return new Response(JSON.stringify(body), { status: 200, headers });
+}
+
 describe("highlighted Excel export download", () => {
   const fetchMock = vi.fn<typeof fetch>();
   const createObjectURL = vi.fn<(blob: Blob) => string>(() => "blob:quantis/export");
@@ -62,14 +79,65 @@ describe("highlighted Excel export download", () => {
     expect(clicked[0]?.isConnected).toBe(false);
   });
 
-  it("uses the fallback filename after a redirect to a signed storage URL", async () => {
-    // fetch follows the 307 itself; the storage response may not expose Content-Disposition.
+  it("uses the fallback filename when the streamed workbook names none", async () => {
     fetchMock.mockResolvedValue(workbookResponse());
 
     await downloadAuditExport("token-1", JOB_ID, "ledger_audit_report.xlsx");
 
-    expect(fetchMock.mock.calls[0]?.[1]?.redirect ?? "follow").toBe("follow");
     expect(clicked[0]?.download).toBe("ledger_audit_report.xlsx");
+  });
+
+  it("downloads a signed storage URL directly, without a second fetch", async () => {
+    fetchMock.mockResolvedValue(signedUrlResponse());
+
+    await downloadAuditExport("token-1", JOB_ID, "fallback_audit_report.xlsx");
+
+    // One request (the API's); the browser itself fetches the signed URL, with no token.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(clicked).toHaveLength(1);
+    expect(clicked[0]?.href).toBe(SIGNED_URL);
+    expect(clicked[0]?.download).toBe("Q3_2026_Ledger_audit_report.xlsx");
+    expect(clicked[0]?.isConnected).toBe(false);
+  });
+
+  it("reads a JSON reply whose media type carries a charset", async () => {
+    fetchMock.mockResolvedValue(
+      signedUrlResponse({}, { "Content-Type": "application/json; charset=utf-8" }),
+    );
+
+    await downloadAuditExport("token-1", JOB_ID, "x.xlsx");
+
+    expect(clicked[0]?.href).toBe(SIGNED_URL);
+  });
+
+  it("revokes no object URL for a signed storage URL", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue(signedUrlResponse());
+
+    await downloadAuditExport("token-1", JOB_ID, "x.xlsx");
+    await vi.runAllTimersAsync();
+
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a download_url that is not a string", { download_url: 42 }],
+    ["an empty filename", { filename: "" }],
+    ["a missing filename", { filename: undefined }],
+    ["a javascript: URL", { download_url: "javascript:alert(1)" }],
+    ["a data: URL", { download_url: "data:text/html,<script>alert(1)</script>" }],
+    ["a relative URL", { download_url: "/export.xlsx" }],
+  ])("rejects %s and downloads nothing", async (_label, override) => {
+    fetchMock.mockResolvedValue(signedUrlResponse(override));
+
+    const error = await downloadAuditExport("token-1", JOB_ID, "x.xlsx").catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ status: 200, errorCode: null });
+    expect(clicked).toHaveLength(0);
   });
 
   it("releases the object URL after the download starts", async () => {
