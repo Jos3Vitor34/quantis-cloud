@@ -48,7 +48,7 @@ dev = [
     "types-jsonschema>=4.23",
     "types-pyyaml>=6",
     # Keep the stubs on the same major line as pandas.
-    "pandas-stubs>=2.2,<3",
+    "pandas-stubs>=2.2,<4",
     "pre-commit>=4.7,<5",
 ]
 
