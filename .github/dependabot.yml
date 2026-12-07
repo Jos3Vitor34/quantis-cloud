@@ -1,6 +1,7 @@
 # Weekly dependency updates. Minor and patch releases share one pull request per ecosystem;
 # majors arrive one by one. The limit keeps CI minutes bounded. The ignore rules keep the
-# versions the stack names (Python 3.12, TypeScript 5.x, Node LTS images moved by hand).
+# versions the stack names (Python 3.12, SQLAlchemy 2.0, TypeScript 5.x, Node LTS images moved by
+# hand) and leave planned majors (React 19, jest-dom 8) to a manual upgrade.
 version: 2
 updates:
   - package-ecosystem: "uv"
@@ -11,6 +12,10 @@ updates:
     groups:
       python-minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # The backend stack is SQLAlchemy 2.0.
+      - dependency-name: "sqlalchemy"
+        versions: [">=2.1"]
 
   - package-ecosystem: "npm"
     directory: "/frontend"
@@ -22,6 +27,18 @@ updates:
         update-types: ["minor", "patch"]
     ignore:
       - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # Planned migrations, not automatic bumps: React 19 moves react, react-dom and their
+      # types together; jest-dom 8's matcher types break the strict lint.
+      - dependency-name: "react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-dom"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react-dom"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@testing-library/jest-dom"
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
