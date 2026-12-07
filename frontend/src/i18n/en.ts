@@ -1,3 +1,9 @@
+import type {
+  AnomalySeverity,
+  AnomalyType,
+  AuditJobStatus,
+  ColumnInferredType,
+} from "../types/audit";
 import type { ErrorCode } from "../types/auth";
 
 /**
@@ -68,6 +74,128 @@ export const en = {
     endingDemo: "Ending demo session…",
     signOut: "Sign out",
     signingOut: "Signing out…",
+  },
+  labels: {
+    severity: {
+      CRITICAL: "Critical",
+      HIGH: "High",
+      MEDIUM: "Medium",
+      LOW: "Low",
+    } as Record<AnomalySeverity, string>,
+    status: {
+      PENDING: "Pending",
+      PROCESSING: "Running",
+      COMPLETED: "Complete",
+      FAILED: "Failed",
+    } as Record<AuditJobStatus, string>,
+    anomalyType: {
+      BENFORD_VIOLATION: "Benford deviation",
+      OUTLIER_IQR: "Outlier (IQR)",
+      OUTLIER_MODIFIED_ZSCORE: "Outlier (modified z-score)",
+      DUPLICATE_EXACT: "Exact duplicate",
+      DUPLICATE_PARTIAL: "Partial duplicate",
+      FORMULA_INJECTION: "Formula injection",
+      MISSING_VALUE: "Missing value",
+    } as Record<AnomalyType, string>,
+    /** Shown with CSS `capitalize`. */
+    columnType: {
+      NUMERIC: "numeric",
+      CATEGORICAL: "categorical",
+      DATETIME: "datetime",
+      BOOLEAN: "boolean",
+      EMPTY: "empty",
+    } as Record<ColumnInferredType, string>,
+    sample: "Sample",
+    sampleTitle: "A read-only sample included with demo sessions",
+    findings: (count: number, shown: string): string =>
+      `${shown} ${count === 1 ? "finding" : "findings"}`,
+  },
+  workspace: {
+    demoHeading: "Sample audit workspace",
+    heading: "Your workspace",
+    signedInAs: "Signed in as",
+    demoIntro: " Two sample audits are ready to explore, and you can upload your own spreadsheet.",
+    auditsTitle: "Spreadsheet audits",
+    auditsDescription:
+      "Upload a ledger or export, then read its findings, Benford test and executive summary.",
+    auditsNav: "Audits",
+    loadingAudits: "Loading your audits…",
+    noAudits: "No audits yet. Upload a spreadsheet to start one.",
+    selectPrompt: "The report of the audit you select appears here.",
+    listFailed: "Your audits could not be loaded.",
+    statusFailed: "The audit status could not be refreshed.",
+    reportFailed: "The report could not be loaded.",
+    uploaded: (date: string): string => `Uploaded ${date}`,
+    statusRegion: "Audit status",
+    pending: "The audit is pending.",
+    running: "The audit is running.",
+    pollStopped: "It is taking longer than expected, so this page stopped checking.",
+    polling: "This page checks for results every few seconds.",
+    complete: (findings: string): string => `The audit is complete. ${findings}.`,
+    failed: "The audit failed.",
+    noReason: "No reason was recorded.",
+    checkAgain: "Check again",
+    loadingReport: "Loading the report…",
+    rows: "Rows",
+    columns: "Columns",
+    findings: "Findings",
+    format: "Format",
+    bySeverity: "Findings by severity",
+    auditedSheet: (sheet: string): string => `Audited sheet: ${sheet}. `,
+    keyColumns: (columns: string): string => `Duplicates matched on ${columns}.`,
+    noKeyColumns: "No key columns were found, so only exact duplicates were checked.",
+    keeps: (kept: string, total: string): string =>
+      ` The report keeps the ${kept} most severe of ${total} findings.`,
+    benfordHeading: "Benford\u2019s Law",
+    benfordIntro:
+      "In natural financial data about 30% of amounts start with a 1 and under 5% with a 9. A large gap from that pattern can point to invented or manipulated figures.",
+    benfordNone: "No numeric column had enough values to test.",
+    benfordUntested: (columns: string): string =>
+      `Not tested (too few positive values, or an ID, date or sequence column): ${columns}.`,
+    columnsHeading: "Columns",
+    findingsHeading: "Findings",
+    columnTableLabel: "Column profile table",
+    columnTableCaption: "Column profile",
+    colColumn: "Column",
+    colType: "Type",
+    colMissing: "Missing",
+    colDistinct: "Distinct",
+    colMedian: "Median",
+    colMin: "Min",
+    colMax: "Max",
+    exportButton: "Download Highlighted Excel (.xlsx)",
+    exportPending: "Preparing the workbook…",
+    exportHint:
+      "A workpaper for offline review: KPI dashboard, the data grid with flagged cells highlighted and annotated, and the findings log.",
+  },
+  upload: {
+    heading: "Audit a spreadsheet",
+    intro:
+      "Check a ledger or export for duplicate rows, outliers, formula injection and Benford\u2019s Law deviations.",
+    fileGroup: "Spreadsheet file",
+    drop: "Drop a .csv or .xlsx file here",
+    or: "or",
+    choose: "choose a file",
+    demoLimit: "Up to 5 MB in Demo mode",
+    standardLimit: "Up to 25 MB",
+    selected: (name: string, size: string): string => `Selected: ${name} (${size})`,
+    keyColumns: "Key columns (optional)",
+    keyColumnsHint:
+      "Comma-separated column names that identify a record, such as invoice_id, vendor_code. Used to find partial duplicates; leave blank to let Quantis pick them.",
+    uploading: "Uploading…",
+    start: "Start audit",
+    chooseFirst: "Choose a .csv or .xlsx file to audit.",
+    wrongType: (name: string): string => `${name} is not a .csv or .xlsx file.`,
+    tooLarge: (name: string, megabytes: number): string =>
+      `${name} is larger than the ${String(megabytes)} MB upload limit.`,
+    statusWord: {
+      PENDING: "pending",
+      PROCESSING: "running",
+      COMPLETED: "complete",
+      FAILED: "failed",
+    } as Record<AuditJobStatus, string>,
+    done: (name: string, status: string): string =>
+      `${name} was uploaded. The audit is ${status}.`,
   },
   errors: {
     /** Failures the frontend detects itself (`ApiError.kind`). */

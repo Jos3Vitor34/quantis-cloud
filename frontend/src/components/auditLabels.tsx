@@ -7,7 +7,12 @@ import {
   severityRank,
   StatusMark,
 } from "./ui/Badges";
+import { en } from "../i18n/en";
+import { formattersFor } from "../i18n/format";
+import { useI18n } from "../i18n/I18nProvider";
 import type { AnomalySeverity, AnomalyType, AuditJobStatus } from "../types/audit";
+
+export { withTrueMinus } from "../i18n/format";
 
 /**
  * File and column names with line-break opportunities after `_`, `-` and `.`, so
@@ -28,68 +33,50 @@ export function Breakable({ text }: { text: string }) {
   );
 }
 
-/** Display order and names; the API's own order of severities is most severe first. */
-export const ANOMALY_TYPE_LABELS: Record<AnomalyType, string> = {
-  BENFORD_VIOLATION: "Benford deviation",
-  OUTLIER_IQR: "Outlier (IQR)",
-  OUTLIER_MODIFIED_ZSCORE: "Outlier (modified z-score)",
-  DUPLICATE_EXACT: "Exact duplicate",
-  DUPLICATE_PARTIAL: "Partial duplicate",
-  FORMULA_INJECTION: "Formula injection",
-  MISSING_VALUE: "Missing value",
-};
+/**
+ * Display order and English names; the API's own order of severities is most severe first.
+ * Components word them with `t.labels` from `useI18n()`.
+ */
+export const ANOMALY_TYPE_LABELS: Record<AnomalyType, string> = en.labels.anomalyType;
 
-export const SEVERITY_LABELS: Record<AnomalySeverity, string> = {
-  CRITICAL: "Critical",
-  HIGH: "High",
-  MEDIUM: "Medium",
-  LOW: "Low",
-};
+export const SEVERITY_LABELS: Record<AnomalySeverity, string> = en.labels.severity;
 
 export const SEVERITIES = Object.keys(SEVERITY_LABELS) as AnomalySeverity[];
 export const ANOMALY_TYPES = Object.keys(ANOMALY_TYPE_LABELS) as AnomalyType[];
 
-export const STATUS_LABELS: Record<AuditJobStatus, string> = {
-  PENDING: "Pending",
-  PROCESSING: "Running",
-  COMPLETED: "Complete",
-  FAILED: "Failed",
-};
+export const STATUS_LABELS: Record<AuditJobStatus, string> = en.labels.status;
 
 /** The severity in words on a tint that ranks it, with a rank glyph; never colour alone. */
 export function SeverityBadge({ severity }: { severity: AnomalySeverity }) {
-  return <JudgementChip rank={severityRank(severity)}>{SEVERITY_LABELS[severity]}</JudgementChip>;
+  const { t } = useI18n();
+  return (
+    <JudgementChip rank={severityRank(severity)}>{t.labels.severity[severity]}</JudgementChip>
+  );
 }
 
 /** A read-only sample (audit or batch) included with demo sessions. */
-export function SampleBadge({
-  title = "A read-only sample included with demo sessions",
-}: {
-  title?: string;
-}) {
+export function SampleBadge({ title }: { title?: string }) {
+  const { t } = useI18n();
   return (
-    <ProvenanceTag tone="highlight" title={title}>
-      Sample
+    <ProvenanceTag tone="highlight" title={title ?? t.labels.sampleTitle}>
+      {t.labels.sample}
     </ProvenanceTag>
   );
 }
 
 /** Where an audit job is: a glyph and a word. */
 export function AuditStatusMark({ status }: { status: AuditJobStatus }) {
-  return <StatusMark state={lifecycleOf(status)}>{STATUS_LABELS[status]}</StatusMark>;
+  const { t } = useI18n();
+  return <StatusMark state={lifecycleOf(status)}>{t.labels.status[status]}</StatusMark>;
 }
 
-const integer = new Intl.NumberFormat("en-US");
+const english = formattersFor("en");
 
+/** English figures, for code outside components; components use `format` from `useI18n()`. */
 export function formatCount(value: number): string {
-  return integer.format(value);
+  return english.count(value);
 }
 
 export function formatPercent(ratio: number): string {
-  return `${(ratio * 100).toFixed(1)}%`;
-}
-
-/** Figures print a true minus sign (U+2212), which lines up with the plus and the digits. */
-export function withTrueMinus(formatted: string): string {
-  return formatted.replace(/^-/, "−");
+  return english.percent(ratio);
 }

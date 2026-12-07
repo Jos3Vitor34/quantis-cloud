@@ -8,12 +8,9 @@ import { BatchAnomalyPanel } from "../components/BatchAnomalyPanel";
 import {
   AuditStatusMark,
   Breakable,
-  formatCount,
-  formatPercent,
   SampleBadge,
   SEVERITIES,
   SeverityBadge,
-  withTrueMinus,
 } from "../components/auditLabels";
 import { BenfordChart } from "../components/BenfordChart";
 import { DemoSessionBanner } from "../components/DemoSessionBanner";
@@ -33,7 +30,9 @@ import { PAGE_WIDTH } from "../components/ui/layout";
 import { MasterDetail } from "../components/ui/MasterDetail";
 import { Inset, Panel } from "../components/ui/Surface";
 import { useAuth } from "../context/AuthContext";
+import type { Formatters } from "../i18n/format";
 import { useI18n } from "../i18n/I18nProvider";
+import type { Messages } from "../i18n/messages";
 import {
   auditExportFilename,
   downloadAuditExport,
@@ -61,16 +60,17 @@ const PAGE_SIZE = 25;
 const NO_FILTERS: AnomalyFilters = { anomalyType: null, severity: null };
 const ACTIVE_STATUSES: ReadonlySet<AuditJobStatus> = new Set(["PENDING", "PROCESSING"]);
 
-const dateFormat = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-  timeZone: "UTC",
-});
-const decimal = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+/** A failed request, kept as data and worded at render time so it follows a language switch. */
+interface Failure {
+  error: unknown;
+}
 
-function formatNumber(value: number | null): string {
-  return value === null ? "–" : withTrueMinus(decimal.format(value));
+function failureText(prefix: string, failure: Failure, t: Messages): string {
+  return `${prefix} ${describeError(failure.error, t)}`;
+}
+
+function formatNumber(value: number | null, format: Formatters): string {
+  return value === null ? "–" : format.decimal(value);
 }
 
 /** One report request: which job, which filters, which page. */
@@ -99,10 +99,11 @@ function JobList({
   onSelect: (id: string) => void;
 }) {
   const headingId = useId();
+  const { t, format } = useI18n();
   return (
     <nav aria-labelledby={headingId} className="pb-2">
       <h3 id={headingId} className={RAIL_HEADING}>
-        Audits
+        {t.workspace.auditsNav}
       </h3>
       {error !== null && (
         <p role="alert" className="px-4 pb-2 text-ui font-medium text-error">
@@ -110,12 +111,10 @@ function JobList({
         </p>
       )}
       {error === null && jobs === null && (
-        <p className="px-4 pb-2 text-ui text-ink-2">Loading your audits…</p>
+        <p className="px-4 pb-2 text-ui text-ink-2">{t.workspace.loadingAudits}</p>
       )}
       {jobs?.length === 0 && (
-        <p className="px-4 pb-2 text-ui text-ink-2">
-          No audits yet. Upload a spreadsheet to start one.
-        </p>
+        <p className="px-4 pb-2 text-ui text-ink-2">{t.workspace.noAudits}</p>
       )}
       {jobs !== null && jobs.length > 0 && (
         <ul>
@@ -139,11 +138,10 @@ function JobList({
                     <AuditStatusMark status={job.status} />
                     {job.status === "COMPLETED" && (
                       <span className="text-ink-2 tabular-nums">
-                        {formatCount(job.anomaly_count)}{" "}
-                        {job.anomaly_count === 1 ? "finding" : "findings"}
+                        {t.labels.findings(job.anomaly_count, format.count(job.anomaly_count))}
                       </span>
                     )}
-                    <span className="text-ink-3">{dateFormat.format(new Date(job.created_at))}</span>
+                    <span className="text-ink-3">{format.date(job.created_at)}</span>
                   </span>
                 </button>
               </li>
@@ -165,18 +163,19 @@ function Figure({ term, value }: { term: string; value: string }) {
 }
 
 function SeverityCounts({ summary }: { summary: AuditMetadataSummary }) {
+  const { t, format } = useI18n();
   const present = SEVERITIES.filter((level) => (summary.anomaly_counts_by_severity[level] ?? 0) > 0);
   if (present.length === 0) {
     return null;
   }
   return (
     <div className="mt-5">
-      <p className="text-label font-medium text-ink-3">Findings by severity</p>
+      <p className="text-label font-medium text-ink-3">{t.workspace.bySeverity}</p>
       <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
         {present.map((level) => (
           <li key={level} className="inline-flex items-center gap-2 text-ui tabular-nums">
             <SeverityBadge severity={level} />
-            {formatCount(summary.anomaly_counts_by_severity[level] ?? 0)}
+            {format.count(summary.anomaly_counts_by_severity[level] ?? 0)}
           </li>
         ))}
       </ul>
@@ -185,18 +184,23 @@ function SeverityCounts({ summary }: { summary: AuditMetadataSummary }) {
 }
 
 function ColumnTable({ columns }: { columns: ColumnProfile[] }) {
+  const { t, format } = useI18n();
   return (
-    <TableRegion label="Column profile table" className="mt-3">
-      <DataTable caption="Column profile" density="compact" className="min-w-[40rem]">
+    <TableRegion label={t.workspace.columnTableLabel} className="mt-3">
+      <DataTable
+        caption={t.workspace.columnTableCaption}
+        density="compact"
+        className="min-w-[40rem]"
+      >
         <thead>
           <tr>
-            <HeaderCell>Column</HeaderCell>
-            <HeaderCell>Type</HeaderCell>
-            <HeaderCell numeric>Missing</HeaderCell>
-            <HeaderCell numeric>Distinct</HeaderCell>
-            <HeaderCell numeric>Median</HeaderCell>
-            <HeaderCell numeric>Min</HeaderCell>
-            <HeaderCell numeric>Max</HeaderCell>
+            <HeaderCell>{t.workspace.colColumn}</HeaderCell>
+            <HeaderCell>{t.workspace.colType}</HeaderCell>
+            <HeaderCell numeric>{t.workspace.colMissing}</HeaderCell>
+            <HeaderCell numeric>{t.workspace.colDistinct}</HeaderCell>
+            <HeaderCell numeric>{t.workspace.colMedian}</HeaderCell>
+            <HeaderCell numeric>{t.workspace.colMin}</HeaderCell>
+            <HeaderCell numeric>{t.workspace.colMax}</HeaderCell>
           </tr>
         </thead>
         <tbody>
@@ -205,16 +209,18 @@ function ColumnTable({ columns }: { columns: ColumnProfile[] }) {
               <RowHeaderCell className="break-words">
                 <Breakable text={column.name} />
               </RowHeaderCell>
-              <Cell className="text-ink-2 capitalize">{column.inferred_type.toLowerCase()}</Cell>
+              <Cell className="text-ink-2 capitalize">
+                {t.labels.columnType[column.inferred_type]}
+              </Cell>
               <Cell numeric>
                 {column.missing_count === 0
                   ? "0"
-                  : `${formatCount(column.missing_count)} (${formatPercent(column.missing_ratio)})`}
+                  : `${format.count(column.missing_count)} (${format.percent(column.missing_ratio)})`}
               </Cell>
-              <Cell numeric>{formatCount(column.unique_count)}</Cell>
-              <Cell numeric>{formatNumber(column.median)}</Cell>
-              <Cell numeric>{formatNumber(column.min_value)}</Cell>
-              <Cell numeric>{formatNumber(column.max_value)}</Cell>
+              <Cell numeric>{format.count(column.unique_count)}</Cell>
+              <Cell numeric>{formatNumber(column.median, format)}</Cell>
+              <Cell numeric>{formatNumber(column.min_value, format)}</Cell>
+              <Cell numeric>{formatNumber(column.max_value, format)}</Cell>
             </Row>
           ))}
         </tbody>
@@ -233,8 +239,9 @@ function ExportWorkbookButton({
   job: AuditJobResponse;
   download: ExportDownloader;
 }) {
+  const { t } = useI18n();
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Failure | null>(null);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -259,7 +266,7 @@ function ExportWorkbookButton({
       (failure: unknown) => {
         if (mounted.current) {
           setPending(false);
-          setError(describeError(failure));
+          setError({ error: failure });
         }
       },
     );
@@ -273,15 +280,12 @@ function ExportWorkbookButton({
         onClick={start}
         className={buttonClass({ variant: "primary" })}
       >
-        {pending ? "Preparing the workbook…" : "Download Highlighted Excel (.xlsx)"}
+        {pending ? t.workspace.exportPending : t.workspace.exportButton}
       </button>
-      <p className="max-w-[40ch] text-label text-ink-3 sm:text-right">
-        A workpaper for offline review: KPI dashboard, the data grid with flagged cells
-        highlighted and annotated, and the findings log.
-      </p>
+      <p className="max-w-[40ch] text-label text-ink-3 sm:text-right">{t.workspace.exportHint}</p>
       {error !== null && (
         <p role="alert" className="max-w-[40ch] text-ui font-medium text-error sm:text-right">
-          {error}
+          {describeError(error.error, t)}
         </p>
       )}
     </div>
@@ -317,6 +321,7 @@ function ReportView({
   downloadExport,
 }: ReportViewProps) {
   const headingId = useId();
+  const { t, format } = useI18n();
   const summary = report?.metadata_summary ?? null;
   const tested = summary?.benford_analyses.filter((analysis) => analysis.eligible) ?? [];
   const untested = summary?.benford_analyses.filter((analysis) => !analysis.eligible) ?? [];
@@ -332,7 +337,7 @@ function ReportView({
             <AuditStatusMark status={job.status} />
             {job.is_sample && <SampleBadge />}
             <span className="text-ink-3">
-              Uploaded {dateFormat.format(new Date(job.created_at))}
+              {t.workspace.uploaded(format.date(job.created_at))}
             </span>
           </p>
         </div>
@@ -342,30 +347,29 @@ function ReportView({
       </header>
 
       {/* One live region for the whole lifecycle, so the change to complete or failed is read out. */}
-      <div role="status" aria-label="Audit status">
+      <div role="status" aria-label={t.workspace.statusRegion}>
         {ACTIVE_STATUSES.has(job.status) && (
           <div className="mt-6">
             <p className="font-medium">
-              {job.status === "PENDING" ? "The audit is pending." : "The audit is running."}
+              {job.status === "PENDING" ? t.workspace.pending : t.workspace.running}
             </p>
             <p className="mt-1 max-w-[60ch] text-ink-2">
-              {pollStopped
-                ? "It is taking longer than expected, so this page stopped checking."
-                : "This page checks for results every few seconds."}
+              {pollStopped ? t.workspace.pollStopped : t.workspace.polling}
             </p>
           </div>
         )}
         {job.status === "COMPLETED" && (
           <p className="sr-only">
-            The audit is complete. {formatCount(job.anomaly_count)}{" "}
-            {job.anomaly_count === 1 ? "finding" : "findings"}.
+            {t.workspace.complete(
+              t.labels.findings(job.anomaly_count, format.count(job.anomaly_count)),
+            )}
           </p>
         )}
         {job.status === "FAILED" && (
           <div className="mt-6">
-            <p className="font-medium text-error">The audit failed.</p>
+            <p className="font-medium text-error">{t.workspace.failed}</p>
             <p className="mt-1 max-w-[60ch] text-ink-2">
-              {job.error_message ?? "No reason was recorded."}
+              {job.error_message ?? t.workspace.noReason}
             </p>
           </div>
         )}
@@ -377,7 +381,7 @@ function ReportView({
           onClick={onCheckAgain}
           className={`mt-3 ${buttonClass({ variant: "secondary" })}`}
         >
-          Check again
+          {t.workspace.checkAgain}
         </button>
       )}
 
@@ -388,28 +392,31 @@ function ReportView({
       )}
 
       {job.status === "COMPLETED" && report === null && error === null && (
-        <p className="mt-6 text-ink-2">Loading the report…</p>
+        <p className="mt-6 text-ink-2">{t.workspace.loadingReport}</p>
       )}
 
       {job.status === "COMPLETED" && report !== null && (
         <>
           <Panel as="div" className="mt-6">
             <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
-              <Figure term="Rows" value={formatCount(job.row_count ?? 0)} />
-              <Figure term="Columns" value={formatCount(job.column_count ?? 0)} />
-              <Figure term="Findings" value={formatCount(job.anomaly_count)} />
-              <Figure term="Format" value={job.file_format} />
+              <Figure term={t.workspace.rows} value={format.count(job.row_count ?? 0)} />
+              <Figure term={t.workspace.columns} value={format.count(job.column_count ?? 0)} />
+              <Figure term={t.workspace.findings} value={format.count(job.anomaly_count)} />
+              <Figure term={t.workspace.format} value={job.file_format} />
             </dl>
             {summary !== null && (
               <>
                 <SeverityCounts summary={summary} />
                 <p className="mt-4 max-w-[70ch] text-ui text-ink-2">
-                  {summary.sheet_name !== null && <>Audited sheet: {summary.sheet_name}. </>}
+                  {summary.sheet_name !== null && t.workspace.auditedSheet(summary.sheet_name)}
                   {summary.key_columns_used.length > 0
-                    ? `Duplicates matched on ${summary.key_columns_used.join(", ")}.`
-                    : "No key columns were found, so only exact duplicates were checked."}
+                    ? t.workspace.keyColumns(summary.key_columns_used.join(", "))
+                    : t.workspace.noKeyColumns}
                   {summary.total_detected_anomalies > summary.persisted_anomaly_count &&
-                    ` The report keeps the ${formatCount(summary.persisted_anomaly_count)} most severe of ${formatCount(summary.total_detected_anomalies)} findings.`}
+                    t.workspace.keeps(
+                      format.count(summary.persisted_anomaly_count),
+                      format.count(summary.total_detected_anomalies),
+                    )}
                 </p>
               </>
             )}
@@ -422,33 +429,37 @@ function ReportView({
               </div>
 
               <Panel as="div" className="mt-6">
-                <h4 className="font-display text-h2 font-semibold">Benford&rsquo;s Law</h4>
-                <p className="mt-1 max-w-[65ch] text-ui text-ink-2">
-                  In natural financial data about 30% of amounts start with a 1 and under 5% with
-                  a 9. A large gap from that pattern can point to invented or manipulated figures.
-                </p>
+                <h4 className="font-display text-h2 font-semibold">
+                  {t.workspace.benfordHeading}
+                </h4>
+                <p className="mt-1 max-w-[65ch] text-ui text-ink-2">{t.workspace.benfordIntro}</p>
                 <div className="mt-5 space-y-8">
                   {tested.map((analysis) => (
                     <BenfordChart key={analysis.column_name} analysis={analysis} />
                   ))}
                 </div>
                 {tested.length === 0 && (
-                  <p className="mt-4 text-prose">No numeric column had enough values to test.</p>
+                  <p className="mt-4 text-prose">{t.workspace.benfordNone}</p>
                 )}
                 {untested.length > 0 && (
                   <p className="mt-4 max-w-[65ch] text-ui text-ink-3">
-                    Not tested (too few positive values, or an ID, date or sequence column):{" "}
-                    {untested.map((analysis) => analysis.column_name).join(", ")}.
+                    {t.workspace.benfordUntested(
+                      untested.map((analysis) => analysis.column_name).join(", "),
+                    )}
                   </p>
                 )}
               </Panel>
 
-              <h4 className="mt-8 font-display text-h2 font-semibold">Columns</h4>
+              <h4 className="mt-8 font-display text-h2 font-semibold">
+                {t.workspace.columnsHeading}
+              </h4>
               <ColumnTable columns={summary.columns} />
             </>
           )}
 
-          <h4 className="mt-8 font-display text-h2 font-semibold">Findings</h4>
+          <h4 className="mt-8 font-display text-h2 font-semibold">
+            {t.workspace.findingsHeading}
+          </h4>
           <div className="mt-3">
             <AnomalyTable
               anomalies={report.anomalies}
@@ -472,19 +483,20 @@ interface LoadedReport {
   key: string;
   jobId: string;
   report: AuditReportResponse | null;
-  error: string | null;
+  error: Failure | null;
 }
 
 /** Job list, live status polling and the selected job's report. */
 function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
   const { authorizedRequest } = useAuth();
+  const { t } = useI18n();
   const [jobs, setJobs] = useState<AuditJobResponse[] | null>(null);
-  const [listError, setListError] = useState<string | null>(null);
+  const [listError, setListError] = useState<Failure | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filters, setFilters] = useState<AnomalyFilters>(NO_FILTERS);
   const [offset, setOffset] = useState(0);
   const [loaded, setLoaded] = useState<LoadedReport | null>(null);
-  const [pollError, setPollError] = useState<string | null>(null);
+  const [pollError, setPollError] = useState<Failure | null>(null);
   // Bumped after every status reply, so polling continues while the status is unchanged.
   const [pollCount, setPollCount] = useState(0);
   // Failed checks in a row: each one doubles the wait before the next.
@@ -514,7 +526,7 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
       },
       (error: unknown) => {
         if (!cancelled) {
-          setListError(`Your audits could not be loaded. ${describeError(error)}`);
+          setListError({ error });
         }
       },
     );
@@ -578,7 +590,7 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
             return;
           }
           // Keep trying with a growing wait: one network blip must not end polling.
-          setPollError(`The audit status could not be refreshed. ${describeError(error)}`);
+          setPollError({ error });
           setPollFailures((failures) => failures + 1);
           setCheckNow(false);
           setPollCount((count) => count + 1);
@@ -619,7 +631,7 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
             key: currentKey,
             jobId: selectedId,
             report: null,
-            error: `The report could not be loaded. ${describeError(error)}`,
+            error: { error },
           });
         }
       },
@@ -678,28 +690,38 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
   // A report stays on screen while the next page or filter loads, but never another job's.
   const shown = loaded !== null && loaded.jobId === selectedId ? loaded : null;
   const reportLoading = completed && shown?.key !== currentKey;
+  const reportFailure = shown?.key === currentKey ? shown.error : null;
+  const reportError =
+    pollError !== null
+      ? failureText(t.workspace.statusFailed, pollError, t)
+      : reportFailure !== null
+        ? failureText(t.workspace.reportFailed, reportFailure, t)
+        : null;
 
   return (
     <MasterDetail
-      title="Spreadsheet audits"
-      description="Upload a ledger or export, then read its findings, Benford test and executive summary."
+      title={t.workspace.auditsTitle}
+      description={t.workspace.auditsDescription}
       rail={
         <>
-          <JobList jobs={jobs} error={listError} selectedId={selectedId} onSelect={select} />
+          <JobList
+            jobs={jobs}
+            error={listError === null ? null : failureText(t.workspace.listFailed, listError, t)}
+            selectedId={selectedId}
+            onSelect={select}
+          />
           <AuditUploadForm isDemo={isDemo} onUploaded={handleUploaded} />
         </>
       }
     >
       {selectedJob === null ? (
-        <Inset className="text-ui text-ink-2">
-          The report of the audit you select appears here.
-        </Inset>
+        <Inset className="text-ui text-ink-2">{t.workspace.selectPrompt}</Inset>
       ) : (
         <ReportView
             job={selectedJob}
             report={shown?.report ?? null}
             loading={reportLoading}
-            error={pollError ?? (shown?.key === currentKey ? shown.error : null)}
+            error={reportError}
             pollStopped={pollStopped}
             onCheckAgain={checkAgain}
             filters={filters}
@@ -761,12 +783,12 @@ export function WorkspacePage() {
       </header>
       <main className={`${PAGE_WIDTH} px-4 py-8 sm:px-6`}>
         <h1 className="font-display text-figure font-semibold">
-          {session.user.is_demo ? "Sample audit workspace" : "Your workspace"}
+          {session.user.is_demo ? t.workspace.demoHeading : t.workspace.heading}
         </h1>
         <p className="mt-2 max-w-[65ch] text-prose text-ink-2">
-          Signed in as <span className="font-medium break-all text-ink">{session.user.email}</span>.
-          {session.user.is_demo &&
-            " Two sample audits are ready to explore, and you can upload your own spreadsheet."}
+          {t.workspace.signedInAs}{" "}
+          <span className="font-medium break-all text-ink">{session.user.email}</span>.
+          {session.user.is_demo && t.workspace.demoIntro}
         </p>
         <div className="mt-8 space-y-12">
           <AuditWorkspace isDemo={session.user.is_demo} />

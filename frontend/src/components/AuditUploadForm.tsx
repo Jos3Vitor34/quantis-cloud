@@ -5,9 +5,11 @@ import { TextField } from "./TextField";
 import { ProvenanceTag } from "./ui/Badges";
 import { buttonClass, LINK } from "./ui/controls";
 import { useAuth } from "../context/AuthContext";
+import { useI18n } from "../i18n/I18nProvider";
+import type { Locale, Messages } from "../i18n/messages";
 import { uploadAuditSpreadsheet } from "../services/auditApi";
 import { describeError } from "../services/describeError";
-import type { AuditJobResponse, AuditJobStatus } from "../types/audit";
+import type { AuditJobResponse } from "../types/audit";
 
 // Mirrors MAX_UPLOAD_BYTES_DEMO / MAX_UPLOAD_BYTES_STANDARD so an oversized file is refused
 // before it is sent. The server enforces the real limits either way.
@@ -17,32 +19,49 @@ const BYTES_PER_MB = 1024 * 1024;
 const ACCEPTED_EXTENSIONS = [".csv", ".xlsx"];
 const KEY_COLUMNS_MAX_LENGTH = 1000;
 
-const STATUS_WORDS: Record<AuditJobStatus, string> = {
-  PENDING: "pending",
-  PROCESSING: "running",
-  COMPLETED: "complete",
-  FAILED: "failed",
-};
-
-function formatSize(bytes: number): string {
+function formatSize(bytes: number, locale: Locale): string {
   if (bytes < 1024) {
     return `${String(bytes)} B`;
   }
   if (bytes < BYTES_PER_MB) {
     return `${String(Math.round(bytes / 1024))} KB`;
   }
-  return `${(bytes / BYTES_PER_MB).toFixed(1)} MB`;
+  const megabytes = new Intl.NumberFormat(locale === "en" ? "en-US" : "pt-BR", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  }).format(bytes / BYTES_PER_MB);
+  return `${megabytes} MB`;
 }
 
-function problemWith(file: File, limitBytes: number): string | null {
+/** Kept as data and worded at render time, so it follows a language switch. */
+type UploadProblem =
+  | { kind: "no-file" }
+  | { kind: "wrong-type"; name: string }
+  | { kind: "too-large"; name: string; megabytes: number }
+  | { kind: "api"; error: unknown };
+
+function problemWith(file: File, limitBytes: number): UploadProblem | null {
   const name = file.name.toLowerCase();
   if (!ACCEPTED_EXTENSIONS.some((extension) => name.endsWith(extension))) {
-    return `${file.name} is not a .csv or .xlsx file.`;
+    return { kind: "wrong-type", name: file.name };
   }
   if (file.size > limitBytes) {
-    return `${file.name} is larger than the ${String(limitBytes / BYTES_PER_MB)} MB upload limit.`;
+    return { kind: "too-large", name: file.name, megabytes: limitBytes / BYTES_PER_MB };
   }
   return null;
+}
+
+function problemText(problem: UploadProblem, t: Messages): string {
+  switch (problem.kind) {
+    case "no-file":
+      return t.upload.chooseFirst;
+    case "wrong-type":
+      return t.upload.wrongType(problem.name);
+    case "too-large":
+      return t.upload.tooLarge(problem.name, problem.megabytes);
+    case "api":
+      return describeError(problem.error, t);
+  }
 }
 
 interface AuditUploadFormProps {
@@ -54,6 +73,7 @@ interface AuditUploadFormProps {
 /** Upload panel for `POST /api/v1/audits`: drop or pick a spreadsheet, optionally name keys. */
 export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
   const { authorizedRequest } = useAuth();
+  const { t, locale } = useI18n();
   const headingId = useId();
   const inputId = useId();
   const limitId = useId();
@@ -62,11 +82,11 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
   const [keyColumns, setKeyColumns] = useState("");
   const [dragging, setDragging] = useState(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<UploadProblem | null>(null);
   const [uploaded, setUploaded] = useState<AuditJobResponse | null>(null);
 
   const limitBytes = isDemo ? DEMO_LIMIT_BYTES : STANDARD_LIMIT_BYTES;
-  const limitText = isDemo ? "Up to 5 MB in Demo mode" : "Up to 25 MB";
+  const limitText = isDemo ? t.upload.demoLimit : t.upload.standardLimit;
 
   function choose(next: File | null) {
     setFile(next);
@@ -99,7 +119,7 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
       return;
     }
     if (file === null) {
-      setError("Choose a .csv or .xlsx file to audit.");
+      setError({ kind: "no-file" });
       return;
     }
     const problem = problemWith(file, limitBytes);
@@ -122,7 +142,7 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
       }
       onUploaded?.(job);
     } catch (caught) {
-      setError(describeError(caught));
+      setError({ kind: "api", error: caught });
     } finally {
       setPending(false);
     }
@@ -138,16 +158,13 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
       className="p-4"
     >
       <h3 id={headingId} className="font-display text-h3 font-semibold">
-        Audit a spreadsheet
+        {t.upload.heading}
       </h3>
-      <p className="mt-1 text-ui text-ink-2">
-        Check a ledger or export for duplicate rows, outliers, formula injection and
-        Benford&rsquo;s Law deviations.
-      </p>
+      <p className="mt-1 text-ui text-ink-2">{t.upload.intro}</p>
 
       <div
         role="group"
-        aria-label="Spreadsheet file"
+        aria-label={t.upload.fileGroup}
         onDragOver={handleDragOver}
         onDragLeave={(event) => {
           // Moving between the tray's own children also fires dragleave; ignore those.
@@ -159,11 +176,11 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
         data-dragging={dragging || undefined}
         className="mt-4 rounded-md border border-dashed border-rule-strong bg-sunken px-4 py-6 text-center transition-colors duration-120 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-pen data-dragging:border-solid data-dragging:border-pen data-dragging:bg-pen-tint motion-reduce:transition-none"
       >
-        <p className="font-display text-prose">Drop a .csv or .xlsx file here</p>
+        <p className="font-display text-prose">{t.upload.drop}</p>
         <p className="mt-1 text-ui text-ink-2">
-          or{" "}
+          {t.upload.or}{" "}
           <label htmlFor={inputId} className={`cursor-pointer ${LINK}`}>
-            choose a file
+            {t.upload.choose}
           </label>
         </p>
         <input
@@ -181,7 +198,7 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
         </p>
         {file !== null && (
           <p className="mt-3 text-ui font-medium break-all">
-            Selected: {file.name} ({formatSize(file.size)})
+            {t.upload.selected(file.name, formatSize(file.size, locale))}
           </p>
         )}
       </div>
@@ -189,13 +206,13 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
       <div className="mt-4">
         <TextField
           id={`${inputId}-keys`}
-          label="Key columns (optional)"
+          label={t.upload.keyColumns}
           type="text"
           autoComplete="off"
           value={keyColumns}
           onChange={setKeyColumns}
           maxLength={KEY_COLUMNS_MAX_LENGTH}
-          hint="Comma-separated column names that identify a record, such as invoice_id, vendor_code. Used to find partial duplicates; leave blank to let Quantis pick them."
+          hint={t.upload.keyColumnsHint}
         />
       </div>
 
@@ -206,17 +223,17 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
         aria-busy={pending}
         className={`mt-4 ${buttonClass({ variant: "primary", block: true })}`}
       >
-        {pending ? "Uploading…" : "Start audit"}
+        {pending ? t.upload.uploading : t.upload.start}
       </button>
 
       {error !== null && (
         <p role="alert" className="mt-3 text-ui font-medium text-error">
-          {error}
+          {problemText(error, t)}
         </p>
       )}
       {uploaded !== null && (
         <p role="status" className="mt-3 text-ui font-medium">
-          {uploaded.filename} was uploaded. The audit is {STATUS_WORDS[uploaded.status]}.
+          {t.upload.done(uploaded.filename, t.upload.statusWord[uploaded.status])}
         </p>
       )}
     </form>
