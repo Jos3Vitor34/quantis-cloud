@@ -1519,6 +1519,49 @@ def test_a_formula_like_identifier_exempts_nothing(name: str) -> None:
         reconcile(outlier_payload("The entry marked 77123 needs review."), transactions)
 
 
+def formula_of_length(length: int) -> str:
+    head, tail = '=HYPERLINK("http://x.test/', '","pay")'
+    text = head + "q" * (length - len(head) - len(tail)) + tail
+    assert len(text) == length
+    return text
+
+
+@pytest.mark.parametrize("name", ["transaction_id", "counterparty", "timestamp"])
+def test_a_withheld_identifiers_length_is_a_figure_the_prompt_showed(name: str) -> None:
+    transactions = outlier_batch(**{name: formula_of_length(47)})
+    prompt = service.build_batch_prompt(
+        "October disbursements", "USD", build_deterministic_assessment(transactions)
+    )
+    assert "withheld: 47 characters" in prompt
+    narrative = "Row 13 carries a 47-character formula payload."
+
+    assessment = reconcile(outlier_payload(narrative), transactions)
+
+    assert assessment.summary_narrative == narrative
+    with pytest.raises(AdvisorUnavailableError, match=unverified("46")):
+        reconcile(outlier_payload("Row 13 carries a 46-character formula payload."), transactions)
+
+
+@pytest.mark.parametrize("prefix", ["", "'"], ids=["raw", "stored-neutralized"])
+def test_a_withheld_batch_names_length_is_a_figure_the_prompt_showed(prefix: str) -> None:
+    name = prefix + formula_of_length(47)
+    prompt = service.build_batch_prompt(
+        name, "USD", build_deterministic_assessment(outlier_batch())
+    )
+    assert "withheld: 47 characters" in prompt
+    narrative = "The batch name is a 47-character formula payload."
+
+    assessment = reconcile(outlier_payload(narrative), outlier_batch(), batch_name=name)
+
+    assert assessment.summary_narrative == narrative
+    with pytest.raises(AdvisorUnavailableError, match=unverified("46")):
+        reconcile(
+            outlier_payload("The batch name is a 46-character formula payload."),
+            outlier_batch(),
+            batch_name=name,
+        )
+
+
 def test_an_unverified_figure_in_the_narrative_degrades_to_the_deterministic_fallback() -> None:
     transactions = outlier_batch()
     refused = outlier_payload("Exposure totals 9,999,999.00 USD across the batch.")
