@@ -2,6 +2,9 @@ import { useCallback, useEffect, useId, useState } from "react";
 import type { FormEvent } from "react";
 
 import { useAuth } from "../context/AuthContext";
+import { en } from "../i18n/en";
+import { useI18n } from "../i18n/I18nProvider";
+import type { Locale, Messages } from "../i18n/messages";
 import {
   createTransactionBatch,
   getTransactionBatch,
@@ -17,8 +20,7 @@ import type {
   TransactionBatchEvaluationSummaryResponse,
   TransactionItemInput,
 } from "../types/batch";
-import { Breakable, SampleBadge, SeverityBadge, formatCount } from "./auditLabels";
-import { formatMoney } from "./ExecutiveReportPanel";
+import { Breakable, SampleBadge, SeverityBadge } from "./auditLabels";
 import { TextField } from "./TextField";
 import { JudgementChip, lifecycleOf, ProvenanceTag, StatusMark, tierRank } from "./ui/Badges";
 import { buttonClass, FIELD, FIELD_LABEL, RAIL_HEADING, RAIL_ITEM } from "./ui/controls";
@@ -34,27 +36,8 @@ const MAX_TRANSACTIONS = 1_000;
 const CURRENCIES = ["USD", "EUR", "GBP", "BRL"] as const;
 const ACTIVE_STATUSES: ReadonlySet<BatchEvaluationStatus> = new Set(["QUEUED", "RUNNING"]);
 
-export const CATEGORY_LABELS: Record<TransactionAnomalyCategory, string> = {
-  AMOUNT_OUTLIER: "Amount outlier",
-  DUPLICATE_TRANSACTION: "Duplicate payment",
-  ROUND_NUMBER_SPIKE: "Round-number spike",
-  THRESHOLD_SPLITTING: "Threshold splitting",
-  SUSPICIOUS_DESCRIPTION_OR_INJECTION: "Suspicious text or formula",
-};
-
-const STATUS_LABELS: Record<BatchEvaluationStatus, string> = {
-  QUEUED: "Queued",
-  RUNNING: "Evaluating",
-  COMPLETED: "Complete",
-  FAILED: "Failed",
-};
-
-const TIER_LABELS: Record<BatchRiskTier, string> = {
-  LOW: "Low",
-  MODERATE: "Moderate",
-  ELEVATED: "Elevated",
-  CRITICAL: "Critical",
-};
+/** English names; components word categories with `t.batch.category`. */
+export const CATEGORY_LABELS: Record<TransactionAnomalyCategory, string> = en.batch.category;
 
 /**
  * The scale's bands, as data-model.md defines the tiers (lower bound inclusive), tinted like the
@@ -67,11 +50,6 @@ const TIER_BANDS: { tier: BatchRiskTier; from: number; to: number; tint: string 
   { tier: "CRITICAL", from: 75, to: 100, tint: "bg-error/25" },
 ];
 
-const dateFormat = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-});
 
 /** A small batch with one of each kind of irregularity, to try the evaluation quickly. */
 const EXAMPLE_NAME = "October vendor payments";
@@ -99,24 +77,45 @@ const EXAMPLE_TRANSACTIONS: TransactionItemInput[] = [
   description: String(description),
 }));
 
-function formatScore(score: number): string {
-  return String(Math.round(score * 100) / 100);
+function formatScore(score: number, locale: Locale): string {
+  const text = String(Math.round(score * 100) / 100);
+  return locale === "en" ? text : text.replace(".", ",");
 }
 
 function confidencePercent(score: number): string {
   return `${String(Math.round(score * 100))}%`;
 }
 
+/** Why a submission cannot be sent; kept as data and worded at render time. */
+type FormProblem =
+  | { kind: "name" }
+  | { kind: "json" }
+  | { kind: "range" }
+  | { kind: "api"; error: unknown };
+
+function problemText(problem: FormProblem, t: Messages): string {
+  switch (problem.kind) {
+    case "name":
+      return t.batch.nameRequired;
+    case "json":
+      return t.batch.invalidJson;
+    case "range":
+      return t.batch.arrayRange;
+    case "api":
+      return describeError(problem.error, t);
+  }
+}
+
 /** The submission's transactions, or the reason they cannot be sent. */
-function parseTransactions(text: string): TransactionItemInput[] | string {
+function parseTransactions(text: string): TransactionItemInput[] | FormProblem {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return "The transactions are not valid JSON. Check the brackets, quotes and commas.";
+    return { kind: "json" };
   }
   if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > MAX_TRANSACTIONS) {
-    return "Enter a JSON array of 1 to 1,000 transactions.";
+    return { kind: "range" };
   }
   // Each field is checked by the server, which answers 422 with the offending path.
   return parsed as TransactionItemInput[];
@@ -139,13 +138,15 @@ const SECONDARY_BUTTON = buttonClass({ variant: "secondary", size: "sm" });
  */
 export function BatchAnomalyPanel() {
   const { authorizedRequest } = useAuth();
+  const { t } = useI18n();
   const [batches, setBatches] = useState<TransactionBatchEvaluationSummaryResponse[] | null>(
     null,
   );
-  const [listError, setListError] = useState<string | null>(null);
+  // Caught errors, worded at render time so they follow a language switch.
+  const [listError, setListError] = useState<{ error: unknown } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [details, setDetails] = useState<Record<string, TransactionBatchEvaluationResponse>>({});
-  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<{ error: unknown } | null>(null);
   const [polls, setPolls] = useState(0);
 
   useEffect(() => {
@@ -164,7 +165,7 @@ export function BatchAnomalyPanel() {
       },
       (error: unknown) => {
         if (!cancelled) {
-          setListError(describeError(error));
+          setListError({ error });
         }
       },
     );
@@ -197,7 +198,7 @@ export function BatchAnomalyPanel() {
       },
       (error: unknown) => {
         if (!cancelled) {
-          setDetailError(describeError(error));
+          setDetailError({ error });
         }
       },
     );
@@ -251,13 +252,13 @@ export function BatchAnomalyPanel() {
 
   return (
     <MasterDetail
-      title="Transaction batches"
-      description="Screen up to 1,000 payments at a time for outliers, duplicates, round-number spikes, payments split under approval limits, and suspicious descriptions."
+      title={t.batch.title}
+      description={t.batch.description}
       rail={
         <>
           <BatchList
             batches={batches}
-            error={listError}
+            error={listError === null ? null : describeError(listError.error, t)}
             selectedId={selectedId}
             onSelect={select}
           />
@@ -266,17 +267,15 @@ export function BatchAnomalyPanel() {
       }
     >
       {selectedId === null ? (
-        <Inset className="text-ui text-ink-2">
-          The evaluation of the batch you select appears here.
-        </Inset>
+        <Inset className="text-ui text-ink-2">{t.batch.selectPrompt}</Inset>
       ) : shown !== null ? (
         <BatchDetail key={shown.id} evaluation={shown} stalled={active && polls >= MAX_POLLS} />
       ) : detailError !== null ? (
         <p role="alert" className="font-medium text-error">
-          {detailError}
+          {describeError(detailError.error, t)}
         </p>
       ) : (
-        <p className="text-ink-2">Loading the batch…</p>
+        <p className="text-ink-2">{t.batch.loadingBatch}</p>
       )}
     </MasterDetail>
   );
@@ -288,6 +287,7 @@ function BatchForm({
   onEvaluated: (evaluation: TransactionBatchEvaluationResponse) => void;
 }) {
   const { authorizedRequest } = useAuth();
+  const { t } = useI18n();
   const headingId = useId();
   const nameId = useId();
   const transactionsId = useId();
@@ -300,8 +300,8 @@ function BatchForm({
   // Queued by default: a synchronous evaluation can outlast the browser's wait in an outage.
   const [background, setBackground] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState("");
+  const [error, setError] = useState<FormProblem | null>(null);
+  const [notice, setNotice] = useState<{ queued: boolean; name: string } | null>(null);
 
   function loadExample() {
     setName(EXAMPLE_NAME);
@@ -314,13 +314,13 @@ function BatchForm({
     if (submitting) {
       return;
     }
-    setNotice("");
+    setNotice(null);
     if (name.trim() === "") {
-      setError("Enter a batch name.");
+      setError({ kind: "name" });
       return;
     }
     const parsed = parseTransactions(transactions);
-    if (typeof parsed === "string") {
+    if (!Array.isArray(parsed)) {
       setError(parsed);
       return;
     }
@@ -330,16 +330,12 @@ function BatchForm({
     authorizedRequest((token) => createTransactionBatch(token, request)).then(
       (evaluation) => {
         setSubmitting(false);
-        setNotice(
-          evaluation.status === "COMPLETED"
-            ? `${evaluation.batch_name} was evaluated.`
-            : `${evaluation.batch_name} was queued for evaluation.`,
-        );
+        setNotice({ queued: evaluation.status !== "COMPLETED", name: evaluation.batch_name });
         onEvaluated(evaluation);
       },
       (failure: unknown) => {
         setSubmitting(false);
-        setError(describeError(failure));
+        setError({ kind: "api", error: failure });
       },
     );
   }
@@ -347,11 +343,11 @@ function BatchForm({
   return (
     <form aria-labelledby={headingId} onSubmit={submit} noValidate className="space-y-4 p-4">
       <h3 id={headingId} className="font-display text-h3 font-semibold">
-        Evaluate a transaction batch
+        {t.batch.formHeading}
       </h3>
       <TextField
         id={nameId}
-        label="Batch name"
+        label={t.batch.name}
         type="text"
         autoComplete="off"
         maxLength={255}
@@ -360,7 +356,7 @@ function BatchForm({
       />
       <div>
         <label htmlFor={currencyId} className={FIELD_LABEL}>
-          Currency
+          {t.batch.currency}
         </label>
         <select
           id={currencyId}
@@ -379,7 +375,7 @@ function BatchForm({
       </div>
       <div>
         <label htmlFor={transactionsId} className={FIELD_LABEL}>
-          Transactions (JSON)
+          {t.batch.transactions}
         </label>
         {/* JSON is code, so it is set in the monospace face. */}
         <textarea
@@ -394,11 +390,10 @@ function BatchForm({
           className={cx(FIELD, "font-mono")}
         />
         <p id={transactionsHintId} className="mt-1 text-ui text-ink-2">
-          An array of up to 1,000 objects with transaction_id, timestamp, amount and
-          counterparty; category and description are optional.
+          {t.batch.transactionsHint}
         </p>
         <button type="button" onClick={loadExample} className={`mt-3 ${SECONDARY_BUTTON}`}>
-          Load the example batch
+          {t.batch.loadExample}
         </button>
       </div>
       <div className="flex items-start gap-2">
@@ -412,22 +407,22 @@ function BatchForm({
           className="mt-0.5 h-4 w-4 accent-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
         />
         <label htmlFor={backgroundId} className="text-ui">
-          Evaluate in the background
-          <span className="block text-ink-3">The batch is queued and checked for you.</span>
+          {t.batch.background}
+          <span className="block text-ink-3">{t.batch.backgroundHint}</span>
         </label>
       </div>
       {error !== null && (
         <p role="alert" className="text-ui font-medium text-error">
-          {error}
+          {problemText(error, t)}
         </p>
       )}
-      {notice !== "" && (
+      {notice !== null && (
         <p role="status" className="text-ui font-medium">
-          {notice}
+          {notice.queued ? t.batch.queued(notice.name) : t.batch.evaluated(notice.name)}
         </p>
       )}
       <button type="submit" aria-disabled={submitting} className={PRIMARY_BUTTON}>
-        {submitting ? "Evaluating…" : "Evaluate batch"}
+        {submitting ? t.batch.evaluating : t.batch.evaluate}
       </button>
     </form>
   );
@@ -444,21 +439,20 @@ function BatchList({
   selectedId: string | null;
   onSelect: (id: string) => void;
 }) {
+  const { t, format } = useI18n();
   return (
-    <nav aria-label="Evaluated batches" className="pb-2">
-      <h3 className={RAIL_HEADING}>Evaluated batches</h3>
+    <nav aria-label={t.batch.listNav} className="pb-2">
+      <h3 className={RAIL_HEADING}>{t.batch.listNav}</h3>
       {error !== null && (
         <p role="alert" className="px-4 pb-2 text-ui font-medium text-error">
           {error}
         </p>
       )}
       {error === null && batches === null && (
-        <p className="px-4 pb-2 text-ui text-ink-2">Loading your batches…</p>
+        <p className="px-4 pb-2 text-ui text-ink-2">{t.batch.loadingBatches}</p>
       )}
       {batches?.length === 0 && (
-        <p className="px-4 pb-2 text-ui text-ink-2">
-          No batches yet. Load the example batch below to see how screening works.
-        </p>
+        <p className="px-4 pb-2 text-ui text-ink-2">{t.batch.noBatches}</p>
       )}
       {batches !== null && batches.length > 0 && (
         <ul>
@@ -479,15 +473,15 @@ function BatchList({
                   {batch.is_sample && <SampleBadge />}
                   {batch.status === "COMPLETED" ? (
                     <span className="text-ink-2">
-                      {TIER_LABELS[batch.risk_tier]} risk, {formatCount(batch.anomaly_count)}{" "}
-                      {batch.anomaly_count === 1 ? "finding" : "findings"}
+                      {t.batch.tierRisk(t.batch.tier[batch.risk_tier])},{" "}
+                      {t.labels.findings(batch.anomaly_count, format.count(batch.anomaly_count))}
                     </span>
                   ) : (
                     <StatusMark state={lifecycleOf(batch.status)} className="text-label">
-                      {STATUS_LABELS[batch.status]}
+                      {t.batch.status[batch.status]}
                     </StatusMark>
                   )}
-                  <span className="text-ink-3">{dateFormat.format(new Date(batch.created_at))}</span>
+                  <span className="text-ink-3">{format.localDate(batch.created_at)}</span>
                 </span>
               </button>
             </li>
@@ -507,6 +501,7 @@ function BatchDetail({
 }) {
   const headingId = useId();
   const findingsId = useId();
+  const { t, format } = useI18n();
   const completed = evaluation.status === "COMPLETED";
 
   return (
@@ -520,30 +515,33 @@ function BatchDetail({
             <Breakable text={evaluation.batch_name} />
           </h3>
           <p className="mt-1 text-ui text-ink-2">
-            {formatCount(evaluation.total_transactions)}{" "}
-            {evaluation.total_transactions === 1 ? "transaction" : "transactions"} in{" "}
-            {evaluation.currency}, submitted {dateFormat.format(new Date(evaluation.created_at))}
+            {t.batch.subtitle(
+              evaluation.total_transactions,
+              format.count(evaluation.total_transactions),
+              evaluation.currency,
+              format.localDate(evaluation.created_at),
+            )}
           </p>
         </div>
         {completed && (
           <ProvenanceTag>
-            {evaluation.is_fallback ? "Rules engine" : `AI-enriched by ${evaluation.model_name}`}
+            {evaluation.is_fallback
+              ? t.batch.rulesEngine
+              : t.batch.aiEnriched(evaluation.model_name)}
           </ProvenanceTag>
         )}
       </header>
 
       {ACTIVE_STATUSES.has(evaluation.status) && (
         <p role="status" className="mt-6 max-w-[60ch] text-prose">
-          {evaluation.status === "QUEUED" ? "Queued for evaluation." : "Evaluation in progress."}{" "}
-          {stalled
-            ? "It is taking longer than usual; select the batch again later."
-            : "The result appears here when it is ready."}
+          {evaluation.status === "QUEUED" ? t.batch.queuedStatus : t.batch.inProgress}{" "}
+          {stalled ? t.batch.stalled : t.batch.willAppear}
         </p>
       )}
 
       {evaluation.status === "FAILED" && (
         <p role="alert" className="mt-6 max-w-[60ch] font-medium text-error">
-          {evaluation.error_message ?? "The batch could not be evaluated. Submit it again."}
+          {evaluation.error_message ?? t.batch.failedFallback}
         </p>
       )}
 
@@ -557,24 +555,27 @@ function BatchDetail({
                 <RiskScale score={evaluation.batch_risk_score} tier={evaluation.risk_tier} />
               </div>
               <dl className="md:row-span-2">
-                <dt className="text-label text-ink-3">Exposure in flagged payments</dt>
+                <dt className="text-label text-ink-3">{t.batch.exposure}</dt>
                 <dd className="mt-1">
                   <KeyFigure
-                    value={formatMoney(evaluation.total_anomalous_exposure, evaluation.currency)}
+                    value={format.currency(
+                      evaluation.total_anomalous_exposure,
+                      evaluation.currency,
+                    )}
                   />
                 </dd>
               </dl>
               <dl className="grid grid-cols-2 gap-x-8 sm:max-w-md">
                 <div>
-                  <dt className="text-label text-ink-3">Volume screened</dt>
+                  <dt className="text-label text-ink-3">{t.batch.volume}</dt>
                   <dd className="mt-1 font-display text-h2 tabular-nums lining-nums [overflow-wrap:anywhere]">
-                    {formatMoney(evaluation.total_monetary_volume, evaluation.currency)}
+                    {format.currency(evaluation.total_monetary_volume, evaluation.currency)}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-label text-ink-3">Flagged transactions</dt>
+                  <dt className="text-label text-ink-3">{t.batch.flaggedCount}</dt>
                   <dd className="mt-1 font-display text-h2 tabular-nums lining-nums">
-                    {formatCount(evaluation.anomaly_count)}
+                    {format.count(evaluation.anomaly_count)}
                   </dd>
                 </div>
               </dl>
@@ -582,21 +583,16 @@ function BatchDetail({
 
             <p className="mt-6 max-w-[65ch] text-prose">{evaluation.summary_narrative}</p>
             <p className="mt-3 max-w-[65ch] text-ui text-ink-3">
-              {evaluation.is_fallback
-                ? "The AI advisor was not used for this batch. "
-                : "The narrative and explanations are the model's. "}
-              Totals, exposure and the list of flagged transactions are always computed by
-              deterministic rules.
+              {evaluation.is_fallback ? t.batch.fallbackNote : t.batch.modelNote}
+              {t.batch.computedNote}
             </p>
           </Panel>
 
           <h4 id={findingsId} className="mt-8 font-display text-h2 font-semibold">
-            Flagged transactions
+            {t.batch.flaggedHeading}
           </h4>
           {evaluation.anomalies.length === 0 ? (
-            <p className="mt-2 max-w-[65ch] text-prose text-ink-2">
-              No transactions were flagged in this batch.
-            </p>
+            <p className="mt-2 max-w-[65ch] text-prose text-ink-2">{t.batch.noneFlagged}</p>
           ) : (
             <ul
               aria-labelledby={findingsId}
@@ -616,19 +612,21 @@ function BatchDetail({
 /** The batch score on a ruled 0–100 scale whose bands are the four risk tiers. */
 function RiskScale({ score, tier }: { score: number; tier: BatchRiskTier }) {
   const labelId = useId();
+  const { t, locale } = useI18n();
   const position = Math.min(100, Math.max(0, score));
-  const label = `${TIER_LABELS[tier]} risk`;
+  const label = t.batch.tierRisk(t.batch.tier[tier]);
+  const shownScore = formatScore(score, locale);
 
   return (
     <div className="min-w-0 max-w-xl">
       <p id={labelId} className="text-label text-ink-3">
-        Batch risk score
+        {t.batch.riskScore}
       </p>
       <p className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-2">
         <span className="font-display text-figure tabular-nums lining-nums">
-          {formatScore(score)}
+          {shownScore}
         </span>
-        <span className="text-ui text-ink-3">out of 100</span>
+        <span className="text-ui text-ink-3">{t.batch.outOf}</span>
         <JudgementChip rank={tierRank(tier)} className="self-center">
           {label}
         </JudgementChip>
@@ -639,7 +637,7 @@ function RiskScale({ score, tier }: { score: number; tier: BatchRiskTier }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={score}
-        aria-valuetext={`${formatScore(score)} out of 100, ${label.toLowerCase()}`}
+        aria-valuetext={t.batch.scoreText(shownScore, label.toLowerCase())}
         className="relative mt-3 h-4 border border-rule-strong"
       >
         <div aria-hidden="true" className="flex h-full">
@@ -683,27 +681,28 @@ function FindingItem({
   const headingId = useId();
   const confidenceId = useId();
   const flagsId = useId();
+  const { t, format } = useI18n();
   const percent = confidencePercent(finding.confidence_score);
 
   return (
     <li aria-labelledby={headingId} className="p-4">
       <h5 id={headingId} className="text-prose font-semibold [overflow-wrap:anywhere]">
-        Row <span className="tabular-nums">{finding.row_index}</span>{" "}
+        {t.batch.row} <span className="tabular-nums">{finding.row_index}</span>{" "}
         <Identifier className="font-normal">
           <Breakable text={finding.transaction_id} />
         </Identifier>
       </h5>
       <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-ui text-ink-2">
         <SeverityBadge severity={finding.severity} />
-        <span>{CATEGORY_LABELS[finding.anomaly_category]}</span>
+        <span>{t.batch.category[finding.anomaly_category]}</span>
         <span className="text-ink tabular-nums lining-nums">
-          {formatMoney(finding.amount, currency)}
+          {format.currency(finding.amount, currency)}
         </span>
         <span className="[overflow-wrap:anywhere]">{finding.counterparty}</span>
       </p>
       <div className="mt-2 flex items-center gap-3 text-ui">
         <span id={confidenceId} className="text-ink-3">
-          Confidence
+          {t.batch.confidence}
         </span>
         <div
           role="meter"
@@ -722,7 +721,7 @@ function FindingItem({
       </div>
       <p className="mt-2 max-w-[65ch] text-prose">{finding.explanation}</p>
       <p id={flagsId} className="sr-only">
-        Audit flags
+        {t.batch.auditFlags}
       </p>
       <ul aria-labelledby={flagsId} className="mt-2 flex flex-wrap gap-1.5">
         {finding.audit_flags.map((flag) => (

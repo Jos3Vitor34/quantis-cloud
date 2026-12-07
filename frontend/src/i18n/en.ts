@@ -6,6 +6,11 @@ import type {
   ExecutiveRemediationPriority,
 } from "../types/audit";
 import type { ErrorCode } from "../types/auth";
+import type {
+  BatchEvaluationStatus,
+  BatchRiskTier,
+  TransactionAnomalyCategory,
+} from "../types/batch";
 
 /**
  * The English dictionary: the source of the `Messages` type. Values are the interface's own
@@ -281,6 +286,76 @@ export const en = {
     regenerating: "Regenerating…",
     patternColumns: "Columns",
     patternRisk: "Risk",
+  },
+  batch: {
+    title: "Transaction batches",
+    description:
+      "Screen up to 1,000 payments at a time for outliers, duplicates, round-number spikes, payments split under approval limits, and suspicious descriptions.",
+    selectPrompt: "The evaluation of the batch you select appears here.",
+    loadingBatch: "Loading the batch…",
+    formHeading: "Evaluate a transaction batch",
+    name: "Batch name",
+    currency: "Currency",
+    transactions: "Transactions (JSON)",
+    transactionsHint:
+      "An array of up to 1,000 objects with transaction_id, timestamp, amount and counterparty; category and description are optional.",
+    loadExample: "Load the example batch",
+    background: "Evaluate in the background",
+    backgroundHint: "The batch is queued and checked for you.",
+    evaluating: "Evaluating…",
+    evaluate: "Evaluate batch",
+    nameRequired: "Enter a batch name.",
+    invalidJson: "The transactions are not valid JSON. Check the brackets, quotes and commas.",
+    arrayRange: "Enter a JSON array of 1 to 1,000 transactions.",
+    evaluated: (name: string): string => `${name} was evaluated.`,
+    queued: (name: string): string => `${name} was queued for evaluation.`,
+    listNav: "Evaluated batches",
+    loadingBatches: "Loading your batches…",
+    noBatches: "No batches yet. Load the example batch below to see how screening works.",
+    tier: {
+      LOW: "Low",
+      MODERATE: "Moderate",
+      ELEVATED: "Elevated",
+      CRITICAL: "Critical",
+    } as Record<BatchRiskTier, string>,
+    tierRisk: (tier: string): string => `${tier} risk`,
+    status: {
+      QUEUED: "Queued",
+      RUNNING: "Evaluating",
+      COMPLETED: "Complete",
+      FAILED: "Failed",
+    } as Record<BatchEvaluationStatus, string>,
+    category: {
+      AMOUNT_OUTLIER: "Amount outlier",
+      DUPLICATE_TRANSACTION: "Duplicate payment",
+      ROUND_NUMBER_SPIKE: "Round-number spike",
+      THRESHOLD_SPLITTING: "Threshold splitting",
+      SUSPICIOUS_DESCRIPTION_OR_INJECTION: "Suspicious text or formula",
+    } as Record<TransactionAnomalyCategory, string>,
+    subtitle: (count: number, shown: string, currency: string, date: string): string =>
+      `${shown} ${count === 1 ? "transaction" : "transactions"} in ${currency}, submitted ${date}`,
+    rulesEngine: "Rules engine",
+    aiEnriched: (model: string): string => `AI-enriched by ${model}`,
+    queuedStatus: "Queued for evaluation.",
+    inProgress: "Evaluation in progress.",
+    stalled: "It is taking longer than usual; select the batch again later.",
+    willAppear: "The result appears here when it is ready.",
+    failedFallback: "The batch could not be evaluated. Submit it again.",
+    exposure: "Exposure in flagged payments",
+    volume: "Volume screened",
+    flaggedCount: "Flagged transactions",
+    fallbackNote: "The AI advisor was not used for this batch. ",
+    modelNote: "The narrative and explanations are the model's. ",
+    computedNote:
+      "Totals, exposure and the list of flagged transactions are always computed by deterministic rules.",
+    flaggedHeading: "Flagged transactions",
+    noneFlagged: "No transactions were flagged in this batch.",
+    riskScore: "Batch risk score",
+    outOf: "out of 100",
+    scoreText: (score: string, label: string): string => `${score} out of 100, ${label}`,
+    row: "Row",
+    confidence: "Confidence",
+    auditFlags: "Audit flags",
   },
   errors: {
     /** Failures the frontend detects itself (`ApiError.kind`). */
