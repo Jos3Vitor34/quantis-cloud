@@ -40,7 +40,7 @@
 
 ## Phase 5: US4 — Feature 002 Spreadsheet Engine Hardening (P2)
 
-- [ ] T015 [US4] Write failing unit tests in `backend/tests/unit/test_file_validator.py` and `backend/tests/unit/test_audit_engine.py` covering all 4 deferred Feature 002 hardening items:
+- [x] T015 [US4] Write failing unit tests in `backend/tests/unit/test_file_validator.py` and `backend/tests/unit/test_audit_engine.py` covering all 4 deferred Feature 002 hardening items:
   1. `.xlsx` benign formula cells with explicit empty `<v></v>` (e.g., `=IF(A2>0, A2, "")`) parsed as `None`/`MISSING_VALUE` without turning numeric columns into `CATEGORICAL`.
   2. Benford suppression for headers containing `voucher`, `check`, `seq`, `line` and for near-arithmetic sequences (`>= 95%` of sorted-unique positive steps equal to the modal step, e.g., `5000..5199` missing `5100`).
   3. Formula injection precision: `=VLOOKUP("cmd", A:B, 2)` and quoted `"sh"` inside benign `.xlsx` formulas are NOT flagged, while `=REGISTER(...)`, `=IMAGE(...)`, `=_xlfn.IMAGE(...)`, and DDE command invocations (`=cmd|'/C calc'!A0`) ARE flagged `CRITICAL`.
