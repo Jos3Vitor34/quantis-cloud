@@ -24,7 +24,7 @@ class ErrorCode(StrEnum):
     VALIDATION_ERROR = "VALIDATION_ERROR"
 
 
-class AuthError(Exception):
+class AppError(Exception):
     """Domain error rendered as `ErrorResponse` (`{detail, error_code}`) by the app handlers."""
 
     def __init__(

@@ -10,7 +10,7 @@ from fastapi import UploadFile
 from openpyxl import Workbook
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.services.file_validator import (
     UPLOAD_CHUNK_BYTES,
     is_dangerous_xlsx_formula,
@@ -70,7 +70,7 @@ async def assert_rejected(
     error_code: str = "AUDIT_FILE_INVALID",
     **limits: int,
 ) -> None:
-    with pytest.raises(AuthError) as caught:
+    with pytest.raises(AppError) as caught:
         await validate(content, filename, **limits)
     assert caught.value.status_code == status_code
     assert caught.value.error_code == error_code
@@ -120,7 +120,7 @@ class EndlessStream(io.RawIOBase):
 async def test_reading_stops_once_the_cap_is_exceeded() -> None:
     upload = UploadFile(io.BufferedReader(EndlessStream()), filename="ledger.csv")
 
-    with pytest.raises(AuthError) as caught:
+    with pytest.raises(AppError) as caught:
         await validate_uploaded_spreadsheet(
             upload, max_bytes=3 * UPLOAD_CHUNK_BYTES, max_uncompressed_bytes=LARGE_CAP
         )

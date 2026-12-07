@@ -49,7 +49,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_sessionmaker
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 from app.models import FlaggedTransactionAnomaly, TransactionBatchEvaluation, User
 from app.models.anomaly import AnomalySeverity
 from app.models.base import utcnow
@@ -1404,7 +1404,7 @@ async def create_batch_evaluation(
                 )
             except ReportSlotTimeoutError as exc:
                 # Nothing is stored: a retry, or sync=false, starts afresh (feature 005, US3).
-                raise AuthError(
+                raise AppError(
                     ErrorCode.BATCH_EVALUATION_RATE_LIMITED,
                     SYNC_SLOTS_BUSY_DETAIL,
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1488,7 +1488,7 @@ async def get_batch_evaluation_for_user(
         .where(TransactionBatchEvaluation.id == batch_id, _visible_to(user))
     )
     if batch is None:
-        raise AuthError(
+        raise AppError(
             ErrorCode.BATCH_EVALUATION_NOT_FOUND,
             BATCH_NOT_FOUND_DETAIL,
             status_code=status.HTTP_404_NOT_FOUND,

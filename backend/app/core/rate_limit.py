@@ -7,7 +7,7 @@ from collections.abc import Callable
 from fastapi import Request
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 
 DEMO_RATE_LIMIT_WINDOW_SECONDS = 3600
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600
@@ -118,7 +118,7 @@ def _enforce(
     """429 + `Retry-After` once the client's budget on `limiter` is spent."""
     retry_after = limiter.hit(_client_key(request))
     if retry_after is not None:
-        raise AuthError(
+        raise AppError(
             error_code,
             detail,
             status_code=429,

@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.core.rate_limit import SlidingWindowRateLimiter, hash_client_ip, resolve_client_ip
 from app.core.security import hash_password, hash_refresh_token, verify_password
 from app.main import summarize_validation_errors
@@ -143,7 +143,7 @@ def test_demo_refresh_token_expiry_is_capped_at_the_user_creation_time_not_issue
 def test_no_refresh_token_is_issued_once_the_demo_session_has_expired() -> None:
     user = make_demo_user(created_at=NOW)
 
-    with pytest.raises(AuthError) as exc_info:
+    with pytest.raises(AppError) as exc_info:
         new_demo_refresh_token(user, now=NOW + timedelta(hours=1))
 
     assert exc_info.value.error_code == ErrorCode.AUTH_DEMO_SESSION_EXPIRED
@@ -166,7 +166,7 @@ def test_access_lifetime_is_clamped_to_the_remaining_demo_session() -> None:
 def test_no_access_token_is_issued_once_the_demo_session_has_expired() -> None:
     user = make_demo_user(created_at=NOW)
 
-    with pytest.raises(AuthError) as exc_info:
+    with pytest.raises(AppError) as exc_info:
         demo_access_lifetime(user, now=NOW + timedelta(hours=1))
 
     assert exc_info.value.error_code == ErrorCode.AUTH_DEMO_SESSION_EXPIRED
@@ -478,7 +478,7 @@ async def test_the_right_password_returns_the_user(standard_hash: str) -> None:
 
 
 async def test_a_wrong_password_is_invalid_credentials(standard_hash: str) -> None:
-    with pytest.raises(AuthError) as exc_info:
+    with pytest.raises(AppError) as exc_info:
         await auth_service.verify_credentials(make_user(standard_hash), "Wr0ngPassword")
 
     assert exc_info.value.error_code == ErrorCode.AUTH_INVALID_CREDENTIALS
@@ -497,7 +497,7 @@ async def test_unknown_wrong_password_and_demo_accounts_are_indistinguishable(
 
     errors = []
     for user, password in cases:
-        with pytest.raises(AuthError) as exc_info:
+        with pytest.raises(AppError) as exc_info:
             await auth_service.verify_credentials(user, password)
         errors.append(exc_info.value)
 
@@ -517,7 +517,7 @@ async def test_every_login_attempt_costs_one_password_verification(
 
     for user in (None, demo, standard):
         spy.hashes.clear()
-        with pytest.raises(AuthError):
+        with pytest.raises(AppError):
             await auth_service.verify_credentials(user, VALID_PASSWORD)
         assert len(spy.hashes) == 1
 
@@ -525,7 +525,7 @@ async def test_every_login_attempt_costs_one_password_verification(
     # never against the demo account's own hash.
     spy.hashes.clear()
     for user in (None, demo):
-        with pytest.raises(AuthError):
+        with pytest.raises(AppError):
             await auth_service.verify_credentials(user, VALID_PASSWORD)
     assert spy.hashes[0] == spy.hashes[1]
     assert spy.hashes[0] != demo.hashed_password
@@ -642,7 +642,7 @@ async def test_a_saturated_password_pool_answers_429_instead_of_queueing(
     holders = await occupy_both_password_slots(monkeypatch)
 
     started = time.perf_counter()
-    with pytest.raises(AuthError) as exc_info:
+    with pytest.raises(AppError) as exc_info:
         if operation == "verify":
             await auth_service.verify_credentials(make_user(LOCKED_HASH), VALID_PASSWORD)
         else:
@@ -662,7 +662,7 @@ async def test_a_timed_out_waiter_does_not_leak_a_password_slot(
 ) -> None:
     set_password_op_timeout(monkeypatch, "0.1")
     holders = await occupy_both_password_slots(monkeypatch)
-    with pytest.raises(AuthError):
+    with pytest.raises(AppError):
         await auth_service.verify_credentials(make_user(LOCKED_HASH), VALID_PASSWORD)
     await asyncio.gather(*holders)
 

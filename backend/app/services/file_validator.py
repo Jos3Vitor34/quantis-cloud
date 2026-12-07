@@ -21,7 +21,7 @@ from pathlib import PurePosixPath
 from fastapi import UploadFile, status
 
 from app.core.config import Settings
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 from app.models.audit_job import AuditFileFormat
 
 UPLOAD_CHUNK_BYTES = 64 * 1024
@@ -108,14 +108,14 @@ def max_upload_bytes(settings: Settings, *, is_demo: bool) -> int:
     return settings.MAX_UPLOAD_BYTES_DEMO if is_demo else settings.MAX_UPLOAD_BYTES_STANDARD
 
 
-def _invalid(detail: str) -> AuthError:
-    return AuthError(
+def _invalid(detail: str) -> AppError:
+    return AppError(
         ErrorCode.AUDIT_FILE_INVALID, detail, status_code=status.HTTP_422_UNPROCESSABLE_CONTENT
     )
 
 
-def _too_large(max_bytes: int) -> AuthError:
-    return AuthError(
+def _too_large(max_bytes: int) -> AppError:
+    return AppError(
         ErrorCode.AUDIT_FILE_TOO_LARGE,
         f"The file exceeds the maximum upload size of {max_bytes / _BYTES_PER_MB:g} MB.",
         status_code=status.HTTP_413_CONTENT_TOO_LARGE,

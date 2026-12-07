@@ -22,7 +22,7 @@ from google.auth.transport.requests import Request
 from google.oauth2 import id_token
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.schemas.auth import ErrorCode
 from app.services import audit_service, batch_anomaly_service
 
@@ -168,8 +168,8 @@ _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
 _CERTS_REQUEST = Request()
 
 
-def _rejected(detail: str) -> AuthError:
-    return AuthError(ErrorCode.AUTH_TOKEN_INVALID, detail, headers=_WWW_AUTHENTICATE)
+def _rejected(detail: str) -> AppError:
+    return AppError(ErrorCode.AUTH_TOKEN_INVALID, detail, headers=_WWW_AUTHENTICATE)
 
 
 def _verify(token: str, audience: str) -> dict[str, Any]:

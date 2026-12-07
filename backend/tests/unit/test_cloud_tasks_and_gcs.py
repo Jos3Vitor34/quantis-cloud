@@ -25,7 +25,7 @@ from google.auth.credentials import Signing
 from google.oauth2 import id_token
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.services import audit_service, storage_service, task_dispatcher
 from app.services.storage_service import (
     GCSStorageProvider,
@@ -592,7 +592,7 @@ def bearer(token: str = "oidc.token.value") -> HTTPAuthorizationCredentials:  # 
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
 
-def assert_rejected(excinfo: pytest.ExceptionInfo[AuthError]) -> None:
+def assert_rejected(excinfo: pytest.ExceptionInfo[AppError]) -> None:
     assert excinfo.value.status_code == 401
     assert excinfo.value.error_code == "AUTH_TOKEN_INVALID"
     assert excinfo.value.headers == {"WWW-Authenticate": "Bearer"}
@@ -616,7 +616,7 @@ async def test_a_valid_cloud_tasks_token_is_accepted(monkeypatch: pytest.MonkeyP
 async def test_a_missing_bearer_token_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     verifier = install(monkeypatch, FakeVerifier())
 
-    with pytest.raises(AuthError) as excinfo:
+    with pytest.raises(AppError) as excinfo:
         await verify_cloud_tasks_oidc_token(None)
 
     assert_rejected(excinfo)
@@ -647,7 +647,7 @@ async def test_a_token_google_does_not_verify_is_rejected(
 ) -> None:
     install(monkeypatch, FakeVerifier(error=error))
 
-    with pytest.raises(AuthError) as excinfo:
+    with pytest.raises(AppError) as excinfo:
         await verify_cloud_tasks_oidc_token(bearer())
 
     assert_rejected(excinfo)
@@ -672,7 +672,7 @@ async def test_a_token_for_another_identity_is_rejected(
 ) -> None:
     install(monkeypatch, FakeVerifier(claims))
 
-    with pytest.raises(AuthError) as excinfo:
+    with pytest.raises(AppError) as excinfo:
         await verify_cloud_tasks_oidc_token(bearer())
 
     assert_rejected(excinfo)
@@ -692,7 +692,7 @@ async def test_without_the_oidc_configuration_every_token_is_rejected(
     # Google would accept the token; an unconfigured endpoint must still refuse it.
     verifier = install(monkeypatch, FakeVerifier({**VALID_CLAIMS, "email": email}))
 
-    with pytest.raises(AuthError) as excinfo:
+    with pytest.raises(AppError) as excinfo:
         await verify_cloud_tasks_oidc_token(bearer())
 
     assert_rejected(excinfo)

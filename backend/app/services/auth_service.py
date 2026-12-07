@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.core.security import (
     create_access_token,
     generate_refresh_token,
@@ -61,7 +61,7 @@ async def _run_password_op[**P, R](func: Callable[P, R], *args: P.args, **kwargs
         async with asyncio.timeout(get_settings().PASSWORD_OP_TIMEOUT_SECONDS):
             await slots.acquire()
     except TimeoutError as exc:
-        raise AuthError(
+        raise AppError(
             ErrorCode.AUTH_RATE_LIMITED,
             "The server is busy. Try again later.",
             status_code=429,
@@ -102,7 +102,7 @@ def _remaining_demo_time(user: User, *, now: datetime) -> timedelta:
     ttl = timedelta(minutes=get_settings().DEMO_SESSION_TTL_MINUTES)
     remaining = user.created_at + ttl - now
     if remaining <= timedelta(0):
-        raise AuthError(ErrorCode.AUTH_DEMO_SESSION_EXPIRED, "Demo session has expired.")
+        raise AppError(ErrorCode.AUTH_DEMO_SESSION_EXPIRED, "Demo session has expired.")
     return remaining
 
 
@@ -169,8 +169,8 @@ async def create_demo_session(
 # --- standard users (register / login) ---------------------------------------------------------
 
 
-def _email_already_exists() -> AuthError:
-    return AuthError(
+def _email_already_exists() -> AppError:
+    return AppError(
         ErrorCode.AUTH_EMAIL_ALREADY_EXISTS,
         "An account with this email already exists.",
         status_code=409,
@@ -206,7 +206,7 @@ async def verify_credentials(user: User | None, password: str) -> User:
     target = user.hashed_password if user is not None and is_candidate else DUMMY_PASSWORD_HASH
     verified = await _run_password_op(verify_password, password, target)
     if user is None or not is_candidate or not verified:
-        raise AuthError(ErrorCode.AUTH_INVALID_CREDENTIALS, "Invalid email or password.")
+        raise AppError(ErrorCode.AUTH_INVALID_CREDENTIALS, "Invalid email or password.")
     return user
 
 
@@ -247,8 +247,8 @@ def issue_token_pair(user: User, *, now: datetime) -> tuple[TokenResponse, Refre
     return response, refresh_row
 
 
-def _refresh_token_invalid() -> AuthError:
-    return AuthError(ErrorCode.AUTH_TOKEN_INVALID, "Refresh token is invalid.")
+def _refresh_token_invalid() -> AppError:
+    return AppError(ErrorCode.AUTH_TOKEN_INVALID, "Refresh token is invalid.")
 
 
 async def _lock_refresh_token(session: AsyncSession, raw_token: str) -> RefreshToken | None:
@@ -276,7 +276,7 @@ async def refresh_session(
     if row is None:
         raise _refresh_token_invalid()
     if row.revoked_at is not None:
-        raise AuthError(ErrorCode.AUTH_TOKEN_REVOKED, "Refresh token has been revoked.")
+        raise AppError(ErrorCode.AUTH_TOKEN_REVOKED, "Refresh token has been revoked.")
 
     user = await session.get(User, row.user_id)
     if user is None:
@@ -286,7 +286,7 @@ async def refresh_session(
         # (raises AUTH_DEMO_SESSION_EXPIRED once `created_at + 1h` has passed).
         _remaining_demo_time(user, now=issued_at)
     if issued_at >= row.expires_at:
-        raise AuthError(ErrorCode.AUTH_TOKEN_EXPIRED, "Refresh token has expired.")
+        raise AppError(ErrorCode.AUTH_TOKEN_EXPIRED, "Refresh token has expired.")
 
     # Everything that can fail has run: mutate only now, so an error never leaves a
     # half-applied revocation in a session that is reused.

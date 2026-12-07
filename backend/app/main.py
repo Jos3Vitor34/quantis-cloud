@@ -11,7 +11,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.database import get_engine
-from app.core.exceptions import AuthError, ErrorCode
+from app.core.exceptions import AppError, ErrorCode
 from app.core.rate_limit import (
     AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
     BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS,
@@ -144,8 +144,8 @@ def create_app() -> FastAPI:
     )
 
     # Every error body is ErrorResponse (`{detail, error_code}`), including 422s.
-    @app.exception_handler(AuthError)
-    async def handle_auth_error(_: Request, exc: AuthError) -> JSONResponse:
+    @app.exception_handler(AppError)
+    async def handle_app_error(_: Request, exc: AppError) -> JSONResponse:
         body = ErrorResponse(detail=exc.detail, error_code=exc.error_code)
         return JSONResponse(
             status_code=exc.status_code,

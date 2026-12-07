@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthError
+from app.core.exceptions import AppError
 from app.core.security import JWT_ALGORITHM, hash_refresh_token
 from app.models import RefreshToken, User
 from app.schemas.auth import ErrorCode, LogoutRequest, RefreshRequest, TokenResponse
@@ -89,8 +89,8 @@ async def count_tokens(session: AsyncSession) -> int:
     return await session.scalar(select(func.count()).select_from(RefreshToken)) or 0
 
 
-async def failure_of(call: Awaitable[object]) -> AuthError:
-    with pytest.raises(AuthError) as exc_info:
+async def failure_of(call: Awaitable[object]) -> AppError:
+    with pytest.raises(AppError) as exc_info:
         await call
     return exc_info.value
 
@@ -339,14 +339,14 @@ async def attempt(
     operation: str,
     *,
     now: datetime,
-) -> TokenResponse | AuthError | None:
+) -> TokenResponse | AppError | None:
     """One request: its own session, as the endpoint dependency would give it."""
     async with db.factory() as session:
         try:
             if operation == "refresh":
                 return await refresh(session, token, now=now)
             await logout(session, token, now=now)
-        except AuthError as exc:
+        except AppError as exc:
             return exc
     return None
 
@@ -364,7 +364,7 @@ async def test_concurrent_refreshes_of_one_token_succeed_exactly_once(
     )
 
     winners = [o for o in outcomes if isinstance(o, TokenResponse)]
-    losers = [o for o in outcomes if isinstance(o, AuthError)]
+    losers = [o for o in outcomes if isinstance(o, AppError)]
     assert len(winners) == 1
     assert [e.error_code for e in losers] == [ErrorCode.AUTH_TOKEN_REVOKED] * (racers - 1)
     rows = await tokens_of(committed_db, user)
@@ -409,5 +409,5 @@ async def test_a_refresh_racing_a_logout_of_the_same_token_is_serialized(
         assert len(rows) == 2  # refresh won the lock; logout then saw an already-revoked token
     else:
         assert len(rows) == 1  # logout won the lock; refresh was refused
-        assert isinstance(refreshed, AuthError)
+        assert isinstance(refreshed, AppError)
         assert refreshed.error_code == ErrorCode.AUTH_TOKEN_REVOKED
