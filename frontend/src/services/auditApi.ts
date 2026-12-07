@@ -1,7 +1,8 @@
-import { requestJson, requestResponse } from "./authApi";
+import { ApiError, requestJson, requestResponse } from "./authApi";
 import type {
   AnomalySeverity,
   AnomalyType,
+  AuditExportSignedUrlResponse,
   AuditJobListResponse,
   AuditJobResponse,
   AuditReportResponse,
@@ -20,6 +21,7 @@ const EXPORT_TIMEOUT_MS = 120_000;
 // Long enough for every browser to have started reading the blob before it is released.
 const OBJECT_URL_LIFETIME_MS = 10_000;
 const EXPORT_SUFFIX = "_audit_report.xlsx";
+const MALFORMED_EXPORT_MESSAGE = "The export could not be started. Please try again.";
 
 /**
  * Uploads a .csv or .xlsx spreadsheet and queues its audit (202 with the PENDING job).
@@ -134,12 +136,45 @@ function attachmentFilename(response: Response): string | null {
   return name === "" ? null : name;
 }
 
+function isJsonResponse(response: Response): boolean {
+  const mediaType = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+  return mediaType === "application/json";
+}
+
+function isSignedUrlResponse(value: unknown): value is AuditExportSignedUrlResponse {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const { download_url: url, filename } = value as Record<string, unknown>;
+  if (typeof url !== "string" || typeof filename !== "string" || filename === "") {
+    return false;
+  }
+  // Only an absolute web URL may become a link's href (never javascript:, data: or relative).
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "https:" || protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function clickDownloadLink(href: string, filename: string): void {
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  link.hidden = true;
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
 /**
  * Downloads the highlighted Excel workbook of a COMPLETED job and hands it to the browser as a
- * file. Locally the API streams it (200); in production it redirects (307) to a 15-minute
- * signed storage URL, which fetch follows on its own. `fallbackFilename` names the file when
- * the final response does not. Rejects with `ApiError` (409 `AUDIT_JOB_NOT_COMPLETED`, 404, ...)
- * without downloading anything.
+ * file. Locally the API streams the workbook itself (200, binary); in production it answers
+ * 200 JSON with a 15-minute signed storage URL, which the browser downloads directly: no second
+ * fetch, so the access token never reaches storage and the bucket needs no CORS. A streamed
+ * workbook is named by its Content-Disposition, else `fallbackFilename`. Rejects with
+ * `ApiError` (409 `AUDIT_JOB_NOT_COMPLETED`, 404, ...) without downloading anything.
  */
 export async function downloadAuditExport(
   accessToken: string,
@@ -151,15 +186,17 @@ export async function downloadAuditExport(
     authorized(accessToken),
     EXPORT_TIMEOUT_MS,
   );
+  if (isJsonResponse(response)) {
+    const body: unknown = await response.json().catch(() => null);
+    if (!isSignedUrlResponse(body)) {
+      throw new ApiError(response.status, MALFORMED_EXPORT_MESSAGE);
+    }
+    clickDownloadLink(body.download_url, body.filename);
+    return;
+  }
   const blob = await response.blob();
   const href = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = href;
-  link.download = attachmentFilename(response) ?? fallbackFilename;
-  link.hidden = true;
-  document.body.append(link);
-  link.click();
-  link.remove();
+  clickDownloadLink(href, attachmentFilename(response) ?? fallbackFilename);
   setTimeout(() => {
     URL.revokeObjectURL(href);
   }, OBJECT_URL_LIFETIME_MS);
