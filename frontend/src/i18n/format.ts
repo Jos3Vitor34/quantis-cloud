@@ -5,6 +5,8 @@ export interface Formatters {
   count(value: number): string;
   /** At most two fraction digits. */
   decimal(value: number): string;
+  /** Exactly two fraction digits, no currency (the sign-in page's sample ledger). */
+  amount(value: number): string;
   /** A ratio (0.301) as a one-decimal percentage. */
   percent(ratio: number): string;
   /** An amount in an ISO currency; a code Intl rejects is written after the amount. */
@@ -64,6 +66,7 @@ function build(locale: Locale): Formatters {
   return {
     count: (value) => integer.format(value),
     decimal: (value) => withTrueMinus(decimal.format(value)),
+    amount: (value) => withTrueMinus(twoDecimals.format(value)),
     percent: (ratio) =>
       locale === "en" ? `${(ratio * 100).toFixed(1)}%` : `${oneDecimal.format(ratio * 100)}%`,
     currency: (amount, code) => {

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { useI18n } from "../i18n/I18nProvider";
 import { PAGE_WIDTH } from "./ui/layout";
 
 const DEMO_SESSION_MS = 60 * 60 * 1000;
@@ -12,6 +13,7 @@ function minutesRemaining(startedAt: string, now: number): number {
 
 /** Evaluation-mode notice for demo users. `startedAt` is the demo user's `created_at`. */
 export function DemoSessionBanner({ startedAt }: { startedAt: string }) {
+  const { t } = useI18n();
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
@@ -31,16 +33,14 @@ export function DemoSessionBanner({ startedAt }: { startedAt: string }) {
     <div className="border-b border-rule-strong bg-flag px-4 py-2 text-ui text-ink sm:px-6">
       <p className={PAGE_WIDTH}>
         <span role="status">
-          <span className="font-semibold">Evaluation mode.</span>{" "}
-          {minutes > 0
-            ? "This demo session ends 1 hour after it started."
-            : "This demo session has ended. Start a new one from the login page."}
+          <span className="font-semibold">{t.banner.mode}</span>{" "}
+          {minutes > 0 ? t.banner.endsAfter : t.banner.ended}
         </span>
         {minutes > 0 && (
           <>
             {" "}
             <span role="timer" className="font-medium tabular-nums">
-              {minutes} {minutes === 1 ? "minute" : "minutes"} remaining.
+              {t.banner.remaining(minutes)}
             </span>
           </>
         )}

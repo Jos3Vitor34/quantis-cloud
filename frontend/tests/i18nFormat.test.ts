@@ -14,6 +14,7 @@ describe("English formatters reproduce the current output", () => {
     expect(format.count(1234567)).toBe("1,234,567");
     expect(format.decimal(1234.5678)).toBe("1,234.57");
     expect(format.decimal(-5)).toBe("−5");
+    expect(format.amount(12480)).toBe("12,480.00");
     expect(format.percent(0.301)).toBe("30.1%");
     expect(format.percent(0.16556)).toBe("16.6%");
   });
@@ -51,6 +52,7 @@ describe("Portuguese formatters", () => {
     expect(format.count(1234567)).toBe("1.234.567");
     expect(format.decimal(1234.5678)).toBe("1.234,57");
     expect(format.decimal(-5)).toBe("−5");
+    expect(format.amount(12480)).toBe("12.480,00");
     expect(format.percent(0.16556)).toBe("16,6%");
   });
 

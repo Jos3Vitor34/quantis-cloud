@@ -6,25 +6,28 @@ import { LanguageSwitch } from "../components/LanguageSwitch";
 import { TextField } from "../components/TextField";
 import { buttonClass, LINK } from "../components/ui/controls";
 import { useAuth } from "../context/AuthContext";
+import { useI18n } from "../i18n/I18nProvider";
 import { ApiError, registerUser } from "../services/authApi";
 import { describeError } from "../services/describeError";
 import {
-  PASSWORD_RULES_HINT,
   fieldErrorsFromDetail,
+  fieldMessageText,
   normalizeEmail,
   validateRegistration,
 } from "../validation/auth";
 import type { FieldErrors } from "../validation/auth";
 
-const UNKNOWN_FIELD_ERROR = "Check the details you entered and try again.";
+/** Kept as data and worded at render time, so it follows a language switch. */
+type FormError = { api: unknown } | "unknown-field";
 
 export function RegisterPage() {
   const { session } = useAuth();
   const navigate = useNavigate();
+  const { t } = useI18n();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-  const [formError, setFormError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<FormError | null>(null);
   const [pending, setPending] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
@@ -58,7 +61,7 @@ export function RegisterPage() {
     } catch (caught) {
       setPending(false);
       if (caught instanceof ApiError && caught.errorCode === "AUTH_EMAIL_ALREADY_EXISTS") {
-        showFieldErrors({ email: caught.message });
+        showFieldErrors({ email: { server: caught.message, code: "AUTH_EMAIL_ALREADY_EXISTS" } });
         return;
       }
       if (caught instanceof ApiError && caught.status === 422) {
@@ -66,11 +69,11 @@ export function RegisterPage() {
         if (serverErrors.email !== undefined || serverErrors.password !== undefined) {
           showFieldErrors(serverErrors);
         } else {
-          setFormError(UNKNOWN_FIELD_ERROR);
+          setFormError("unknown-field");
         }
         return;
       }
-      setFormError(describeError(caught));
+      setFormError({ api: caught });
       return;
     }
     // Registration issues no tokens: the user signs in next, with the e-mail already filled in.
@@ -89,14 +92,14 @@ export function RegisterPage() {
         <LanguageSwitch />
       </div>
       <h1 className="mt-12 font-display text-figure font-semibold tracking-[-0.01em] text-balance">
-        Create your account
+        {t.register.heading}
       </h1>
       <p className="mt-4 text-prose text-ink-2">
-        Keep your audits across sessions. Prefer to look around first? The{" "}
+        {t.register.introBefore}{" "}
         <Link to="/" className={LINK}>
-          1-click demo
+          {t.register.demoLink}
         </Link>{" "}
-        needs no account.
+        {t.register.introAfter}
       </p>
       <form
         noValidate
@@ -108,23 +111,23 @@ export function RegisterPage() {
         <TextField
           ref={emailRef}
           id="register-email"
-          label="Email"
+          label={t.login.email}
           type="email"
           autoComplete="email"
           value={email}
           onChange={setEmail}
-          error={fieldErrors.email}
+          error={fieldErrors.email && fieldMessageText(fieldErrors.email, t)}
         />
         <TextField
           ref={passwordRef}
           id="register-password"
-          label="Password"
+          label={t.login.password}
           type="password"
           autoComplete="new-password"
           value={password}
           onChange={setPassword}
-          hint={PASSWORD_RULES_HINT}
-          error={fieldErrors.password}
+          hint={t.validation.passwordRules}
+          error={fieldErrors.password && fieldMessageText(fieldErrors.password, t)}
         />
         <button
           type="submit"
@@ -133,18 +136,20 @@ export function RegisterPage() {
           aria-busy={pending}
           className={buttonClass({ variant: "primary" })}
         >
-          {pending ? "Creating account…" : "Create account"}
+          {pending ? t.register.creating : t.register.create}
         </button>
         {formError !== null && (
           <p role="alert" className="font-medium text-error">
-            {formError}
+            {formError === "unknown-field"
+              ? t.register.unknownField
+              : describeError(formError.api, t)}
           </p>
         )}
       </form>
       <p className="mt-8 text-ui text-ink-2">
-        Already have an account?{" "}
+        {t.register.haveAccount}{" "}
         <Link to="/" className={LINK}>
-          Sign in
+          {t.register.signIn}
         </Link>
       </p>
     </main>

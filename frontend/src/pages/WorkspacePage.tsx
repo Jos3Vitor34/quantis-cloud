@@ -33,6 +33,7 @@ import { PAGE_WIDTH } from "../components/ui/layout";
 import { MasterDetail } from "../components/ui/MasterDetail";
 import { Inset, Panel } from "../components/ui/Surface";
 import { useAuth } from "../context/AuthContext";
+import { useI18n } from "../i18n/I18nProvider";
 import {
   auditExportFilename,
   downloadAuditExport,
@@ -718,14 +719,15 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
 /** Landing page after sign-in: upload, audit list with live status, and reports. */
 export function WorkspacePage() {
   const { session, signOut } = useAuth();
+  const { t } = useI18n();
   const [signingOut, setSigningOut] = useState(false);
 
   if (session === null) {
     return <Navigate to="/" replace />;
   }
 
-  const idleLabel = session.user.is_demo ? "End demo session" : "Sign out";
-  const busyLabel = session.user.is_demo ? "Ending demo session…" : "Signing out…";
+  const idleLabel = session.user.is_demo ? t.banner.endDemo : t.banner.signOut;
+  const busyLabel = session.user.is_demo ? t.banner.endingDemo : t.banner.signingOut;
 
   function handleSignOut() {
     if (signingOut) {
