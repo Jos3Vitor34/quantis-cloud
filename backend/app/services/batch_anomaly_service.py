@@ -42,7 +42,7 @@ import numpy as np
 from fastapi import status
 from google.genai import types
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import ColumnElement, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -65,6 +65,7 @@ from app.schemas.batch import (
     clamp_batch_risk_score,
     clamp_confidence_score,
 )
+from app.services import demo_seed
 from app.services.executive_report_service import (
     _SOURCE_NUMERAL_PATTERN,
     BACKOFF_BASE_SECONDS,
@@ -1076,6 +1077,8 @@ def evaluate_batch(
 # --- Demo samples ---------------------------------------------------------------------------------
 
 SAMPLE_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:quantis-cloud:demo-sample-batches")
+# Bump together with the fingerprint pinned in tests/unit/test_batch_anomaly_service.py.
+SAMPLE_SEED_VERSION = 1
 _ROUTINE_DESCRIPTIONS = (
     "Monthly supply order",
     "Freight and logistics charges",
@@ -1120,7 +1123,7 @@ class SampleBatch:
 
     @property
     def batch_id(self) -> uuid.UUID:
-        return uuid.uuid5(SAMPLE_NAMESPACE, self.batch_name)
+        return uuid.uuid5(SAMPLE_NAMESPACE, f"v{SAMPLE_SEED_VERSION}:{self.batch_name}")
 
     @property
     def completed_at(self) -> datetime:
@@ -1300,6 +1303,11 @@ def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
     return tuple(rows)
 
 
+def sample_fingerprint() -> str:
+    """Fingerprint of the sample batches' rows, pinned by a unit test."""
+    return demo_seed.fingerprint_rows(_sample_rows())
+
+
 async def ensure_demo_sample_batches(session: AsyncSession) -> None:
     """Insert the two read-only sample batches unless both are present; safe concurrently."""
     present = await session.scalar(
@@ -1310,6 +1318,13 @@ async def ensure_demo_sample_batches(session: AsyncSession) -> None:
     if present == len(SAMPLE_BATCH_IDS):
         return
     rows = await asyncio.to_thread(_sample_rows)
+    # Samples of an older seed version go in the same transaction (their findings cascade).
+    await session.execute(
+        delete(TransactionBatchEvaluation).where(
+            TransactionBatchEvaluation.is_sample.is_(True),
+            TransactionBatchEvaluation.id.not_in(SAMPLE_BATCH_IDS),
+        )
+    )
     for batch, anomalies in rows:
         await session.execute(
             insert(TransactionBatchEvaluation)

@@ -80,6 +80,7 @@ async def test_seeding_replaces_sample_audits_of_an_older_seed_version(
     )
     db_session.add(own_job)
     await db_session.flush()
+    own_id = own_job.id
     old_id = await insert_old_sample_audit(db_session)
 
     await demo_seed.ensure_demo_sample_audits(db_session)
@@ -87,7 +88,7 @@ async def test_seeding_replaces_sample_audits_of_an_older_seed_version(
     assert await count(db_session, AuditJob, AuditJob.id == old_id) == 0
     assert await count(db_session, Anomaly, Anomaly.audit_job_id == old_id) == 0
     assert await count(db_session, AuditJob, AuditJob.id.in_(demo_seed.SAMPLE_JOB_IDS)) == 2
-    assert await count(db_session, AuditJob, AuditJob.id == own_job.id) == 1
+    assert await count(db_session, AuditJob, AuditJob.id == own_id) == 1
 
 
 async def test_seeding_replaces_sample_batches_of_an_older_seed_version(

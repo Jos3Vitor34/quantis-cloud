@@ -1,6 +1,8 @@
 """The preloaded demo sample audits (T032): fixed ids and deterministic, realistic findings."""
 
+import io
 import uuid
+import zipfile
 
 import pytest
 
@@ -41,7 +43,7 @@ def test_sample_ids_are_uuid5_of_the_seed_version_and_filename() -> None:
 
 # Re-pin only together with a SAMPLE_SEED_VERSION bump: the new ids make every database replace
 # its stored copy of the samples on the next demo read.
-SAMPLE_AUDITS_FINGERPRINT = "PIN_ME"
+SAMPLE_AUDITS_FINGERPRINT = "8a69efcacccde54de3246deba7e2f5d070375c433b847e07cb2553198f43b02d"
 
 
 def test_sample_fingerprint_is_pinned() -> None:
@@ -97,3 +99,13 @@ def test_the_samples_show_every_kind_of_finding_between_them() -> None:
     }
 
     assert kinds == ALL_ANOMALY_TYPES
+
+
+def test_the_payables_workbook_records_fixed_document_times() -> None:
+    # openpyxl stamps "now" by default, which changes the file size (and the fingerprint).
+    with zipfile.ZipFile(io.BytesIO(demo_seed.build_payables_ledger())) as archive:
+        core = archive.read("docProps/core.xml").decode()
+
+    created = demo_seed.SAMPLE_AUDITS[0].created_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert f">{created}</dcterms:created>" in core
+    assert f">{created}</dcterms:modified>" in core

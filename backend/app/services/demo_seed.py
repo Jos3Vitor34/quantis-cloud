@@ -5,21 +5,29 @@ session lists or opens audits. Their spreadsheets are generated here from fixed 
 through the real statistical engine, so every figure in a sample report is one the engine
 actually produced. Job and anomaly ids are UUIDv5 values and every insert is
 `ON CONFLICT DO NOTHING`, so concurrent or repeated seeding converges on the same rows.
+
+Job ids include `SAMPLE_SEED_VERSION`. A pinned fingerprint test fails whenever the samples'
+persisted content changes, so the version is bumped with it: the new ids are then missing from
+every database, and the next seeding replaces the stored copies of the older version.
 """
 
 import asyncio
 import csv
 import functools
+import hashlib
 import io
+import json
 import random
 import uuid
+import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from openpyxl import Workbook
-from sqlalchemy import func, select
+from openpyxl.writer.excel import ExcelWriter
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +37,8 @@ from app.services import statistical_engine
 from app.services.statistical_engine import AuditOutcome
 
 SAMPLE_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:quantis-cloud:demo-sample-audits")
+# Bump together with the fingerprint pinned in tests/unit/test_demo_seed.py.
+SAMPLE_SEED_VERSION = 1
 # Samples are small, so the engine's standard caps never bind.
 _SAMPLE_MAX_ROWS = 100_000
 _SAMPLE_MAX_PERSISTED = 1_000
@@ -46,7 +56,7 @@ class SampleAudit:
 
     @property
     def job_id(self) -> uuid.UUID:
-        return uuid.uuid5(SAMPLE_NAMESPACE, self.filename)
+        return uuid.uuid5(SAMPLE_NAMESPACE, f"v{SAMPLE_SEED_VERSION}:{self.filename}")
 
     @property
     def completed_at(self) -> datetime:
@@ -135,6 +145,9 @@ def _payables_rows() -> list[Row]:
     return rows
 
 
+_PAYABLES_CREATED_AT = datetime(2026, 10, 5, 14, 30, tzinfo=UTC)
+
+
 def build_payables_ledger() -> bytes:
     workbook = Workbook()
     sheet = workbook.active
@@ -142,8 +155,13 @@ def build_payables_ledger() -> bytes:
     sheet.append(_AP_HEADERS)
     for row in _payables_rows():
         sheet.append(row)
+    # `Workbook.save` stamps the current time into docProps/core.xml, which changes the file
+    # size from run to run. Writing through ExcelWriter keeps the sample's own timestamp.
+    stamp = _PAYABLES_CREATED_AT.replace(tzinfo=None)
+    workbook.properties.created = workbook.properties.modified = stamp
     buffer = io.BytesIO()
-    workbook.save(buffer)
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+        ExcelWriter(workbook, archive).save()
     return buffer.getvalue()
 
 
@@ -230,7 +248,7 @@ SAMPLE_AUDITS: Sequence[SampleAudit] = (
     SampleAudit(
         filename="Q3_2026_Accounts_Payable_Ledger.xlsx",
         file_format="XLSX",
-        created_at=datetime(2026, 10, 5, 14, 30, tzinfo=UTC),
+        created_at=_PAYABLES_CREATED_AT,
         processing_time=timedelta(seconds=9),
         build=build_payables_ledger,
     ),
@@ -301,6 +319,28 @@ def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
     return tuple(seeded)
 
 
+def _rounded(value: Any) -> Any:
+    """Floats to 9 decimals, recursively, so the fingerprint is the same on every platform."""
+    if isinstance(value, float):
+        return round(value, 9)
+    if isinstance(value, dict):
+        return {key: _rounded(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_rounded(item) for item in value]
+    return value
+
+
+def fingerprint_rows(rows: Any) -> str:
+    """SHA-256 of seeded rows: changes exactly when their persisted content changes."""
+    payload = json.dumps(_rounded(rows), sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def sample_fingerprint() -> str:
+    """Fingerprint of the sample audits' rows, pinned by a unit test."""
+    return fingerprint_rows(_sample_rows())
+
+
 async def ensure_demo_sample_audits(session: AsyncSession) -> None:
     """Insert the sample audits unless they are all present already; safe to call concurrently.
 
@@ -314,6 +354,10 @@ async def ensure_demo_sample_audits(session: AsyncSession) -> None:
         return
     # Building the spreadsheets and auditing them is CPU work: keep it off the event loop.
     rows = await asyncio.to_thread(_sample_rows)
+    # Samples of an older seed version go in the same transaction (their findings cascade).
+    await session.execute(
+        delete(AuditJob).where(AuditJob.is_sample.is_(True), AuditJob.id.not_in(SAMPLE_JOB_IDS))
+    )
     for job, anomalies in rows:
         await session.execute(
             insert(AuditJob).values(job).on_conflict_do_nothing(index_elements=[AuditJob.id])
