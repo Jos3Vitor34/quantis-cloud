@@ -22,13 +22,15 @@ import operator
 import re
 import zipfile
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Any, get_args
+from xml.etree.ElementTree import iterparse
 
 import numpy as np
 from openpyxl import load_workbook
+from openpyxl.utils.cell import coordinate_to_tuple
 
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.models.audit_job import AuditFileFormat
@@ -44,6 +46,7 @@ from app.services.file_validator import (
     is_dangerous_xlsx_formula,
     is_formula_injection,
     neutralize_formula_value,
+    physical_row_cap,
     sanitize_headers,
 )
 
@@ -56,6 +59,11 @@ BENFORD_DEGREES_OF_FREEDOM = 8
 BENFORD_EXPECTED_RATIOS = tuple(math.log10(1 + 1 / digit) for digit in range(1, 10))
 # Sorted unique values are checked for an arithmetic sequence only when this share is unique.
 BENFORD_SEQUENCE_UNIQUE_RATIO = 0.9
+# Feature 005: sorted unique values are a sequence when this share of their steps equals the
+# modal step (a filtered ID export such as 5000..5199 without 5100).
+BENFORD_SEQUENCE_MODAL_STEP_RATIO = 0.95
+# Steps within this fraction of the largest value are one step (float noise in 0.01 steps).
+BENFORD_SEQUENCE_STEP_RTOL = 1e-9
 
 IQR_MIN_VALUES = 4
 IQR_INNER_FENCE = 1.5
@@ -89,6 +97,11 @@ IDENTIFIER_TOKENS = frozenset(
         "account",
         "email",
         "po",
+        # Feature 005: voucher, check (cheque) and line-item numbers, and sequence counters.
+        "voucher",
+        "check",
+        "seq",
+        "line",
     }
 )
 # Header tokens that mark a date or period column: never an inferred key, never Benford-tested.
@@ -262,6 +275,13 @@ def _row_limit_message(max_rows: int, *, is_demo: bool) -> str:
     )
 
 
+def _physical_row_limit_message(max_physical_rows: int, *, is_demo: bool) -> str:
+    return (
+        f"Spreadsheet exceeds the maximum allowed physical row limit of {max_physical_rows:,} "
+        f"rows for {_tier(is_demo)}."
+    )
+
+
 def _column_limit_message(max_columns: int, *, is_demo: bool) -> str:
     return (
         f"Spreadsheet exceeds the maximum allowed column limit of {max_columns:,} columns "
@@ -282,9 +302,13 @@ def _collect(
     *,
     max_rows: int,
     max_columns: int,
+    max_physical_rows: int,
     is_demo: bool,
 ) -> _Table | None:
-    """Header = first non-blank row; None when every row is blank. Stops past either limit.
+    """Header = first non-blank row; None when every row is blank. Stops past any limit.
+
+    Every row read counts toward `max_physical_rows`, blank and styled filler rows included,
+    so a sheet padded with empty rows fails before it costs more than the cap's worth of reads.
 
     Each row is trimmed of trailing blank cells as it is read, so ragged CSV lines and padded
     worksheet rows never inflate the table; rows are padded to the final width at the end. A
@@ -293,7 +317,11 @@ def _collect(
     header: list[object] | None = None
     data: list[list[object]] = []
     width = 0
-    for row in rows:
+    for physical, row in enumerate(rows, start=1):
+        if physical > max_physical_rows:
+            raise SpreadsheetAuditError(
+                _physical_row_limit_message(max_physical_rows, is_demo=is_demo)
+            )
         used = _used_width(row)
         if used == 0:
             continue
@@ -324,7 +352,9 @@ def _csv_delimiter(text: str) -> str:
         return ","
 
 
-def _load_csv(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool) -> _Table:
+def _load_csv(
+    content: bytes, *, max_rows: int, max_columns: int, max_physical_rows: int, is_demo: bool
+) -> _Table:
     # The upload check sniffs only the first 4 KiB; binary bytes anywhere are refused here.
     if _BINARY_CONTROL_BYTES.search(content):
         raise SpreadsheetAuditError(UNREADABLE_MESSAGE)
@@ -337,7 +367,14 @@ def _load_csv(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool)
     # would split later quoted fields.
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=_csv_delimiter(text))
     try:
-        table = _collect(reader, None, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo)
+        table = _collect(
+            reader,
+            None,
+            max_rows=max_rows,
+            max_columns=max_columns,
+            max_physical_rows=max_physical_rows,
+            is_demo=is_demo,
+        )
     except csv.Error as exc:  # e.g. a field over the csv module's size limit
         raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
     if table is None:
@@ -410,6 +447,44 @@ def _has_formula_elements(content: bytes) -> bool:
     return False
 
 
+def _local_name(tag: str) -> str:
+    return tag.rpartition("}")[2]
+
+
+def _empty_string_results(content: bytes, part: str) -> frozenset[tuple[int, int]]:
+    """(row, column) of the formula cells in one worksheet whose cached result is "".
+
+    Excel saves `=IF(A2>0,A2,"")` returning "" as `<c t="str"><f>...</f><v></v></c>`; openpyxl
+    reads that empty `<v>` as no cached value at all. A formula written without a result
+    (openpyxl writes `<v />` with no `t="str"`) is not matched. The part is streamed, and each
+    row is dropped from the tree once read, so memory stays flat.
+    """
+    found: set[tuple[int, int]] = set()
+    with zipfile.ZipFile(io.BytesIO(content)) as archive, archive.open(part) as stream:
+        parent = None
+        # openpyxl parses this same part with the same stdlib parser (defusedxml is not
+        # installed): ElementTree never resolves external entities, and expat >= 2.4 caps
+        # entity amplification. The upload check already capped the uncompressed size.
+        for event, element in iterparse(stream, events=("start", "end")):  # noqa: S314
+            name = _local_name(element.tag)
+            if event == "start":
+                if name == "sheetData":
+                    parent = element
+                continue
+            if name == "c" and element.get("t") == "str":
+                children = {_local_name(child.tag): child for child in element}
+                ref = element.get("r")
+                value = children.get("v")
+                if ref and "f" in children and value is not None and not value.text:
+                    try:
+                        found.add(coordinate_to_tuple(ref))
+                    except ValueError:
+                        continue  # not an A1 reference; the cell stays inert text
+            elif name == "row" and parent is not None:
+                parent.remove(element)
+    return frozenset(found)
+
+
 def _has_value_past(
     written_row: Sequence[object], cached_row: Sequence[object], limit: int
 ) -> bool:
@@ -428,6 +503,7 @@ def _xlsx_rows(
     cached: Iterable[Sequence[object]] | None,
     *,
     max_columns: int,
+    empty_string_results: Callable[[], Container[tuple[int, int]]] | None = None,
 ) -> Iterator[list[object]]:
     """Merge the formula and cached-value views cell by cell (`cached=None`: no formulas).
 
@@ -436,23 +512,38 @@ def _xlsx_rows(
     cells wide. The cells past position `max_columns + 1` are dropped when they are all blank;
     that one extra cell is enough for `_collect` to see a row over the column limit. A row with
     a value further right is kept whole, and `_collect` fails the audit on it.
+
+    A benign formula without a cached value is inert text, unless `empty_string_results` (read
+    only when such a cell is met) says its cached result is "": then it is a missing value.
+    Rows are numbered from 1 as in the sheet, since openpyxl yields an empty row for each gap.
     """
     limit = max_columns + 1
     pairs: Iterable[tuple[Sequence[object], Sequence[object]]] = (
         ((row, row) for row in formulas) if cached is None else zip(formulas, cached, strict=True)
     )
-    for written_row, cached_row in pairs:
+    for number, (written_row, cached_row) in enumerate(pairs, start=1):
         if len(written_row) != len(cached_row):
             raise ValueError("the formula and cached-value views of a row differ in width")
         if len(written_row) > limit and not _has_value_past(written_row, cached_row, limit):
             written_row, cached_row = written_row[:limit], cached_row[:limit]
-        yield [
+        row = [
             _xlsx_cell(written, value)
             for written, value in zip(written_row, cached_row, strict=True)
         ]
+        if empty_string_results is not None:
+            for position, (cell, value) in enumerate(zip(row, cached_row, strict=True)):
+                if (
+                    value is None
+                    and type(cell) is _InertText
+                    and (number, position + 1) in empty_string_results()
+                ):
+                    row[position] = None
+        yield row
 
 
-def _load_xlsx(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool) -> _Table:
+def _load_xlsx(
+    content: bytes, *, max_rows: int, max_columns: int, max_physical_rows: int, is_demo: bool
+) -> _Table:
     """The first visible worksheet that has a non-blank row.
 
     The workbook is read in streaming mode with formulas (to find dangerous ones) and, when it
@@ -482,14 +573,26 @@ def _load_xlsx(content: bytes, *, max_rows: int, max_columns: int, is_demo: bool
             # (every row would be padded to it); read the cells that actually exist instead.
             sheet.reset_dimensions()
             cached_rows = None
+            empty_string_results = None
             if cached_sheet is not None:
                 cached_sheet.reset_dimensions()
                 cached_rows = cached_sheet.iter_rows(values_only=True)
+                empty_string_results = functools.cache(
+                    functools.partial(_empty_string_results, content, sheet._worksheet_path)
+                )
             rows = _xlsx_rows(
-                sheet.iter_rows(values_only=True), cached_rows, max_columns=max_columns
+                sheet.iter_rows(values_only=True),
+                cached_rows,
+                max_columns=max_columns,
+                empty_string_results=empty_string_results,
             )
             table = _collect(
-                rows, sheet.title, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo
+                rows,
+                sheet.title,
+                max_rows=max_rows,
+                max_columns=max_columns,
+                max_physical_rows=max_physical_rows,
+                is_demo=is_demo,
             )
             if table is not None:
                 return table
@@ -763,13 +866,35 @@ def _has_constant_nonzero_step(values: np.ndarray[Any, np.dtype[np.float64]]) ->
     return steps.size > 0 and steps[0] != 0 and bool(np.allclose(steps, steps[0], atol=0.0))
 
 
+def _mostly_modal_steps(unique: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
+    """Whether >= 95% of the steps between sorted unique values equal their modal step.
+
+    Steps are binned by a tolerance relative to the largest value, so the float noise of a
+    0.01 step does not split it into many steps; the modal bin's steps are then counted within
+    one tolerance of it, so a step whose noise straddles a bin edge still counts.
+    """
+    steps = np.diff(unique)
+    if steps.size == 0:
+        return False
+    tolerance = float(np.max(np.abs(unique))) * BENFORD_SEQUENCE_STEP_RTOL
+    if tolerance == 0:
+        return False
+    bins, counts = np.unique(np.round(steps / tolerance), return_counts=True)
+    modal = float(bins[int(np.argmax(counts))]) * tolerance
+    if modal <= 0:
+        return False
+    modal_steps = int(np.count_nonzero(np.abs(steps - modal) <= tolerance))
+    return modal_steps / steps.size >= BENFORD_SEQUENCE_MODAL_STEP_RATIO
+
+
 def _is_arithmetic_sequence(sample: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
-    """Constant non-zero steps in row order, or across the sorted values when nearly all unique."""
+    """Constant non-zero steps in row order, or (when nearly all unique) sorted values that step
+    by the same amount at least 95% of the time."""
     if _has_constant_nonzero_step(sample):
         return True
     unique = np.unique(sample)
     return unique.size / sample.size >= BENFORD_SEQUENCE_UNIQUE_RATIO and (
-        _has_constant_nonzero_step(unique)
+        _mostly_modal_steps(unique)
     )
 
 
@@ -1067,12 +1192,24 @@ def audit_spreadsheet(
     max_rows: int,
     is_demo: bool,
     max_columns: int = 100,
+    max_physical_rows: int | None = None,
     key_columns: list[str] | None = None,
     max_persisted_anomalies: int = 1_000,
 ) -> AuditOutcome:
-    """Audit one spreadsheet. Raises `SpreadsheetAuditError` with a user-safe message."""
+    """Audit one spreadsheet. Raises `SpreadsheetAuditError` with a user-safe message.
+
+    `max_physical_rows` defaults to the tier's cap (`file_validator.physical_row_cap`).
+    """
     loader = _load_csv if file_format == "CSV" else _load_xlsx
-    table = loader(content, max_rows=max_rows, max_columns=max_columns, is_demo=is_demo)
+    table = loader(
+        content,
+        max_rows=max_rows,
+        max_columns=max_columns,
+        max_physical_rows=(
+            physical_row_cap(is_demo=is_demo) if max_physical_rows is None else max_physical_rows
+        ),
+        is_demo=is_demo,
+    )
     headers = sanitize_headers(table.raw_headers)
     row_count = len(table.rows)
     columns = [_build_column(table, index, name) for index, name in enumerate(headers)]

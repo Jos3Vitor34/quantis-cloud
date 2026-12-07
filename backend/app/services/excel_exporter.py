@@ -62,7 +62,11 @@ from app.services.executive_report_service import (
     compute_financial_exposure,
     metadata_summary_of,
 )
-from app.services.file_validator import neutralize_formula_value, sanitize_headers
+from app.services.file_validator import (
+    MAX_PHYSICAL_ROWS_STANDARD,
+    neutralize_formula_value,
+    sanitize_headers,
+)
 from app.services.statistical_engine import SpreadsheetAuditError, _load_csv, _load_xlsx
 from app.services.storage_service import StorageProvider, export_key, upload_key
 
@@ -376,7 +380,11 @@ def _load_source(source: bytes | None, context: ExportContext) -> Any:
     loader = _load_csv if context.file_format == "CSV" else _load_xlsx
     try:
         return loader(
-            source, max_rows=context.max_rows, max_columns=context.max_columns, is_demo=False
+            source,
+            max_rows=context.max_rows,
+            max_columns=context.max_columns,
+            max_physical_rows=MAX_PHYSICAL_ROWS_STANDARD,
+            is_demo=False,
         )
     except SpreadsheetAuditError:
         logger.warning("The source spreadsheet could not be re-read for the export")

@@ -45,7 +45,7 @@
   2. Benford suppression for headers containing `voucher`, `check`, `seq`, `line` and for near-arithmetic sequences (`>= 95%` of sorted-unique positive steps equal to the modal step, e.g., `5000..5199` missing `5100`).
   3. Formula injection precision: `=VLOOKUP("cmd", A:B, 2)` and quoted `"sh"` inside benign `.xlsx` formulas are NOT flagged, while `=REGISTER(...)`, `=IMAGE(...)`, `=_xlfn.IMAGE(...)`, and DDE command invocations (`=cmd|'/C calc'!A0`) ARE flagged `CRITICAL`.
   4. Physical row cap (`MAX_PHYSICAL_ROWS_STANDARD = 250_000`, `MAX_PHYSICAL_ROWS_DEMO = 62_500`) enforced on blank/styled filler rows in both CSV and XLSX readers.
-- [ ] T016 [US4] Implement the 4 hardening improvements in `backend/app/services/file_validator.py` and `backend/app/services/audit_engine.py` to turn T015 Green without regressing any existing Feature 002 tests.
+- [x] T016 [US4] Implement the 4 hardening improvements in `backend/app/services/file_validator.py` and `backend/app/services/audit_engine.py` to turn T015 Green without regressing any existing Feature 002 tests.
 
 ---
 

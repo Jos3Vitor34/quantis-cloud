@@ -547,6 +547,7 @@ def test_dangerous_xlsx_formulas_are_detected(formula: str) -> None:
         '=IF(A2="powershell","script","manual")',
         '=COUNTIF(A:A,"msexe")',
         '=IF(A2="say ""cmd"" twice","x","y")',  # an escaped quote inside the literal
+        '=IF(A2="cmd!","x","y")',  # a DDE-looking `cmd!` that is only text
         "=sh_total+cmd_count",  # defined names that only contain a command word
         "=IMAGES_TOTAL",  # a defined name, not an IMAGE( call
         "=PREREGISTERED",
