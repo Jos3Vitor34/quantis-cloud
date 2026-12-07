@@ -766,7 +766,7 @@ export function WorkspacePage() {
       <header className="border-b border-rule bg-surface px-4 sm:px-6">
         <div className={`${PAGE_WIDTH} flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2`}>
           <p className="font-display text-h3 font-semibold">Quantis Cloud</p>
-          <div className="flex items-center gap-4">
+          <div className="ml-auto flex items-center gap-4">
             <LanguageSwitch />
             <button
               type="button"

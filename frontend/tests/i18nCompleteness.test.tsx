@@ -144,7 +144,7 @@ describe("Portuguese workspace", () => {
       evaluation.summary_narrative,
       ...evaluation.anomalies.flatMap((finding) => [finding.explanation, ...finding.audit_flags]),
     ];
-    let text = document.body.textContent ?? "";
+    let text = document.body.textContent;
     for (const content of backend) {
       text = text.split(content).join("");
     }

@@ -1,3 +1,5 @@
+import type { Page } from "@playwright/test";
+
 import { expect, test } from "./fixtures";
 
 test("a recruiter tours the demo workspace without a browser error", async ({ page }) => {
@@ -22,11 +24,30 @@ test("a recruiter tours the demo workspace without a browser error", async ({ pa
   await expect(batch).toContainText(/92\.55\s*out of 100/);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const overflow = await page.evaluate(
+  expect(await horizontalOverflow(page), "horizontal scroll at 390px").toBeLessThanOrEqual(0);
+
+  // The same workspace in Portuguese: longer strings, same 390px rule, no lost session.
+  await page.getByRole("button", { name: "Português (Brasil)" }).click();
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Espaço de trabalho de demonstração" }),
+  ).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "pt-BR");
+  await expect(batch).toContainText(/92,55\s*de 100/);
+  expect(await horizontalOverflow(page), "horizontal scroll at 390px in Portuguese").toBeLessThanOrEqual(0);
+
+  await page.getByRole("button", { name: "Encerrar demonstração" }).click();
+  const portugueseHeadline = page.getByRole("heading", {
+    level: 1,
+    name: "Encontre o lançamento que não fecha.",
+  });
+  await expect(portugueseHeadline).toBeVisible();
+  // The choice is remembered across a reload.
+  await page.reload();
+  await expect(portugueseHeadline).toBeVisible();
+});
+
+async function horizontalOverflow(page: Page): Promise<number> {
+  return page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
-  expect(overflow, "horizontal scroll at 390px").toBeLessThanOrEqual(0);
-
-  await page.getByRole("button", { name: "End demo session" }).click();
-  await expect(page.getByRole("button", { name: "Start the 1-click recruiter demo" })).toBeVisible();
-});
+}
