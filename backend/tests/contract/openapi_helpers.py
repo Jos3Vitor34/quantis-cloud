@@ -70,6 +70,10 @@ def normalize_schema(node: Any, components: dict[str, Any]) -> Any:
         }
     if "const" in normalized:  # Pydantic's spelling of a one-value enum
         normalized["enum"] = [normalized.pop("const")]
+    # OpenAPI 3.1 writes a file as `contentMediaType`; FastAPI >= 0.165 also keeps 3.0's
+    # `format: binary` beside it. Alone, `format: binary` is still compared.
+    if "contentMediaType" in normalized and normalized.get("format") == "binary":
+        del normalized["format"]
     # A schema's `required` is a list of names; a parameter's or request body's is a boolean.
     if isinstance(normalized.get("required"), list):
         normalized["required"] = sorted(normalized["required"])
