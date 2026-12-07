@@ -40,7 +40,7 @@ describe("findings table in Portuguese", () => {
     expect(screen.getByRole("columnheader", { name: "Linha" })).toBeInTheDocument();
     expect(screen.getAllByText("Valor atípico (IQR)").length).toBeGreaterThan(0);
     expect(screen.getByText("Linha inteira")).toBeInTheDocument();
-    expect(screen.getByText("Alta")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getByText("Alta")).toBeInTheDocument();
     expect(screen.getByText("Exibindo 1–2 de 2 achados")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Próxima página" })).toBeInTheDocument();
     // Backend content stays as the server wrote it.
