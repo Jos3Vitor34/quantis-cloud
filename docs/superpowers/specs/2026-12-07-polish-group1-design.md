@@ -75,6 +75,22 @@ revocation, Benford header tokens, decimal-comma CSV) are separate designs that 
    fingerprint of each built sample's persisted payload; a mismatch fails with "bump SAMPLE_SEED_VERSION".
    Changing the ids once (v1) replaces today's rows on the next demo read.
 
+## `agy`'s approval notes (2026-12-07, approved before implementation)
+
+1. **CSP and inline styles.** `BenfordChart.tsx` and `BatchAnomalyPanel.tsx` set `style={{ width/left/bottom/height }}`.
+   Use `style-src 'self'; style-src-attr 'unsafe-inline'` (style elements stay blocked); the E2E suite fails on any
+   console or CSP error while both panels are open.
+2. **Rendering the template.** The Dockerfile extracts strictly `scheme://host[:port]` (no path, no trailing slash)
+   and `sed` uses `|` as its delimiter.
+3. **Sample fast path.** The DELETE of stale sample rows runs only in the slow path (after the
+   `present == len(ids)` early return), in the same transaction as the inserts, so a demo read never writes.
+4. **E2E job.** Reuse the Node 24 action majors `test_cicd_workflows.py` pins (checkout v5, setup-node v5,
+   setup-uv v7) and read-only permissions; the frontend runs on `http://localhost:5173` (CORS), the backend and
+   Postgres on `127.0.0.1`.
+5. **Dependabot minutes.** `open-pull-requests-limit: 5` per ecosystem.
+
+At the end of the branch, `agy` does the final sign-off and syncs `GEMINI.md`.
+
 ## Constraints
 
 TDD per CLAUDE.md §4 (Red commit, then Green), atomic commits with the item named in the scope
