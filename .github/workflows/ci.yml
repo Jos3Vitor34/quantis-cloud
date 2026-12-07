@@ -20,7 +20,7 @@ jobs:
     name: Secret scan (gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           # Full history: a shallow clone would hide every commit but the last from the scan.
           fetch-depth: 0
@@ -55,7 +55,7 @@ jobs:
       # Throwaway credentials of the service container above.
       DATABASE_URL: postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
@@ -84,7 +84,7 @@ jobs:
         shell: bash
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v5
         with:
           # package.json requires Node >= 22.12 (Vite 8).
@@ -128,7 +128,7 @@ jobs:
       # Deterministic: the rules engine only, never a live model call.
       VERTEX_AI_ENABLED: "false"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: "3.12"
