@@ -35,7 +35,7 @@ describe("renderNginxConf", () => {
     expect(rendered).toContain(
       "add_header Content-Security-Policy \"default-src 'self'; script-src 'self'; " +
         "style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; " +
-        "font-src 'self'; connect-src 'self' https://api.example.com; " +
+        "font-src 'self' data:; connect-src 'self' https://api.example.com; " +
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'\" always;",
     );
     expect(rendered).not.toContain("__API_ORIGIN__");
