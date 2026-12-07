@@ -15,7 +15,7 @@ RUN if [ -z "$VITE_API_BASE_URL" ]; then unset VITE_API_BASE_URL; fi; \
     npm run build \
     && node scripts/nginxConf.ts nginx.conf.template /app/nginx.conf
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine
+FROM nginxinc/nginx-unprivileged:1.31-alpine
 
 # The CSP's connect-src names the same API origin the bundle was built with.
 COPY --from=build /app/nginx.conf /etc/nginx/conf.d/default.conf
