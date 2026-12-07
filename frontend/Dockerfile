@@ -8,7 +8,11 @@ COPY . .
 # Vite inlines the API origin at build time (cd.yml passes it). Left unset when the argument is
 # absent or empty, so the bundle keeps its default.
 ARG VITE_API_BASE_URL
-RUN if [ -z "$VITE_API_BASE_URL" ]; then unset VITE_API_BASE_URL; fi; npm run build \
+# The public site address, for absolute Open Graph URLs; without it the tags are left out.
+ARG VITE_SITE_URL
+RUN if [ -z "$VITE_API_BASE_URL" ]; then unset VITE_API_BASE_URL; fi; \
+    if [ -z "$VITE_SITE_URL" ]; then unset VITE_SITE_URL; fi; \
+    npm run build \
     && node scripts/nginxConf.ts nginx.conf.template /app/nginx.conf
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine
