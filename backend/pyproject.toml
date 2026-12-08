@@ -24,13 +24,12 @@ dependencies = [
     "pandas>=2.2,<4",
     "numpy>=2.1,<3",
     "openpyxl>=3.1.5,<4",
-    # Feature 003: Vertex AI executive reports, GCS exports and Cloud Tasks dispatch.
+    # Features 003-004: Vertex AI (reports and batches, through google-genai alone), GCS exports
+    # and Cloud Tasks dispatch.
     "google-genai>=1.0.0,<2",
     "google-cloud-storage>=2.18.0,<4",
     "google-cloud-tasks>=2.16.0,<3",
     "google-auth>=2.35.0,<3",
-    # Feature 004: Vertex AI platform SDK for transaction batch anomaly enrichment.
-    "google-cloud-aiplatform>=1.70.0,<2",
 ]
 
 [project.optional-dependencies]
@@ -96,11 +95,6 @@ ignore_missing_imports = true
 # `from google.cloud import storage` still fails, as `google.cloud` is a typed namespace.
 [[tool.mypy.overrides]]
 module = ["google.cloud.storage", "google.cloud.storage.*"]
-ignore_missing_imports = true
-
-# Feature 004: neither google-cloud-aiplatform nor vertexai is fully typed.
-[[tool.mypy.overrides]]
-module = ["google.cloud.aiplatform", "google.cloud.aiplatform.*", "vertexai", "vertexai.*"]
 ignore_missing_imports = true
 
 [tool.pydantic-mypy]
