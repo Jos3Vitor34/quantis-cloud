@@ -8,8 +8,8 @@
 
 ## Phase 1: US1 — Benford Monetary Column Eligibility (P1)
 
-- [ ] T001 [US1] Write failing unit tests in `backend/tests/unit/test_audit_engine.py` verifying that numeric columns (`>= 50` positive non-sequential values) named `invoice_amount`, `amount_due`, `account_balance`, `check_amount`, `voucher_total`, `transaction_amount`, and `posted_amount` ARE Benford-eligible, while `invoice_id`, `invoice_number`, `account_no`, `due_date`, `invoice_amount_id`, `check_num`, `voucher`, and arithmetic sequences REMAIN ineligible.
-- [ ] T002 [US1] Consolidate `MONETARY_TOKENS` and `MONETARY_EXCLUSION_TOKENS` into `backend/app/services/statistical_engine.py` (re-imported by `backend/app/services/executive_report_service.py`), add `_is_monetary_header`, and update `_benford_ineligible` so monetary columns are not suppressed by `IDENTIFIER_TOKENS | TEMPORAL_TOKENS`; verify T001 turns Green and check whether `sample_fingerprint()` requires a `SAMPLE_SEED_VERSION` bump.
+- [x] T001 [US1] Write failing unit tests in `backend/tests/unit/test_audit_engine.py` verifying that numeric columns (`>= 50` positive non-sequential values) named `invoice_amount`, `amount_due`, `account_balance`, `check_amount`, `voucher_total`, `transaction_amount`, and `posted_amount` ARE Benford-eligible, while `invoice_id`, `invoice_number`, `account_no`, `due_date`, `invoice_amount_id`, `check_num`, `voucher`, and arithmetic sequences REMAIN ineligible.
+- [x] T002 [US1] Consolidate `MONETARY_TOKENS` and `MONETARY_EXCLUSION_TOKENS` into `backend/app/services/statistical_engine.py` (re-imported by `backend/app/services/executive_report_service.py`), add `_is_monetary_header`, and update `_benford_ineligible` so monetary columns are not suppressed by `IDENTIFIER_TOKENS | TEMPORAL_TOKENS`; verify T001 turns Green and check whether `sample_fingerprint()` requires a `SAMPLE_SEED_VERSION` bump.
 
 ---
 

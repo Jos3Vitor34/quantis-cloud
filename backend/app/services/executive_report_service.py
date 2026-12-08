@@ -58,7 +58,19 @@ from app.schemas.audit import (
     ExecutiveSeverityBreakdown,
 )
 from app.services import audit_service
-from app.services.statistical_engine import _header_tokens, _parse_number
+
+# The money-header token sets are defined once, in the engine, and re-exported here.
+from app.services.statistical_engine import (
+    MONETARY_EXCLUSION_TOKENS as MONETARY_EXCLUSION_TOKENS,
+)
+from app.services.statistical_engine import (
+    MONETARY_TOKENS as MONETARY_TOKENS,
+)
+from app.services.statistical_engine import (
+    _header_tokens,
+    _is_monetary_header,
+    _parse_number,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,51 +79,6 @@ JOB_NOT_COMPLETED_DETAIL = "Audit job has not completed processing yet."
 
 # --- Deterministic financial exposure ----------------------------------------------------------
 
-MONETARY_TOKENS = frozenset(
-    {
-        "amount",
-        "total",
-        "price",
-        "cost",
-        "balance",
-        "payment",
-        "usd",
-        "eur",
-        "gbp",
-        "brl",
-        "revenue",
-        "expense",
-        "debit",
-        "credit",
-        "net",
-        "gross",
-        "fee",
-        "value",
-        "claim",
-    }
-)
-# Identifier and date words. Entity/state words (invoice, account, po, due, posted, ...) are
-# allowed, so `invoice_amount` and `amount_due` are monetary.
-MONETARY_EXCLUSION_TOKENS = frozenset(
-    {
-        "id",
-        "uuid",
-        "code",
-        "number",
-        "num",
-        "no",
-        "sku",
-        "email",
-        "date",
-        "time",
-        "dt",
-        "timestamp",
-        "period",
-        "year",
-        "month",
-        "day",
-    }
-)
 EXPOSURE_ANOMALY_TYPES: frozenset[AnomalyType] = frozenset(
     {"OUTLIER_IQR", "OUTLIER_MODIFIED_ZSCORE"}
 )
@@ -166,12 +133,7 @@ class FinancialExposure:
 
 
 def is_monetary_column(column: ColumnProfile) -> bool:
-    tokens = _header_tokens(column.name)
-    return (
-        column.inferred_type == "NUMERIC"
-        and bool(tokens & MONETARY_TOKENS)
-        and not tokens & MONETARY_EXCLUSION_TOKENS
-    )
+    return column.inferred_type == "NUMERIC" and _is_monetary_header(column.name)
 
 
 def select_exposure_column(columns: Iterable[ColumnProfile]) -> ColumnProfile | None:

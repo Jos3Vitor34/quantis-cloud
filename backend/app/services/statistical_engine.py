@@ -121,6 +121,52 @@ TEMPORAL_TOKENS = frozenset(
         "day",
     }
 )
+# Header tokens of a money column (the executive report's exposure column, Feature 003).
+MONETARY_TOKENS = frozenset(
+    {
+        "amount",
+        "total",
+        "price",
+        "cost",
+        "balance",
+        "payment",
+        "usd",
+        "eur",
+        "gbp",
+        "brl",
+        "revenue",
+        "expense",
+        "debit",
+        "credit",
+        "net",
+        "gross",
+        "fee",
+        "value",
+        "claim",
+    }
+)
+# Identifier and date words. Entity/state words (invoice, account, po, due, posted, ...) are
+# allowed, so `invoice_amount` and `amount_due` are monetary (and so Benford-tested, Feature 006).
+MONETARY_EXCLUSION_TOKENS = frozenset(
+    {
+        "id",
+        "uuid",
+        "code",
+        "number",
+        "num",
+        "no",
+        "sku",
+        "email",
+        "date",
+        "time",
+        "dt",
+        "timestamp",
+        "period",
+        "year",
+        "month",
+        "day",
+    }
+)
 # Column types that are never inferred partial-duplicate keys.
 NON_KEY_TYPES: frozenset[ColumnInferredType] = frozenset({"DATETIME", "BOOLEAN", "EMPTY"})
 # CSV delimiters are sniffed from the start of the decoded text; a comma is the fallback.
@@ -899,10 +945,16 @@ def _is_arithmetic_sequence(sample: np.ndarray[Any, np.dtype[np.float64]]) -> bo
 
 
 def _benford_ineligible(column: _Column, sample: np.ndarray[Any, np.dtype[np.float64]]) -> bool:
-    """Too few values, an identifier/date header, or a sequence such as 1000, 1001, 1002..."""
+    """Too few values, an identifier/date header, or a sequence such as 1000, 1001, 1002...
+
+    A monetary header (`invoice_amount`, `amount_due`) is not an identifier/date header even
+    with an entity or state token in it (Feature 006).
+    """
     if sample.size < BENFORD_MIN_SAMPLE_SIZE:
         return True
-    if _header_tokens(column.name) & (IDENTIFIER_TOKENS | TEMPORAL_TOKENS):
+    if not _is_monetary_header(column.name) and _header_tokens(column.name) & (
+        IDENTIFIER_TOKENS | TEMPORAL_TOKENS
+    ):
         return True
     return _is_arithmetic_sequence(sample)
 
@@ -1095,6 +1147,11 @@ def _exact_duplicates(normalized_rows: list[tuple[object, ...]]) -> Iterator[Fin
 
 def _header_tokens(name: str) -> set[str]:
     return {token.lower() for token in _HEADER_TOKEN.findall(name)}
+
+
+def _is_monetary_header(name: str) -> bool:
+    tokens = _header_tokens(name)
+    return bool(tokens & MONETARY_TOKENS) and not tokens & MONETARY_EXCLUSION_TOKENS
 
 
 def _resolve_key_columns(requested: list[str] | None, columns: list[_Column]) -> list[str]:
