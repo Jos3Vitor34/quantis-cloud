@@ -70,6 +70,9 @@ class Settings(BaseSettings):
     CLOUD_TASKS_HANDLER_URL: str = ""
     CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL: str = ""
     CLOUD_TASKS_OIDC_AUDIENCE: str = ""
+    # Feature 006: how long Cloud Tasks waits for the worker before it retries the task (Cloud
+    # Tasks allows 15 s to 30 min for HTTP targets). Keep the Cloud Run timeout at least this.
+    CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS: int = Field(default=600, ge=15, le=1800)
 
     # --- Feature 004: transaction batch anomaly evaluation ---
     # POST /api/v1/batches submissions per hour per IP (each may call Vertex AI).

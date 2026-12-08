@@ -26,8 +26,8 @@
 
 ## Phase 3: US3 — Cloud Tasks & OIDC Delivery Hardening (P1)
 
-- [ ] T007 [US3] Write failing unit tests in `backend/tests/unit/test_config.py` for `CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS` (default `600`, valid range `15..1800`, rejects `< 15` and `> 1800`).
-- [ ] T008 [US3] Add `CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS: int = Field(600, ge=15, le=1800)` to `backend/app/core/config.py` and document it in `.env.example` to turn T007 Green.
+- [x] T007 [US3] Write failing unit tests in `backend/tests/unit/test_config.py` for `CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS` (default `600`, valid range `15..1800`, rejects `< 15` and `> 1800`).
+- [x] T008 [US3] Add `CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS: int = Field(600, ge=15, le=1800)` to `backend/app/core/config.py` and document it in `.env.example` to turn T007 Green.
 - [ ] T009 [US3] Write failing unit tests in `backend/tests/unit/test_cloud_tasks_and_gcs.py` for `_CachedCertsRequest` and `_verify`:
   - Repeated `GET` calls within `Cache-Control: max-age` invoke the underlying transport once.
   - Expired cache entries trigger a fresh fetch; `max-age` is clamped to `[60, 3600]` seconds (default `300s` when absent); non-200 responses are not cached.
