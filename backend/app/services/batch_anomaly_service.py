@@ -856,14 +856,15 @@ def batch_ground_truth_figures(
     reconciled: BatchAssessment | None = None,
 ) -> list[float]:
     """Every figure the model's prose may quote (agy's Phase 5 Ruling 1 and Ruling 1a), unsigned
-    and unrounded: what the rules computed and the prompt showed, never what the model set.
+    and unrounded: what the rules computed and the prompt showed, and what the response returns.
 
-    - The batch totals and the deterministic score; the anomaly rate and its clean complement;
-      the exposure's share of the volume; the rule parameters.
+    - The batch totals, the clean count and the deterministic score; the anomaly rate and its
+      clean complement; the exposure's share of the volume; the rule parameters.
     - Each severity's and category's count (as the primary rule, and among every matched rule)
       with its share of the findings and of the transactions. With `reconciled` these count the
       findings as they are returned, after the model raised a severity or picked another matched
-      rule; nothing else is read from `reconciled`.
+      rule, and its batch score (clamped, floored at the rules' score) is a figure too (Feature
+      006); nothing else is read from `reconciled`.
     - The statistics of the absolute amounts, the smallest and the largest included.
     - For each flagged transaction only: its row number and amount, the amount's share of the
       volume and of the exposure and its multiple of the median, its deterministic confidence
@@ -876,10 +877,14 @@ def batch_ground_truth_figures(
         volume,
         exposure,
         anomaly_count,
+        total - anomaly_count,  # the clean transactions (Feature 006)
         min(anomaly_count, PROMPT_CANDIDATES_LIMIT),  # the prompt's candidates_shown
         baseline.batch_risk_score,
         *RULE_FIGURES,
     ]
+    if reconciled is not None:
+        # Feature 006: the score the response returns, clamped and floored at the rules' score.
+        values.append(reconciled.batch_risk_score)
     findings = reconciled.anomalies if reconciled is not None else baseline.anomalies
     by_severity = Counter(finding.severity for finding in findings)
     by_primary = Counter(finding.anomaly_category for finding in findings)

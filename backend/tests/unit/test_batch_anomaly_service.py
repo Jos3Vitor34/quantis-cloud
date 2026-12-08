@@ -8,6 +8,7 @@ T026a adds (6): every figure in the model's prose must be one of the batch's own
 else the deterministic assessment is returned. T026c narrows "the batch's own" to what the rules
 computed and the prompt showed (never the model's own scores, nor unflagged rows), follows the
 reconciled findings for counts, adds the derived rates and shares, and checks the model's flags.
+Feature 006 adds the clean count and the reconciled batch score (the one the response returns).
 """
 
 import ast
