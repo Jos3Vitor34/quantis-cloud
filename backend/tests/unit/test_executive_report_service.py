@@ -8,6 +8,7 @@ retries with fallback, and the deterministic fallback report, including clean au
 import asyncio
 import json
 import math
+import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -1560,9 +1561,9 @@ def test_common_remediation_timeframes_are_exempt(horizon: str) -> None:
 
 
 def test_an_unusual_timeframe_is_still_checked() -> None:
-    with pytest.raises(AdvisorUnavailableError, match="120"):
+    with pytest.raises(AdvisorUnavailableError, match="121"):
         reconcile(
-            grounded_payload(action={"action": "Review every flagged payment within 120 days."}),
+            grounded_payload(action={"action": "Review every flagged payment within 121 days."}),
             ledger_context(),
         )
 
@@ -1820,3 +1821,123 @@ def test_one_decimal_figures_round_either_way_at_the_half() -> None:
     reconcile(grounded_payload(summary_text="A mean of 1,234.2 per invoice."), ctx)
     with pytest.raises(AdvisorUnavailableError):
         reconcile(grounded_payload(summary_text="A mean of 1,234.4 per invoice."), ctx)
+
+
+# --- Feature 006 (US2): numeral guard false positives --------------------------------------------
+# ledger_context(): exposure 143,000 on `amount`, outliers of 98,000 and 45,000, a Benford
+# analysis on `amount`; nothing in it is 2025, 2026, 15, 46,000 or 1,200,000.
+# threshold_context(): one -45,000 outlier; unlike ledger_context (5 of 11 is 45.45%) it has no
+# figure that rounds to 45 or 180.
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The fiscal 2025-2026 ledger shows 11 anomalies.",
+        "The fiscal year 2026 close shows 11 anomalies.",
+        "FY2025-2026 payables show 11 anomalies.",
+        "FY 2025-26 payables show 11 anomalies.",
+        "fy2026 payables show 11 anomalies.",
+        "Escalate the 5 HIGH findings to Tier 1B review.",
+        "Route them to Level 2M controls and Phase 1K sign-off.",
+        "See Section 4A and Appendix 2C for the controls.",
+    ],
+)
+def test_fiscal_years_and_structural_labels_are_not_figures(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Triage each CRITICAL finding within 15m.",
+        "Triage each CRITICAL finding within 15 minutes and close it within 45 days.",
+        "Re-test the controls at 45/180 days.",
+        "Review the queue at 30/60/90 days.",
+        "Close the remaining findings within 120 days.",
+        "Archive the evidence for 180 days and the ledger for 365 days.",
+    ],
+)
+def test_standard_remediation_horizons_with_a_time_unit_are_allowed(text: str) -> None:
+    report = reconcile(grounded_payload(action={"action": text}), ledger_context())
+
+    assert report.priority_remediation_actions[0].action == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Calculated exposure reaches 143 Thousand on amount.",
+        "Calculated exposure reaches $0.14 million on amount.",
+    ],
+)
+def test_spelled_out_magnitudes_of_audit_figures_are_allowed(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def test_a_spelled_out_thousand_is_scaled_before_it_is_checked() -> None:
+    text = "Row 214 carries a 45 thousand credit."
+
+    report = reconcile(grounded_payload(summary_text=text), threshold_context())
+
+    assert report.executive_summary == text
+
+
+def test_a_spelled_out_million_is_checked_at_its_written_precision() -> None:
+    ctx = ledger_context()
+    columns = list(ctx.summary.columns)
+    columns[2] = columns[2].model_copy(update={"max_value": 1_200_000.0})
+    ctx = with_columns(ctx, columns)
+    text = "The largest payment is $1.2 million."
+
+    report = reconcile(grounded_payload(summary_text=text), ctx)
+
+    assert report.executive_summary == text
+    with pytest.raises(AdvisorUnavailableError, match=re.escape("1.3 million")):
+        reconcile(grounded_payload(summary_text="The largest payment is $1.3 million."), ctx)
+
+
+@pytest.mark.parametrize("share", ["30.103%", "30.10%", "17.609%", "4.576%"])
+def test_exact_benford_shares_are_allowed_when_benford_ran(share: str) -> None:
+    text = f"Benford's law expects {share} of amounts to lead with this digit."
+
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def test_exact_benford_shares_are_checked_when_no_benford_analysis_ran() -> None:
+    ctx = context(summary([column("amount")], by_type={"OUTLIER_IQR": 2}))
+    text = "Benford's law expects 30.103% of amounts to lead with a 1."
+
+    with pytest.raises(AdvisorUnavailableError, match=re.escape("30.103")):
+        reconcile(grounded_payload(summary_text=text), ctx)
+
+
+@pytest.mark.parametrize(
+    ("text", "literal"),
+    [
+        ("Exposure could reach $2025 in the quarter.", "2025"),
+        ("The 2025 anomalies need review.", "2025"),
+        ("Exposure could reach $15m in the quarter.", "15m"),
+        ("Exposure could reach USD 15m in the quarter.", "15m"),
+        ("Exposure could reach 15M in the quarter.", "15M"),
+        ("Exposure could reach 25m in the quarter.", "25"),
+        ("Row 214 carries a 46 thousand credit.", "46 thousand"),
+        ("Exposure could reach 2.5 billion.", "2.5 billion"),
+        ("Each refund of $45 needs review.", "45"),
+        ("Each refund of $180 needs review.", "180"),
+        ("Review every flagged payment within 999 days.", "999"),
+        ("Escalate to Tier 1B review: exposure is $250,000.", "250,000"),
+        ("The fiscal 2026 exposure is $250,000.", "250,000"),
+    ],
+)
+def test_invented_figures_are_still_rejected_next_to_the_new_phrasing(
+    text: str, literal: str
+) -> None:
+    with pytest.raises(AdvisorUnavailableError, match=re.escape(repr(literal))):
+        reconcile(grounded_payload(summary_text=text), threshold_context())
