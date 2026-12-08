@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-08 (features 001–005, polish group 1 and the pt-BR UI are merged and in production; see §6). If this file disagrees with the code, the code and `specs/` win — then fix this file. Phase-by-phase history lives in git (`git log`, PRs #1–#25) and in each feature's `specs/` folder, not here.
+> Last synced: 2026-12-08 (features 001–005, polish group 1 and the pt-BR UI are merged and in production; feature 006 is signed off by `agy` on `feat/006-engine-and-tasks-hardening`, not merged yet; see §6). If this file disagrees with the code, the code and `specs/` win — then fix this file. Phase-by-phase history lives in git (`git log`, PRs #1–#25) and in each feature's `specs/` folder, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -43,7 +43,7 @@ Per-feature contract copies and the tests that police them:
 
 ## 5. Verification
 Backend (from `backend/`, with the repo-root `.venv`: `..\.venv\Scripts\python.exe -m <tool>`):
-- `pytest -v` (needs `docker compose up -d postgres`; ~80 s for ~2,480 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
+- `pytest -v` (needs `docker compose up -d postgres`; ~85 s for ~2,580 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
 - `ruff check .` · `ruff format --check .` · `mypy app tests`
 
 Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~466 tests) · `npm run test:e2e` (Playwright, see below).
@@ -55,7 +55,7 @@ E2E (`frontend/e2e/demo.spec.ts`): demo sign-in → Q3 sample audit (14 findings
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
 ## 6. Current State (2026-12-08)
-All work is on `main` and deployed. Dependabot #19 (`google-genai` 3.7) and #26 (`@types/node` 26) were closed unmerged on 2026-12-08 (see §8).
+Features 001–005 and the polish work are on `main` and deployed; feature 006 (15/15 tasks, signed off by `agy`; `domain.md` updated for the Benford monetary exemption) is on `feat/006-engine-and-tasks-hardening`, not merged yet. Dependabot #19 (`google-genai` 3.7) and #26 (`@types/node` 26) were closed unmerged on 2026-12-08 (see §8).
 
 | Feature | Spec folder | What it delivers | Key modules |
 | :--- | :--- | :--- | :--- |
@@ -66,6 +66,7 @@ All work is on `main` and deployed. Dependabot #19 (`google-genai` 3.7) and #26 
 | 005 Operational hardening | `005-operational-hardening-and-lifecycle` | hourly maintenance sweep, signed-URL export as JSON, bounded sync batch slot (429), four 002 hardening items, migration-safety gate | `maintenance_service`, `endpoints/maintenance` |
 | Polish group 1 (PR #7) | `docs/superpowers/*/2026-12-07-polish-group1*` | right-to-left `X-Forwarded-For` (`TRUSTED_PROXY_HOPS`), `AppError`, sweep log record, versioned sample ids, Dependabot, coverage floor, templated nginx CSP, OG tags, e2e job | `core/rate_limit`, `frontend/nginx.conf.template`, `scripts/nginxConf.ts`, `vite/siteMeta.ts` |
 | pt-BR UI (PR #7) | `docs/superpowers/*/2026-12-07-ui-pt-br*` | EN/PT switch, locale detection, localized formatting, error wording at render time | `frontend/src/i18n/*`, `LanguageSwitch`, `describeError` |
+| 006 Engine & tasks hardening (branch) | `006-engine-and-tasks-hardening` | Benford runs on monetary headers with entity/state tokens (`invoice_amount`, `amount_due`); numeral guard masks fiscal years, tier labels and standard horizons, scales spelled-out magnitudes, adds exact Benford shares, the batch clean count and the reconciled batch score; OIDC cert cache (max-age clamped 60–3600 s, one retry on rotation); named Cloud Tasks (`audit-job-{id}`, `batch-eval-{id}`, `AlreadyExists` = success) with `dispatch_deadline` 600 s; `cd.yml` deploys the API with `--timeout=600` | `statistical_engine`, `executive_report_service._prose_figures`, `batch_ground_truth_figures`, `task_dispatcher._CachedCertsRequest` |
 
 Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node v7, nginx 1.31…); #23 CI on PRs + push to `main` only, Dependabot limited to 2 PRs per ecosystem and pinned to the stack (no Python ≥ 3.13 image, Node image majors or TypeScript majors); #24 Dependabot also skips SQLAlchemy 2.1, React/react-dom/@types/react majors and jest-dom majors; #25 the Python group (FastAPI 0.165, ruff 0.17.6, …) plus the `format: binary` contract fix and the ruff lockstep test; #28 this file and `GEMINI.md` compacted, `agy`'s triage; Dependabot also skips `@types/node` majors (they follow the Node runtime: 22 in CI, 24 in the build image); `google-cloud-aiplatform` dropped (`agy`'s high item 1): the API image went from 1,055 MB to 832 MB, and `test_the_production_image_carries_no_vertex_ai_platform_sdk` keeps it out of `uv.lock`. The 004 `plan.md` / `research.md` / `quickstart.md` still name it (for `agy`).
 
@@ -124,11 +125,8 @@ Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node 
 - The frontend CSP is rendered from `VITE_API_BASE_URL`'s origin at Docker build time.
 
 ### Backlog triaged by `agy` (2026-12-08; source: `GEMINI.md` §6)
-Signed off: polish group 1 + pt-BR UI; the pt-BR audit terminology (achado, anomalia, exposição financeira, valor atípico, Lei de Benford, lote, sinalizado); idempotent `/logout` (in `specs/openapi.yaml`). None of the items below has a `tasks.md` yet: each needs a design/plan (user-directed) or tasks from `agy` before building.
-- **High (polish group 2)**:
-  1. Benford must never be suppressed for strong monetary tokens (amount, balance, total, value, price, cost, due, revenue, expense, debit, credit); suppress only real id/sequence tokens (`*_id`, `*_number`, `*_no`, `seq`…). Today `invoice_amount`, `amount_due`, `account_balance` are skipped.
-  2. Numeral guard: allow fiscal-year ranges (`2025-2026`), tiers (`Tier 1B`), time units (`15m`), the clean count `total - flagged` and the final reconciled batch score, without opening a path for invented money figures. Other known false positives: `45 thousand`, `30.103%`, `45/180 days`.
-  3. Cloud Tasks: cache Google's OIDC certs; explicit `dispatch_deadline` 600 s, with Cloud Run's timeout ≥ 600 s; optional deterministic task names (`audit-{job_id}`).
+Signed off: polish group 1 + pt-BR UI; the pt-BR audit terminology (achado, anomalia, exposição financeira, valor atípico, Lei de Benford, lote, sinalizado); idempotent `/logout` (in `specs/openapi.yaml`). The three High items (polish group 2) are built as feature 006. None of the items below has a `tasks.md` yet: each needs a design/plan (user-directed) or tasks from `agy` before building.
+- **Feature 006 trade-offs accepted by `agy` (2026-12-08)**: AC-2.6 supersedes ruling T026c for the reconciled batch score only (it is in [rules' score, 100]; the model's confidence still backs nothing); a lowercase `m` after a standard horizon (`120m`) is minutes, any other bare `25m` is checked as `25`; fixed `audit-job-`/`batch-eval-` task-id prefixes; the OIDC retry runs on any `ValueError` after a cache hit; a figure right after `word-` (`FY2026-250,000`) is read by no pattern (older parser gap).
 - **Medium**: benign structured refs (`=SUM(Table1[Amount])`) not CRITICAL; Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) count as missing in type inference; `row_index` = physical sheet row; session-expired notice on a refused renewal; `Retry-After` < 60 s shown in seconds; refresh-token `family_id` (expand-only migration) to revoke the family on replay.
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only and the 10-character date fallback for non-ISO timestamps.

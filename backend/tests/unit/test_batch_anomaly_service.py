@@ -8,6 +8,7 @@ T026a adds (6): every figure in the model's prose must be one of the batch's own
 else the deterministic assessment is returned. T026c narrows "the batch's own" to what the rules
 computed and the prompt showed (never the model's own scores, nor unflagged rows), follows the
 reconciled findings for counts, adds the derived rates and shares, and checks the model's flags.
+Feature 006 adds the clean count and the reconciled batch score (the one the response returns).
 """
 
 import ast
@@ -1144,9 +1145,10 @@ def test_the_allow_list_holds_the_batch_totals_and_scores() -> None:
     # total_transactions, volume, exposure, anomaly_count / candidates_shown, baseline score.
     for figure in (13.0, 184_960.25, 171_810.25, 1.0, 38.22):
         assert holds(before, figure), figure
-    # The model's own score (64.5) is never a figure: it could back any number in its prose.
+    # Feature 006 (AC-2.6): the reconciled score the response returns (the model's 64.5, above
+    # the rules' 38.22) is a figure once reconciled, never before.
     assert not holds(before, 64.5)
-    assert not holds(after, 64.5)
+    assert holds(after, 64.5)
 
 
 def test_the_allow_list_holds_severity_and_category_counts_and_shares() -> None:
@@ -1338,8 +1340,7 @@ UNVERIFIED_NARRATIVES = [
     pytest.param("The outlier is 171,810.99 USD.", "171,810.99", id="beyond-one-cent"),
     pytest.param("The review scores the batch 71.3.", "71.3", id="score"),
     pytest.param("Confidence is 88% after review.", "88", id="confidence"),
-    # The model's own batch score (64.5) and enriched confidence (0.91) back nothing.
-    pytest.param("The review raises the batch score to 64.5.", "64.5", id="model-score"),
+    # The model's enriched confidence (0.91) backs nothing.
     pytest.param("Confidence is 91% after review.", "91", id="model-confidence-percent"),
     pytest.param("Its confidence after review is 0.91.", "0.91", id="model-confidence"),
     # Rows the rules did not flag are not in the prompt: 1,200.00 is rows 4 and 9.
@@ -1359,17 +1360,11 @@ def test_an_unverified_figure_in_the_narrative_is_refused(narrative: str, litera
         reconcile(outlier_payload(narrative), outlier_batch())
 
 
-def test_the_model_cannot_back_a_figure_with_its_own_score_or_confidence() -> None:
-    # T026c: a score of 71.3 or a confidence of 0.37 must not make "71.3%" or "37%" pass.
-    scored = llm_payload(
-        outlier_enrichment(),
-        batch_risk_score=71.3,
-        summary_narrative="About 71.3% of the volume sits with one vendor.",
-    )
+def test_the_model_cannot_back_a_figure_with_its_own_confidence() -> None:
+    # T026c: a confidence of 0.37 must not make "37%" pass. (Feature 006 lets the reconciled
+    # batch score be quoted: it is what the response returns.)
     confident = outlier_payload("About 37% of the volume is unusual.", confidence_score=0.37)
 
-    with pytest.raises(AdvisorUnavailableError, match=unverified("71.3")):
-        reconcile(scored, outlier_batch())
     with pytest.raises(AdvisorUnavailableError, match=unverified("37")):
         reconcile(confident, outlier_batch())
 
@@ -1919,3 +1914,69 @@ def test_importing_the_service_loads_no_grpc_backed_sdk() -> None:
     )
 
     assert result.stdout.strip() == "[]"
+
+
+# --- Feature 006 (US2): clean count, reconciled score and the shared prose phrases ---------------
+# outlier_batch(): 13 transactions, 1 flagged (row 13), so 12 are clean; the rules score 38.22.
+
+
+def test_the_allow_list_holds_the_clean_transaction_count() -> None:
+    assert holds(ground_truth(outlier_batch()), 12.0)
+
+
+def test_a_narrative_quoting_the_clean_count_is_kept() -> None:
+    narrative = "12 of 13 transactions are clean; 1 was flagged."
+
+    assessment = reconcile(outlier_payload(narrative), outlier_batch())
+
+    assert assessment.summary_narrative == narrative
+
+
+def test_a_narrative_quoting_the_reconciled_score_the_model_raised_is_kept() -> None:
+    narrative = "The review raises the batch score to 64.5."
+
+    assessment = reconcile(outlier_payload(narrative), outlier_batch())
+
+    assert (assessment.batch_risk_score, assessment.summary_narrative) == (64.5, narrative)
+
+
+def test_a_score_the_model_set_below_the_rules_is_not_a_figure() -> None:
+    # The floor returns the rules' 38.22, so the model's 30.5 is quoted from nowhere.
+    payload = llm_payload(
+        outlier_enrichment(),
+        batch_risk_score=30.5,
+        summary_narrative="The review scores the batch 30.5.",
+    )
+
+    with pytest.raises(AdvisorUnavailableError, match=unverified("30.5")):
+        reconcile(payload, outlier_batch())
+
+
+@pytest.mark.parametrize(
+    "narrative",
+    [
+        "The fiscal 2025-2026 batch needs Tier 1B review.",
+        "Row 13 carries a 45 thousand payment; re-test it at 45/180 days.",
+    ],
+)
+def test_the_shared_prose_phrases_are_accepted_in_a_batch_narrative(narrative: str) -> None:
+    transactions = batch(TIGHT, tx(13, 45_000.0))
+
+    assessment = reconcile(outlier_payload(narrative), transactions)
+
+    assert assessment.summary_narrative == narrative
+
+
+@pytest.mark.parametrize(
+    ("narrative", "literal"),
+    [
+        ("Row 13 carries a 46 thousand payment.", "46 thousand"),
+        ("Exposure could reach $15m.", "15m"),
+        ("Each refund of $180 needs review.", "180"),
+    ],
+)
+def test_invented_figures_are_still_refused_in_a_batch_narrative(
+    narrative: str, literal: str
+) -> None:
+    with pytest.raises(AdvisorUnavailableError, match=unverified(literal)):
+        reconcile(outlier_payload(narrative), batch(TIGHT, tx(13, 45_000.0)))

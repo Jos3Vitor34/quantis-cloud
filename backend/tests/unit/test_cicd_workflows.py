@@ -386,6 +386,15 @@ def test_cd_deploys_both_services_as_untrafficked_tagged_candidates() -> None:
     assert '--image="$WEB_IMAGE"' in deploys[1]
 
 
+def test_cd_gives_the_api_a_request_timeout_as_long_as_the_cloud_tasks_deadline() -> None:
+    # Feature 006: Cloud Tasks waits CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS (600) for a worker
+    # request; Cloud Run must not cut it off first (its default is 300 s).
+    deploys = [c for c in job_commands(deploy_job()) if c.startswith("gcloud run deploy")]
+    api = next(command for command in deploys if command.split()[3] == "quantis-api")
+
+    assert "--timeout=600" in api.split()
+
+
 def test_cd_candidate_tag_is_derived_from_the_short_commit_sha() -> None:
     lines = job_commands(deploy_job())
 

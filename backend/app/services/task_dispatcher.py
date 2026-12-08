@@ -11,12 +11,18 @@ a background task, or a task for `/api/v1/internal/tasks/batch-evaluations/{batc
 
 import asyncio
 import logging
+import re
+import threading
+import time
 import uuid
+from collections.abc import Callable
 from functools import lru_cache
+from http import HTTPStatus
 from typing import Annotated, Any, Protocol, runtime_checkable
 
 from fastapi import BackgroundTasks, Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from google.api_core.exceptions import AlreadyExists
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
 from google.oauth2 import id_token
@@ -30,6 +36,11 @@ logger = logging.getLogger(__name__)
 
 TASK_PATH_TEMPLATE = "/api/v1/internal/tasks/audit-jobs/{job_id}"
 BATCH_TASK_PATH_TEMPLATE = "/api/v1/internal/tasks/batch-evaluations/{batch_id}"
+# Feature 006: one task per job or batch. Cloud Tasks refuses a second task of the same name
+# (ALREADY_EXISTS), which makes a repeated dispatch a no-op.
+TASK_ID_TEMPLATE = "audit-job-{job_id}"
+BATCH_TASK_ID_TEMPLATE = "batch-eval-{batch_id}"
+DEFAULT_DISPATCH_DEADLINE_SECONDS = 600
 
 
 @runtime_checkable
@@ -63,6 +74,9 @@ class CloudTasksDispatcher:
     The request is built as plain dicts, which the GAPIC client accepts: this keeps the
     `google.cloud.tasks_v2` import (and its gRPC extension) out of everything but the real
     client, which is created on first use.
+
+    Each task is named after its job or batch, and Cloud Tasks waits `dispatch_deadline_seconds`
+    for the worker before it retries (Feature 006).
     """
 
     def __init__(
@@ -72,6 +86,7 @@ class CloudTasksDispatcher:
         handler_url: str,
         service_account_email: str,
         audience: str,
+        dispatch_deadline_seconds: int = DEFAULT_DISPATCH_DEADLINE_SECONDS,
         client: Any = None,
     ) -> None:
         required = {
@@ -87,6 +102,7 @@ class CloudTasksDispatcher:
         self.handler_url = handler_url.rstrip("/")
         self.service_account_email = service_account_email
         self.audience = audience
+        self.dispatch_deadline_seconds = dispatch_deadline_seconds
         self._client = client
 
     async def dispatch_audit_job(
@@ -100,39 +116,60 @@ class CloudTasksDispatcher:
         await asyncio.to_thread(self._create_batch_task, batch_id)
 
     def _create_task(self, job_id: uuid.UUID) -> None:
-        self._enqueue(TASK_PATH_TEMPLATE.format(job_id=job_id))
+        self._enqueue(
+            TASK_PATH_TEMPLATE.format(job_id=job_id),
+            task_name=self._task_name(TASK_ID_TEMPLATE.format(job_id=job_id)),
+        )
         logger.info("Audit job %s enqueued on Cloud Tasks", job_id)
 
     def _create_batch_task(self, batch_id: uuid.UUID) -> None:
-        self._enqueue(BATCH_TASK_PATH_TEMPLATE.format(batch_id=batch_id))
+        self._enqueue(
+            BATCH_TASK_PATH_TEMPLATE.format(batch_id=batch_id),
+            task_name=self._task_name(BATCH_TASK_ID_TEMPLATE.format(batch_id=batch_id)),
+        )
         logger.info("Batch evaluation %s enqueued on Cloud Tasks", batch_id)
 
-    def _enqueue(self, path: str) -> None:
-        """Create one OIDC-authenticated HTTP POST task for a worker route of this API."""
+    def _task_name(self, task_id: str) -> str:
+        return f"{self.queue_path}/tasks/{task_id}"
+
+    def _enqueue(self, path: str, *, task_name: str) -> None:
+        """Create one named, OIDC-authenticated HTTP POST task for a worker route of this API.
+
+        A task of that name already there is success: the work is already queued (or done).
+        """
         if self._client is None:
             from google.cloud import tasks_v2
 
             self._client = tasks_v2.CloudTasksClient()
-        self._client.create_task(
-            request={
-                "parent": self.queue_path,
-                "task": {
-                    "http_request": {
-                        "http_method": "POST",
-                        "url": self.handler_url + path,
-                        "oidc_token": {
-                            "service_account_email": self.service_account_email,
-                            "audience": self.audience,
+        try:
+            self._client.create_task(
+                request={
+                    "parent": self.queue_path,
+                    "task": {
+                        "name": task_name,
+                        "dispatch_deadline": {"seconds": self.dispatch_deadline_seconds},
+                        "http_request": {
+                            "http_method": "POST",
+                            "url": self.handler_url + path,
+                            "oidc_token": {
+                                "service_account_email": self.service_account_email,
+                                "audience": self.audience,
+                            },
                         },
-                    }
-                },
-            }
-        )
+                    },
+                }
+            )
+        except AlreadyExists:
+            logger.info("Cloud Tasks task %s already exists; treating as idempotent", task_name)
 
 
 @lru_cache(maxsize=4)
 def _cloud_tasks_dispatcher(
-    queue_path: str, handler_url: str, service_account_email: str, audience: str
+    queue_path: str,
+    handler_url: str,
+    service_account_email: str,
+    audience: str,
+    dispatch_deadline_seconds: int,
 ) -> CloudTasksDispatcher:
     """One dispatcher, and so one Cloud Tasks client, per configuration."""
     return CloudTasksDispatcher(
@@ -140,6 +177,7 @@ def _cloud_tasks_dispatcher(
         handler_url=handler_url,
         service_account_email=service_account_email,
         audience=audience,
+        dispatch_deadline_seconds=dispatch_deadline_seconds,
     )
 
 
@@ -154,6 +192,7 @@ def get_task_dispatcher(settings: Settings) -> TaskDispatcher:
         settings.CLOUD_TASKS_HANDLER_URL,
         settings.CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL,
         settings.CLOUD_TASKS_OIDC_AUDIENCE,
+        settings.CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS,
     )
 
 
@@ -164,8 +203,76 @@ def get_task_dispatcher(settings: Settings) -> TaskDispatcher:
 oidc_bearer_scheme = HTTPBearer(auto_error=False, bearerFormat="JWT", scheme_name="BearerAuth")
 
 _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
-# One HTTP transport for Google's certificate fetches, reusing its connections.
-_CERTS_REQUEST = Request()
+
+# Feature 006: Google's certificate responses are kept for their `Cache-Control: max-age`,
+# clamped to [60, 3600] seconds (300 without one).
+CERTS_CACHE_DEFAULT_TTL_SECONDS = 300.0
+CERTS_CACHE_MIN_TTL_SECONDS = 60.0
+CERTS_CACHE_MAX_TTL_SECONDS = 3600.0
+_MAX_AGE = re.compile(r"(?:^|,)\s*max-age\s*=\s*(\d+)\s*(?:,|$)", re.IGNORECASE)
+
+
+def _cache_ttl(headers: Any) -> float:
+    cache_control = next(
+        (str(value) for name, value in dict(headers).items() if name.lower() == "cache-control"),
+        "",
+    )
+    match = _MAX_AGE.search(cache_control)
+    if match is None:
+        return CERTS_CACHE_DEFAULT_TTL_SECONDS
+    return min(max(float(match.group(1)), CERTS_CACHE_MIN_TTL_SECONDS), CERTS_CACHE_MAX_TTL_SECONDS)
+
+
+class _CachedCertsRequest:
+    """A `google.auth` transport that keeps successful GET responses (Google's certificates) in
+    memory until they expire, so most verifications make no network call.
+
+    Thread-safe: verifications run in worker threads. Whether the last call on this thread was
+    answered from the cache is kept per thread, for `_verify`'s retry.
+    """
+
+    def __init__(
+        self,
+        request: Callable[..., Any] | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._request: Callable[..., Any] = request if request is not None else Request()
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[float, Any]] = {}
+        self._local = threading.local()
+
+    def __call__(self, url: str, method: str = "GET", **kwargs: Any) -> Any:
+        self._local.hit = False
+        if method.upper() != "GET":
+            return self._request(url, method=method, **kwargs)
+        with self._lock:
+            entry = self._entries.get(url)
+        if entry is not None and self._clock() < entry[0]:
+            self._local.hit = True
+            return entry[1]
+        response = self._request(url, method=method, **kwargs)
+        if response.status == HTTPStatus.OK:
+            expires_at = self._clock() + _cache_ttl(response.headers)
+            with self._lock:
+                self._entries[url] = (expires_at, response)
+        return response
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def reset_hit(self) -> None:
+        self._local.hit = False
+
+    @property
+    def last_call_was_a_hit(self) -> bool:
+        return bool(getattr(self._local, "hit", False))
+
+
+# One cache, over one HTTP transport that reuses its connections.
+_CERTS_REQUEST = _CachedCertsRequest()
 
 
 def _rejected(detail: str) -> AppError:
@@ -173,10 +280,23 @@ def _rejected(detail: str) -> AppError:
 
 
 def _verify(token: str, audience: str) -> dict[str, Any]:
-    # Fetches (and checks against) Google's public certificates: blocking network I/O.
-    claims: dict[str, Any] = id_token.verify_oauth2_token(  # type: ignore[no-untyped-call]
-        token, _CERTS_REQUEST, audience=audience
-    )
+    """Check the token against Google's public certificates (blocking network I/O on a miss).
+
+    A token refused on cached certificates is checked once more on a fresh fetch: Google may
+    have rotated its keys since the certificates were cached.
+    """
+    _CERTS_REQUEST.reset_hit()
+    try:
+        claims: dict[str, Any] = id_token.verify_oauth2_token(  # type: ignore[no-untyped-call]
+            token, _CERTS_REQUEST, audience=audience
+        )
+    except ValueError:
+        if not _CERTS_REQUEST.last_call_was_a_hit:
+            raise
+        _CERTS_REQUEST.invalidate()
+        claims = id_token.verify_oauth2_token(  # type: ignore[no-untyped-call]
+            token, _CERTS_REQUEST, audience=audience
+        )
     return claims
 
 

@@ -1,7 +1,7 @@
 # Quantis Cloud — Canonical Domain Specification (`specs/domain.md`)
 
 **Status**: Active | **Single Source of Truth**: Domain Entities & Business Invariants  
-**Last Updated**: 2026-12-07 (Feature `005-operational-hardening-and-lifecycle` — Phase 1 Design & Contracts; Constitution v1.1.0)
+**Last Updated**: 2026-12-08 (Feature `006-engine-and-tasks-hardening` — Signed Off; Constitution v1.1.0)
 
 ---
 
@@ -129,7 +129,7 @@ Represents a single deterministic statistical or structural anomaly detected wit
 #### `Anomaly` Business Invariants
 1. **Deterministic Statistical Thresholds**:
    - `BENFORD_VIOLATION`: Evaluated on numeric columns with $\ge 30$ positive finite values ($x > 0$) across leading digits `1`–`9` ($df = 8$) that are NOT excluded as identifier/sequential columns:
-     - **Identifier & Arithmetic Sequence Suppression**: Numeric columns whose sanitized header tokens match identifier/temporal tokens (`IDENTIFIER_TOKENS` — including `voucher`, `check`, `seq`, and `line` — or `TEMPORAL_TOKENS`), OR whose positive values form an exact or near-exact arithmetic sequence (e.g., `1000, 1001, 1002...` where consecutive differences in row order are constant and non-zero, OR across sorted unique values with unique ratio $\ge 0.9$ where $\ge 95\%$ of consecutive steps equal the positive modal step), are marked `eligible = false` and `status = 'INSUFFICIENT_SAMPLE_SIZE'` (with `chi_square = None`, `p_value = None`, `conforms = None`) and MUST NOT emit `BENFORD_VIOLATION` anomalies.
+     - **Identifier & Arithmetic Sequence Suppression**: Numeric columns whose sanitized header tokens match identifier/temporal tokens (`IDENTIFIER_TOKENS` — including `voucher`, `check`, `seq`, and `line` — or `TEMPORAL_TOKENS`) **unless** the header is a monetary column (contains at least one token from `MONETARY_TOKENS` and zero tokens from `MONETARY_EXCLUSION_TOKENS`, e.g., `invoice_amount`, `amount_due`, `account_balance`, `posted_amount`, Feature 006), OR whose positive values form an exact or near-exact arithmetic sequence (e.g., `1000, 1001, 1002...` where consecutive differences in row order are constant and non-zero, OR across sorted unique values with unique ratio $\ge 0.9$ where $\ge 95\%$ of consecutive steps equal the positive modal step), are marked `eligible = false` and `status = 'INSUFFICIENT_SAMPLE_SIZE'` (with `chi_square = None`, `p_value = None`, `conforms = None`) and MUST NOT emit `BENFORD_VIOLATION` anomalies.
      - Eligible columns are flagged when $\chi^2 > 15.507313$ ($p < 0.05$).
    - `OUTLIER_IQR`: Evaluated on numeric columns with $\ge 4$ non-null values when $\text{IQR} > 0$; flagged when $x_i < Q_1 - 1.5 \times \text{IQR}$ or $x_i > Q_3 + 1.5 \times \text{IQR}$.
    - `OUTLIER_MODIFIED_ZSCORE`: Flagged when MAD-based $|M_i| = |0.6745 \times (x_i - \text{median}) / \text{MAD}| > 3.5$ (or standard $|Z_i| > 3.0$ fallback when $\text{MAD} == 0$ and $\sigma > 0$).
