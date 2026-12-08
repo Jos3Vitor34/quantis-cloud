@@ -44,5 +44,5 @@
 
 ## Phase 4: Verification & Handoff
 
-- [ ] T014 Run all backend verification gates from `backend/`: `pytest -v` (coverage `>= 93%`, including all contract parity tests untouched), `ruff check .`, `ruff format --check .`, and `mypy app tests`.
-- [ ] T015 Update `CLAUDE.md` §6 and §8 to record Feature 006 completion and prune the three resolved high-priority items, then report to the user for `agy` sign-off.
+- [x] T014 Run all backend verification gates from `backend/`: `pytest -v` (coverage `>= 93%`, including all contract parity tests untouched), `ruff check .`, `ruff format --check .`, and `mypy app tests`.
+- [x] T015 Update `CLAUDE.md` §6 and §8 to record Feature 006 completion and prune the three resolved high-priority items, then report to the user for `agy` sign-off.
