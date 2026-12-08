@@ -38,7 +38,7 @@
   - Real `tasks_v2.CreateTaskRequest` protobuf test (`test_real_create_task_request_protobuf_for_audit_and_batch`) parses both `name` and `dispatch_deadline` cleanly.
   - `google.api_core.exceptions.AlreadyExists` from `create_task` is logged at `INFO` and treated as idempotent success (no exception raised).
 - [x] T012 [US3] Update `CloudTasksDispatcher` and `get_task_dispatcher` in `backend/app/services/task_dispatcher.py` to pass `dispatch_deadline_seconds`, set deterministic task names, and handle `AlreadyExists` idempotently to turn T011 Green.
-- [ ] T013 [US3] Add a failing test in `backend/tests/unit/test_cicd_workflows.py` asserting that `.github/workflows/cd.yml` passes `--timeout=600` to `gcloud run deploy quantis-api`, then add `--timeout=600` to `.github/workflows/cd.yml` to turn it Green.
+- [x] T013 [US3] Add a failing test in `backend/tests/unit/test_cicd_workflows.py` asserting that `.github/workflows/cd.yml` passes `--timeout=600` to `gcloud run deploy quantis-api`, then add `--timeout=600` to `.github/workflows/cd.yml` to turn it Green.
 
 ---
 

@@ -114,6 +114,7 @@ jobs:
             --service-account="$API_RUNTIME_SERVICE_ACCOUNT" \
             --memory=1Gi \
             --cpu=1 \
+            --timeout=600 \
             --min-instances=0 \
             --max-instances=2 \
             --update-env-vars=ENV=production \
