@@ -83,5 +83,5 @@ All prose parsing lives in `backend/app/services/executive_report_service.py` (`
    - Update `backend/tests/unit/test_cicd_workflows.py` to assert `--timeout=600` is present on `quantis-api` deploy.
 
 ## Verification Strategy
-- Unit tests (DB-free): `test_audit_engine.py`, `test_executive_report_service.py`, `test_batch_anomaly_service.py`, `test_cloud_tasks_and_gcs.py`, `test_config.py`, `test_cicd_workflows.py`, `test_demo_seed.py`.
+- Unit tests (DB-free): `test_statistical_engine.py`, `test_executive_report_service.py`, `test_batch_anomaly_service.py`, `test_cloud_tasks_and_gcs.py`, `test_config.py`, `test_cicd_workflows.py`, `test_demo_seed.py`.
 - Full gates: `pytest -v` (coverage `>= 93%`), `ruff check .`, `ruff format --check .`, `mypy app tests`.
