@@ -502,7 +502,7 @@ async def test_the_cloud_dispatcher_calls_cloud_tasks_off_the_event_loop_thread(
     "missing", ["queue_path", "handler_url", "service_account_email", "audience"]
 )
 def test_the_cloud_dispatcher_needs_its_whole_configuration(missing: str) -> None:
-    values = {
+    values: dict[str, Any] = {
         "queue_path": QUEUE_PATH,
         "handler_url": HANDLER_URL,
         "service_account_email": INVOKER_EMAIL,
@@ -1250,7 +1250,7 @@ def test_the_dispatcher_takes_its_deadline_from_the_settings() -> None:
 async def test_a_task_that_already_exists_is_an_idempotent_success(
     dispatch: str, name: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    client = FakeTasksClient(error=AlreadyExists("Requested entity already exists"))
+    client = FakeTasksClient(error=AlreadyExists("Requested entity already exists"))  # type: ignore[no-untyped-call]
     caplog.set_level(logging.INFO, logger=task_dispatcher.__name__)
 
     await getattr(cloud_dispatcher(client), dispatch)(JOB_ID, BackgroundTasks())
@@ -1261,7 +1261,7 @@ async def test_a_task_that_already_exists_is_an_idempotent_success(
 
 
 async def test_other_cloud_tasks_errors_still_fail_the_dispatch() -> None:
-    client = FakeTasksClient(error=ServiceUnavailable("queue unavailable"))
+    client = FakeTasksClient(error=ServiceUnavailable("queue unavailable"))  # type: ignore[no-untyped-call]
 
     with pytest.raises(ServiceUnavailable):
         await cloud_dispatcher(client).dispatch_audit_job(JOB_ID, BackgroundTasks())

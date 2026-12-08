@@ -22,6 +22,7 @@ from typing import Annotated, Any, Protocol, runtime_checkable
 
 from fastapi import BackgroundTasks, Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from google.api_core.exceptions import AlreadyExists
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
 from google.oauth2 import id_token
@@ -35,6 +36,11 @@ logger = logging.getLogger(__name__)
 
 TASK_PATH_TEMPLATE = "/api/v1/internal/tasks/audit-jobs/{job_id}"
 BATCH_TASK_PATH_TEMPLATE = "/api/v1/internal/tasks/batch-evaluations/{batch_id}"
+# Feature 006: one task per job or batch. Cloud Tasks refuses a second task of the same name
+# (ALREADY_EXISTS), which makes a repeated dispatch a no-op.
+TASK_ID_TEMPLATE = "audit-job-{job_id}"
+BATCH_TASK_ID_TEMPLATE = "batch-eval-{batch_id}"
+DEFAULT_DISPATCH_DEADLINE_SECONDS = 600
 
 
 @runtime_checkable
@@ -68,6 +74,9 @@ class CloudTasksDispatcher:
     The request is built as plain dicts, which the GAPIC client accepts: this keeps the
     `google.cloud.tasks_v2` import (and its gRPC extension) out of everything but the real
     client, which is created on first use.
+
+    Each task is named after its job or batch, and Cloud Tasks waits `dispatch_deadline_seconds`
+    for the worker before it retries (Feature 006).
     """
 
     def __init__(
@@ -77,6 +86,7 @@ class CloudTasksDispatcher:
         handler_url: str,
         service_account_email: str,
         audience: str,
+        dispatch_deadline_seconds: int = DEFAULT_DISPATCH_DEADLINE_SECONDS,
         client: Any = None,
     ) -> None:
         required = {
@@ -92,6 +102,7 @@ class CloudTasksDispatcher:
         self.handler_url = handler_url.rstrip("/")
         self.service_account_email = service_account_email
         self.audience = audience
+        self.dispatch_deadline_seconds = dispatch_deadline_seconds
         self._client = client
 
     async def dispatch_audit_job(
@@ -105,39 +116,60 @@ class CloudTasksDispatcher:
         await asyncio.to_thread(self._create_batch_task, batch_id)
 
     def _create_task(self, job_id: uuid.UUID) -> None:
-        self._enqueue(TASK_PATH_TEMPLATE.format(job_id=job_id))
+        self._enqueue(
+            TASK_PATH_TEMPLATE.format(job_id=job_id),
+            task_name=self._task_name(TASK_ID_TEMPLATE.format(job_id=job_id)),
+        )
         logger.info("Audit job %s enqueued on Cloud Tasks", job_id)
 
     def _create_batch_task(self, batch_id: uuid.UUID) -> None:
-        self._enqueue(BATCH_TASK_PATH_TEMPLATE.format(batch_id=batch_id))
+        self._enqueue(
+            BATCH_TASK_PATH_TEMPLATE.format(batch_id=batch_id),
+            task_name=self._task_name(BATCH_TASK_ID_TEMPLATE.format(batch_id=batch_id)),
+        )
         logger.info("Batch evaluation %s enqueued on Cloud Tasks", batch_id)
 
-    def _enqueue(self, path: str) -> None:
-        """Create one OIDC-authenticated HTTP POST task for a worker route of this API."""
+    def _task_name(self, task_id: str) -> str:
+        return f"{self.queue_path}/tasks/{task_id}"
+
+    def _enqueue(self, path: str, *, task_name: str) -> None:
+        """Create one named, OIDC-authenticated HTTP POST task for a worker route of this API.
+
+        A task of that name already there is success: the work is already queued (or done).
+        """
         if self._client is None:
             from google.cloud import tasks_v2
 
             self._client = tasks_v2.CloudTasksClient()
-        self._client.create_task(
-            request={
-                "parent": self.queue_path,
-                "task": {
-                    "http_request": {
-                        "http_method": "POST",
-                        "url": self.handler_url + path,
-                        "oidc_token": {
-                            "service_account_email": self.service_account_email,
-                            "audience": self.audience,
+        try:
+            self._client.create_task(
+                request={
+                    "parent": self.queue_path,
+                    "task": {
+                        "name": task_name,
+                        "dispatch_deadline": {"seconds": self.dispatch_deadline_seconds},
+                        "http_request": {
+                            "http_method": "POST",
+                            "url": self.handler_url + path,
+                            "oidc_token": {
+                                "service_account_email": self.service_account_email,
+                                "audience": self.audience,
+                            },
                         },
-                    }
-                },
-            }
-        )
+                    },
+                }
+            )
+        except AlreadyExists:
+            logger.info("Cloud Tasks task %s already exists; treating as idempotent", task_name)
 
 
 @lru_cache(maxsize=4)
 def _cloud_tasks_dispatcher(
-    queue_path: str, handler_url: str, service_account_email: str, audience: str
+    queue_path: str,
+    handler_url: str,
+    service_account_email: str,
+    audience: str,
+    dispatch_deadline_seconds: int,
 ) -> CloudTasksDispatcher:
     """One dispatcher, and so one Cloud Tasks client, per configuration."""
     return CloudTasksDispatcher(
@@ -145,6 +177,7 @@ def _cloud_tasks_dispatcher(
         handler_url=handler_url,
         service_account_email=service_account_email,
         audience=audience,
+        dispatch_deadline_seconds=dispatch_deadline_seconds,
     )
 
 
@@ -159,6 +192,7 @@ def get_task_dispatcher(settings: Settings) -> TaskDispatcher:
         settings.CLOUD_TASKS_HANDLER_URL,
         settings.CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL,
         settings.CLOUD_TASKS_OIDC_AUDIENCE,
+        settings.CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS,
     )
 
 
