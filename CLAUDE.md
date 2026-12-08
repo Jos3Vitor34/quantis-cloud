@@ -55,7 +55,7 @@ E2E (`frontend/e2e/demo.spec.ts`): demo sign-in → Q3 sample audit (14 findings
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
 ## 6. Current State (2026-12-08)
-All work is on `main` (`220516f`) and deployed. Open PRs: Dependabot #19 (`google-genai` 1.75 → 3.7, a major) and #26 (`@types/node` 26).
+All work is on `main` and deployed. Dependabot #19 (`google-genai` 3.7) and #26 (`@types/node` 26) were closed unmerged on 2026-12-08 (see §8).
 
 | Feature | Spec folder | What it delivers | Key modules |
 | :--- | :--- | :--- | :--- |
@@ -67,7 +67,7 @@ All work is on `main` (`220516f`) and deployed. Open PRs: Dependabot #19 (`googl
 | Polish group 1 (PR #7) | `docs/superpowers/*/2026-12-07-polish-group1*` | right-to-left `X-Forwarded-For` (`TRUSTED_PROXY_HOPS`), `AppError`, sweep log record, versioned sample ids, Dependabot, coverage floor, templated nginx CSP, OG tags, e2e job | `core/rate_limit`, `frontend/nginx.conf.template`, `scripts/nginxConf.ts`, `vite/siteMeta.ts` |
 | pt-BR UI (PR #7) | `docs/superpowers/*/2026-12-07-ui-pt-br*` | EN/PT switch, locale detection, localized formatting, error wording at render time | `frontend/src/i18n/*`, `LanguageSwitch`, `describeError` |
 
-Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node v7, nginx 1.31…); #23 CI on PRs + push to `main` only, Dependabot limited to 2 PRs per ecosystem and pinned to the stack (no Python ≥ 3.13 image, Node image majors or TypeScript majors); #24 Dependabot also skips SQLAlchemy 2.1, React/react-dom/@types/react majors and jest-dom majors; #25 the Python group (FastAPI 0.165, ruff 0.17.6, …) plus the `format: binary` contract fix and the ruff lockstep test.
+Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node v7, nginx 1.31…); #23 CI on PRs + push to `main` only, Dependabot limited to 2 PRs per ecosystem and pinned to the stack (no Python ≥ 3.13 image, Node image majors or TypeScript majors); #24 Dependabot also skips SQLAlchemy 2.1, React/react-dom/@types/react majors and jest-dom majors; #25 the Python group (FastAPI 0.165, ruff 0.17.6, …) plus the `format: binary` contract fix and the ruff lockstep test; #28 this file and `GEMINI.md` compacted, `agy`'s triage; Dependabot also skips `@types/node` majors (they follow the Node runtime: 22 in CI, 24 in the build image).
 
 **Production** (GCP project `quantis-cloud-jvf`; API `https://quantis-api-23zbepah7a-uc.a.run.app`, repository variable `API_BASE_URL`):
 - `quantis-api` runs code defaults for Vertex AI: `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens, with `VERTEX_AI_ENABLED` set to true. Gemini 4 models get `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -134,6 +134,9 @@ Signed off: polish group 1 + pt-BR UI; the pt-BR audit terminology (achado, anom
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only and the 10-character date fallback for non-ISO timestamps.
 - Older `tasks.md` files still name `gemini-2.5-flash` (left as written, by the user's decision).
+
+### google-genai 3.x (for `agy`; Dependabot #19 closed on 2026-12-08)
+The backend stays on `google-genai` 1.75 (`<2`). 2.0.0 broke only the Interactions API, and 3.0.0's new default API version does not apply to `vertexai=True`. But 3.0.0 swaps the SDK's HTTP client for `httpx2`, and `_is_transient` (`executive_report_service.py`, shared by the batch advisor) retries only `httpx.TimeoutException`: a client-side timeout would skip the retry and fall back. The tests' fake client raises the old exception, so CI stays green. The upgrade needs a Red test with an `httpx2` timeout, the fix, and a live `scripts/vertex_smoke_test.py` run before merging.
 
 ## 9. Operational Guidelines
 1. **Docs first**: query Context7 (`resolve-library-id` → `query-docs`) before writing FastAPI, Pydantic, SQLAlchemy, React/TS/Tailwind or GCP code. If it is unavailable, say so and use official docs.

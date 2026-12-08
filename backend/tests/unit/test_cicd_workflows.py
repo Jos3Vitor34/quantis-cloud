@@ -535,6 +535,12 @@ def test_dependabot_keeps_the_stack_versions_the_constitution_names() -> None:
         "dependency-name": "typescript",
         "update-types": ["version-update:semver-major"],
     } in _dependabot_ignores("npm", "/frontend")
+    # Node's types follow the Node runtime (22 in CI, 24 in the Docker build), moved by hand with
+    # it: newer types would let tsc accept APIs the runtime does not have.
+    assert {
+        "dependency-name": "@types/node",
+        "update-types": ["version-update:semver-major"],
+    } in _dependabot_ignores("npm", "/frontend")
     # The backend stack is SQLAlchemy 2.0.
     assert {"dependency-name": "sqlalchemy", "versions": [">=2.1"]} in _dependabot_ignores(
         "uv", "/backend"
