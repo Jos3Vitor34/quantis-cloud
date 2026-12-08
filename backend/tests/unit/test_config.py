@@ -47,6 +47,7 @@ SETTINGS_ENV_VARS = (
     "CLOUD_TASKS_HANDLER_URL",
     "CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL",
     "CLOUD_TASKS_OIDC_AUDIENCE",
+    "CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS",
     "BATCH_EVALUATION_RATE_LIMIT_PER_HOUR",
     "STALE_AUDIT_JOB_TIMEOUT_MINUTES",
     "STALE_BATCH_EVALUATION_TIMEOUT_MINUTES",
@@ -521,6 +522,40 @@ def test_demo_session_ttl_cannot_exceed_the_one_hour_invariant() -> None:
 
     with pytest.raises(ValidationError, match="DEMO_SESSION_TTL_MINUTES"):
         make_settings(DEMO_SESSION_TTL_MINUTES=61)
+
+
+# --- Feature 006: the Cloud Tasks dispatch deadline (T007) -----------------------------------
+
+
+def test_cloud_tasks_dispatch_deadline_defaults_to_600_seconds() -> None:
+    deadline = make_settings().CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS
+
+    assert (deadline, type(deadline)) == (600, int)
+
+
+def test_cloud_tasks_dispatch_deadline_is_read_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS", "900")
+
+    assert make_settings().CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS == 900
+
+
+@pytest.mark.parametrize("value", [15, 1800])
+def test_cloud_tasks_dispatch_deadline_accepts_cloud_tasks_bounds(value: int) -> None:
+    settings = make_settings(CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS=value)
+
+    assert value == settings.CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS
+
+
+@pytest.mark.parametrize("value", [14, 0, -1, 1801])
+def test_cloud_tasks_dispatch_deadline_outside_cloud_tasks_bounds_is_rejected(value: int) -> None:
+    with pytest.raises(ValidationError, match="CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS"):
+        make_settings(CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS=value)
+
+
+def test_env_example_matches_the_cloud_tasks_dispatch_deadline_default() -> None:
+    assert env_example_values()["CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS"] == "600"
 
 
 # --- Audit hardening: secrets stay out of repr, .env.example stays complete -----------------
