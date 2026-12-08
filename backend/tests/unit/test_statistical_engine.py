@@ -22,7 +22,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Font
 from openpyxl.worksheet.formula import ArrayFormula
 
-from app.services import file_validator, statistical_engine
+from app.services import executive_report_service, file_validator, statistical_engine
 from app.services.file_validator import is_formula_injection
 from app.services.statistical_engine import (
     BENFORD_CRITICAL_VALUE,
@@ -1100,7 +1100,7 @@ def assert_benford_suppressed(outcome: AuditOutcome, sample_size: int) -> None:
 
 @pytest.mark.parametrize(
     "header",
-    ["invoice_id", "vendor_code", "Account No", "txn_number", "year", "period", "posted_amount"],
+    ["invoice_id", "vendor_code", "Account No", "txn_number", "year", "period", "posted"],
 )
 def test_identifier_and_temporal_columns_are_not_benford_eligible(header: str) -> None:
     outcome = audit(column_csv(header, benford_values(BENFORD_HIGH)))
@@ -1588,6 +1588,71 @@ def test_voucher_check_seq_and_line_columns_are_not_benford_eligible(header: str
 @pytest.mark.parametrize("header", ["voucher", "check", "seq", "line"])
 def test_the_new_identifier_tokens_are_identifier_tokens(header: str) -> None:
     assert header in statistical_engine.IDENTIFIER_TOKENS
+
+
+# Feature 006 (US1): a monetary header is Benford-tested even with an entity/state token in it.
+
+MONETARY_ENTITY_HEADERS = [
+    "invoice_amount",
+    "amount_due",
+    "account_balance",
+    "check_amount",
+    "voucher_total",
+    "transaction_amount",
+    "posted_amount",
+]
+
+
+@pytest.mark.parametrize("header", MONETARY_ENTITY_HEADERS)
+def test_monetary_columns_with_an_entity_or_state_token_are_benford_eligible(header: str) -> None:
+    [analysis] = audit(
+        column_csv(header, benford_values(BENFORD_HIGH))
+    ).metadata_summary.benford_analyses
+
+    assert analysis.eligible is True
+    assert analysis.status == "VIOLATION"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "invoice_id",
+        "invoice_number",
+        "account_no",
+        "due_date",
+        "amount_date",
+        "invoice_amount_id",
+        "payment_year",
+        "check_num",
+        "voucher",
+    ],
+)
+def test_identifier_and_temporal_headers_stay_benford_ineligible(header: str) -> None:
+    outcome = audit(column_csv(header, benford_values(BENFORD_HIGH)))
+
+    assert_benford_suppressed(outcome, 100)
+
+
+@pytest.mark.parametrize("header", ["invoice_amount", "amount_due"])
+def test_a_monetary_arithmetic_sequence_is_still_not_benford_eligible(header: str) -> None:
+    outcome = audit(column_csv(header, range(1000, 1100)))
+
+    assert_benford_suppressed(outcome, 100)
+
+
+def test_a_monetary_column_below_the_sample_size_is_still_not_benford_eligible() -> None:
+    values = benford_values(BENFORD_HIGH)[: statistical_engine.BENFORD_MIN_SAMPLE_SIZE - 1]
+    size = len(values)
+
+    assert_benford_suppressed(audit(column_csv("invoice_amount", values)), size)
+
+
+def test_the_monetary_token_sets_have_one_definition() -> None:
+    assert executive_report_service.MONETARY_TOKENS is statistical_engine.MONETARY_TOKENS
+    assert (
+        executive_report_service.MONETARY_EXCLUSION_TOKENS
+        is statistical_engine.MONETARY_EXCLUSION_TOKENS
+    )
 
 
 def shuffled(values: list[int]) -> list[int]:
