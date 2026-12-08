@@ -9,6 +9,7 @@ The GCS client and the Cloud Tasks client are injected fakes, and Google's ID to
 monkeypatched, so nothing here needs credentials or the network.
 """
 
+import json
 import threading
 import uuid
 from collections.abc import Iterator
@@ -39,6 +40,7 @@ from app.services.task_dispatcher import (
     CloudTasksDispatcher,
     LocalTaskDispatcher,
     TaskDispatcher,
+    _CachedCertsRequest,
     get_task_dispatcher,
     verify_cloud_tasks_oidc_token,
 )
@@ -966,3 +968,234 @@ async def test_real_create_task_request_protobuf_for_audit_and_batch() -> None:
         assert http_request.oidc_token.service_account_email == INVOKER_EMAIL
         assert http_request.oidc_token.audience == AUDIENCE
         assert http_request.body == b""  # the id travels in the path; the body is empty
+
+
+# --- Feature 006 (US3): Google's OIDC certificates are cached, with one retry on rotation -------
+
+CERTS_URL = "https://www.googleapis.com/oauth2/v1/certs"
+
+
+class FakeCertsResponse:
+    def __init__(self, keys: dict[str, str], *, status: int = 200, **headers: str) -> None:
+        self.status = status
+        self.headers = {name.replace("_", "-"): value for name, value in headers.items()}
+        self.data = json.dumps(keys).encode()
+
+
+class FakeCertsTransport:
+    """Google's certificate endpoint: answers each GET with the next queued response."""
+
+    def __init__(self, *responses: FakeCertsResponse) -> None:
+        self.responses = list(responses)
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, url: str, method: str = "GET", **kwargs: Any) -> FakeCertsResponse:
+        self.calls.append((url, method))
+        return self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def cached_certs(
+    *responses: FakeCertsResponse,
+) -> tuple[_CachedCertsRequest, FakeCertsTransport, FakeClock]:
+    transport, clock = FakeCertsTransport(*responses), FakeClock()
+    return _CachedCertsRequest(transport, clock=clock), transport, clock
+
+
+def certs(
+    keys: dict[str, str] | None = None, *, status: int = 200, max_age: str | None = "300"
+) -> FakeCertsResponse:
+    headers = {} if max_age is None else {"Cache_Control": f"public, max-age={max_age}"}
+    return FakeCertsResponse(keys or {"k1": "cert-1"}, status=status, **headers)
+
+
+def test_the_module_verifies_through_a_certificate_cache() -> None:
+    assert isinstance(task_dispatcher._CERTS_REQUEST, _CachedCertsRequest)
+
+
+def test_repeated_certificate_fetches_within_max_age_reach_google_once() -> None:
+    request, transport, clock = cached_certs(certs(max_age="300"))
+
+    first = request(CERTS_URL, method="GET")
+    clock.now += 299
+    second = request(CERTS_URL, method="GET")
+
+    assert first is second
+    assert transport.calls == [(CERTS_URL, "GET")]
+
+
+def test_an_expired_certificate_response_is_fetched_again() -> None:
+    request, transport, clock = cached_certs(certs(max_age="300"))
+
+    request(CERTS_URL, method="GET")
+    clock.now += 300
+    request(CERTS_URL, method="GET")
+
+    assert len(transport.calls) == 2
+
+
+@pytest.mark.parametrize(
+    ("max_age", "ttl"),
+    [
+        pytest.param("5", 60.0, id="clamped-up-to-60"),
+        pytest.param("86400", 3600.0, id="clamped-down-to-3600"),
+        pytest.param("1200", 1200.0, id="within-bounds"),
+        pytest.param(None, 300.0, id="absent-defaults-to-300"),
+        pytest.param("soon", 300.0, id="unparseable-defaults-to-300"),
+    ],
+)
+def test_the_cache_lifetime_is_max_age_clamped_to_60_and_3600_seconds(
+    max_age: str | None, ttl: float
+) -> None:
+    request, transport, clock = cached_certs(certs(max_age=max_age))
+
+    request(CERTS_URL, method="GET")
+    clock.now += ttl - 1
+    request(CERTS_URL, method="GET")
+    assert len(transport.calls) == 1
+    clock.now += 1
+    request(CERTS_URL, method="GET")
+    assert len(transport.calls) == 2
+
+
+def test_the_cache_control_header_is_read_case_insensitively() -> None:
+    response = FakeCertsResponse({"k1": "cert-1"}, cache_control="max-age=1200")
+    request, transport, clock = cached_certs(response)
+
+    request(CERTS_URL, method="GET")
+    clock.now += 1199
+    request(CERTS_URL, method="GET")
+
+    assert len(transport.calls) == 1
+
+
+def test_a_failed_certificate_fetch_is_not_cached() -> None:
+    request, transport, _ = cached_certs(certs(status=503), certs())
+
+    assert request(CERTS_URL, method="GET").status == 503
+    assert request(CERTS_URL, method="GET").status == 200
+    assert len(transport.calls) == 2
+
+
+def test_only_get_requests_are_cached() -> None:
+    request, transport, _ = cached_certs(certs())
+
+    request(CERTS_URL, method="POST")
+    request(CERTS_URL, method="POST")
+
+    assert transport.calls == [(CERTS_URL, "POST"), (CERTS_URL, "POST")]
+
+
+def test_invalidating_the_cache_forces_a_fresh_fetch() -> None:
+    request, transport, _ = cached_certs(certs())
+
+    request(CERTS_URL, method="GET")
+    request.invalidate()
+    request(CERTS_URL, method="GET")
+
+    assert len(transport.calls) == 2
+
+
+def test_concurrent_fetches_of_a_cached_response_reach_google_once() -> None:
+    request, transport, _ = cached_certs(certs())
+    request(CERTS_URL, method="GET")
+    results: list[Any] = []
+
+    workers = [
+        threading.Thread(target=lambda: results.append(request(CERTS_URL, method="GET")))
+        for _ in range(16)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+
+    assert len(results) == 16
+    assert len({id(result) for result in results}) == 1
+    assert len(transport.calls) == 1
+
+
+class KeyIdVerifier:
+    """`verify_oauth2_token` reduced to its certificate check: the token names its key id."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, token: str, request: Any, audience: str | None = None) -> Any:
+        self.calls += 1
+        keys = json.loads(request(CERTS_URL, method="GET").data)
+        if token not in keys:
+            raise ValueError(f"Certificate for key id {token} not found.")
+        return dict(VALID_CLAIMS)
+
+
+def install_certs(
+    monkeypatch: pytest.MonkeyPatch, *responses: FakeCertsResponse
+) -> tuple[FakeCertsTransport, KeyIdVerifier]:
+    request, transport, _ = cached_certs(*responses)
+    monkeypatch.setattr(task_dispatcher, "_CERTS_REQUEST", request)
+    verifier = KeyIdVerifier()
+    monkeypatch.setattr(id_token, "verify_oauth2_token", verifier)
+    return transport, verifier
+
+
+@pytest.mark.usefixtures("oidc_settings")
+async def test_verifications_within_max_age_fetch_the_certificates_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, verifier = install_certs(monkeypatch, certs({"k1": "cert-1"}))
+
+    for _ in range(3):
+        await verify_cloud_tasks_oidc_token(bearer("k1"))
+
+    assert (verifier.calls, len(transport.calls)) == (3, 1)
+
+
+@pytest.mark.usefixtures("oidc_settings")
+async def test_a_rotated_key_refetches_the_certificates_once_and_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, verifier = install_certs(
+        monkeypatch, certs({"k1": "cert-1"}), certs({"k1": "cert-1", "k2": "cert-2"})
+    )
+    await verify_cloud_tasks_oidc_token(bearer("k1"))
+
+    claims = await verify_cloud_tasks_oidc_token(bearer("k2"))
+
+    assert claims["email"] == INVOKER_EMAIL
+    # k1 (fetch), then k2: refused on the cached keys, invalidated, accepted on a fresh fetch.
+    assert (verifier.calls, len(transport.calls)) == (3, 2)
+
+
+@pytest.mark.usefixtures("oidc_settings")
+async def test_a_token_refused_on_fresh_certificates_too_is_rejected_after_one_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, verifier = install_certs(monkeypatch, certs({"k1": "cert-1"}))
+    await verify_cloud_tasks_oidc_token(bearer("k1"))
+
+    with pytest.raises(AppError) as excinfo:
+        await verify_cloud_tasks_oidc_token(bearer("forged"))
+
+    assert_rejected(excinfo)
+    assert (verifier.calls, len(transport.calls)) == (3, 2)
+
+
+@pytest.mark.usefixtures("oidc_settings")
+async def test_a_token_refused_on_freshly_fetched_certificates_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, verifier = install_certs(monkeypatch, certs({"k1": "cert-1"}))
+
+    with pytest.raises(AppError) as excinfo:
+        await verify_cloud_tasks_oidc_token(bearer("forged"))
+
+    assert_rejected(excinfo)
+    assert (verifier.calls, len(transport.calls)) == (1, 1)
