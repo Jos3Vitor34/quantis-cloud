@@ -10,6 +10,7 @@ monkeypatched, so nothing here needs credentials or the network.
 """
 
 import json
+import logging
 import threading
 import uuid
 from collections.abc import Iterator
@@ -20,7 +21,7 @@ from typing import Any
 import pytest
 from fastapi import BackgroundTasks
 from fastapi.security import HTTPAuthorizationCredentials
-from google.api_core.exceptions import NotFound, ServiceUnavailable
+from google.api_core.exceptions import AlreadyExists, NotFound, ServiceUnavailable
 from google.auth import exceptions as google_auth_exceptions
 from google.auth.credentials import Signing
 from google.oauth2 import id_token
@@ -406,23 +407,27 @@ def test_the_gcs_client_is_created_lazily() -> None:
 
 
 class FakeTasksClient:
-    def __init__(self) -> None:
+    def __init__(self, error: Exception | None = None) -> None:
         self.requests: list[dict[str, Any]] = []
         self.threads: list[int] = []
+        self.error = error
 
     def create_task(self, request: dict[str, Any]) -> object:
         self.threads.append(threading.get_ident())
         self.requests.append(request)
+        if self.error is not None:
+            raise self.error
         return object()
 
 
-def cloud_dispatcher(client: FakeTasksClient, handler_url: str = HANDLER_URL) -> Any:
+def cloud_dispatcher(client: FakeTasksClient, handler_url: str = HANDLER_URL, **kwargs: Any) -> Any:
     return CloudTasksDispatcher(
         queue_path=QUEUE_PATH,
         handler_url=handler_url,
         service_account_email=INVOKER_EMAIL,
         audience=AUDIENCE,
         client=client,
+        **kwargs,
     )
 
 
@@ -460,6 +465,8 @@ async def test_the_cloud_dispatcher_enqueues_an_oidc_http_task_for_the_worker_en
         {
             "parent": QUEUE_PATH,
             "task": {
+                "name": f"{QUEUE_PATH}/tasks/audit-job-{JOB_ID}",
+                "dispatch_deadline": {"seconds": 600},
                 "http_request": {
                     "http_method": "POST",
                     "url": f"{HANDLER_URL}/api/v1/internal/tasks/audit-jobs/{JOB_ID}",
@@ -467,7 +474,7 @@ async def test_the_cloud_dispatcher_enqueues_an_oidc_http_task_for_the_worker_en
                         "service_account_email": INVOKER_EMAIL,
                         "audience": AUDIENCE,
                     },
-                }
+                },
             },
         }
     ]
@@ -881,6 +888,8 @@ async def test_the_cloud_dispatcher_enqueues_an_oidc_http_task_for_the_batch_wor
         {
             "parent": QUEUE_PATH,
             "task": {
+                "name": f"{QUEUE_PATH}/tasks/batch-eval-{BATCH_ID}",
+                "dispatch_deadline": {"seconds": 600},
                 "http_request": {
                     "http_method": "POST",
                     "url": f"{HANDLER_URL}/api/v1/internal/tasks/batch-evaluations/{BATCH_ID}",
@@ -888,7 +897,7 @@ async def test_the_cloud_dispatcher_enqueues_an_oidc_http_task_for_the_batch_wor
                         "service_account_email": INVOKER_EMAIL,
                         "audience": AUDIENCE,
                     },
-                }
+                },
             },
         }
     ]
@@ -968,6 +977,12 @@ async def test_real_create_task_request_protobuf_for_audit_and_batch() -> None:
         assert http_request.oidc_token.service_account_email == INVOKER_EMAIL
         assert http_request.oidc_token.audience == AUDIENCE
         assert http_request.body == b""  # the id travels in the path; the body is empty
+        # Feature 006: a deterministic name and an explicit dispatch deadline.
+        assert request.task.dispatch_deadline == timedelta(seconds=600)
+    assert [tasks_v2.CreateTaskRequest(payload).task.name for payload in client.requests] == [
+        f"{QUEUE_PATH}/tasks/audit-job-{JOB_ID}",
+        f"{QUEUE_PATH}/tasks/batch-eval-{BATCH_ID}",
+    ]
 
 
 # --- Feature 006 (US3): Google's OIDC certificates are cached, with one retry on rotation -------
@@ -1199,3 +1214,54 @@ async def test_a_token_refused_on_freshly_fetched_certificates_is_not_retried(
 
     assert_rejected(excinfo)
     assert (verifier.calls, len(transport.calls)) == (1, 1)
+
+
+# --- Feature 006 (US3): deterministic task names, dispatch deadline, idempotent AlreadyExists ---
+
+
+async def test_the_dispatch_deadline_is_the_configured_one() -> None:
+    client = FakeTasksClient()
+    dispatcher = cloud_dispatcher(client, dispatch_deadline_seconds=900)
+
+    await dispatcher.dispatch_audit_job(JOB_ID, BackgroundTasks())
+    await dispatcher.dispatch_batch_evaluation(BATCH_ID, BackgroundTasks())
+
+    deadlines = [request["task"]["dispatch_deadline"] for request in client.requests]
+    assert deadlines == [{"seconds": 900}, {"seconds": 900}]
+
+
+def test_the_dispatcher_takes_its_deadline_from_the_settings() -> None:
+    dispatcher = get_task_dispatcher(cloud_settings(CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS=900))
+
+    assert isinstance(dispatcher, CloudTasksDispatcher)
+    assert dispatcher.dispatch_deadline_seconds == 900
+    default = get_task_dispatcher(cloud_settings())
+    assert isinstance(default, CloudTasksDispatcher)
+    assert default.dispatch_deadline_seconds == 600
+
+
+@pytest.mark.parametrize(
+    ("dispatch", "name"),
+    [
+        pytest.param("dispatch_audit_job", f"audit-job-{JOB_ID}", id="audit"),
+        pytest.param("dispatch_batch_evaluation", f"batch-eval-{JOB_ID}", id="batch"),
+    ],
+)
+async def test_a_task_that_already_exists_is_an_idempotent_success(
+    dispatch: str, name: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = FakeTasksClient(error=AlreadyExists("Requested entity already exists"))
+    caplog.set_level(logging.INFO, logger=task_dispatcher.__name__)
+
+    await getattr(cloud_dispatcher(client), dispatch)(JOB_ID, BackgroundTasks())
+
+    [record] = [r for r in caplog.records if "already exists" in r.getMessage()]
+    assert record.levelno == logging.INFO
+    assert f"{QUEUE_PATH}/tasks/{name}" in record.getMessage()
+
+
+async def test_other_cloud_tasks_errors_still_fail_the_dispatch() -> None:
+    client = FakeTasksClient(error=ServiceUnavailable("queue unavailable"))
+
+    with pytest.raises(ServiceUnavailable):
+        await cloud_dispatcher(client).dispatch_audit_job(JOB_ID, BackgroundTasks())
