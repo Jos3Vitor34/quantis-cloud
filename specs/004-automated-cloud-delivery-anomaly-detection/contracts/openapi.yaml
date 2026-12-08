@@ -220,9 +220,11 @@ paths:
         - auth
       summary: Revoke an active refresh token to terminate the session
       description: >-
-        Accepts the active `refresh_token` in the JSON request body and marks its
+        Accepts a `refresh_token` in the JSON request body and marks its
         database record as revoked (`revoked_at = now()`), preventing any future
-        session renewals with that token.
+        session renewals with that token. This operation is idempotent: if the
+        token is already revoked, it returns `200 OK` and preserves the original
+        `revoked_at` timestamp. Only an unrecognized token returns `401`.
       operationId: logoutSession
       requestBody:
         required: true
@@ -232,7 +234,7 @@ paths:
               $ref: "#/components/schemas/LogoutRequest"
       responses:
         "200":
-          description: Refresh token revoked and session logged out.
+          description: Refresh token revoked (or already revoked) and session logged out.
           content:
             application/json:
               schema:
