@@ -1185,7 +1185,7 @@ def test_the_allow_list_holds_the_batch_statistics(statistic: str, value: float)
     assert holds(ground_truth(spread_batch()), value), statistic
 
 
-# CLAUDE.md section 8, Ruling 1, item 3.
+# agy's Ruling 1, item 3 (the rule thresholds; specs/004-*/tasks.md, T026a).
 RULED_CONSTANTS = (
     3.5,
     7.0,
