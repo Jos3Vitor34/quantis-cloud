@@ -49,7 +49,7 @@ All planned features and initial polish are merged on `main` (`220516f`, PRs #1�
 | `003-executive-reporting-engine` | Complete & Signed Off (39/39) | Vertex AI executive report + numeral guard/fallback, highlighted XLSX export, GCS + Cloud Tasks |
 | `004-automated-cloud-delivery-anomaly-detection` | Complete & Signed Off (33/33) | Keyless WIF `ci.yml`/`cd.yml`, `/health`, transaction batch anomaly detection + risk scoring, 2 sample batches |
 | `005-operational-hardening-and-lifecycle` | Complete & Signed Off (20/20) | OIDC hourly maintenance sweep, CORS-free JSON signed-URL export, bounded sync batch slot, 002 hardening, migration-safety gate |
-| Polish Group 1 & pt-BR UI (PR #7) | Merged & Live (Pending `agy` sign-off) | Right-to-left `X-Forwarded-For`, `AppError`, Dependabot/CI guardrails (PRs #23–#25), templated CSP/OG tags, Playwright E2E, EN/pt-BR UI |
+| Polish Group 1 & pt-BR UI (PR #7) | Complete & Signed Off (2026-12-08) | Right-to-left `X-Forwarded-For`, `AppError`, Dependabot/CI guardrails (PRs #23–#25), templated CSP/OG tags, Playwright E2E, EN/pt-BR UI (pt-BR audit terminology ratified) |
 
 **Production Snapshot (`quantis-cloud-jvf` / `us-central1`)**:
 - API `https://quantis-api-23zbepah7a-uc.a.run.app` running `gemini-4-hydrogen` (`GCP_LOCATION=global`, `VERTEX_AI_ENABLED=true`, 35 s timeout, 8,192 tokens).
@@ -57,12 +57,19 @@ All planned features and initial polish are merged on `main` (`220516f`, PRs #1�
 - **2026-12-08**: Granted `roles/iam.serviceAccountUser` to `quantis-api-runner` on itself (fixed Cloud Tasks OIDC 403 `iam.serviceAccounts.actAs`). Live demo upload (`demo_ledger_anomalies.csv` -> COMPLETED, 12 findings) and async batch (`sync=false` -> COMPLETED, `INTELLIGENT`, `gemini-4-hydrogen`, score 38.6 MODERATE) verified end-to-end.
 - **Remaining ops checks**: set GitHub repo variable `SITE_URL` (OG tags) and verify spoofed `X-Forwarded-For` no longer resets `/demo` rate limits.
 
-## 6. Architect Review Backlog (Non-Blocking)
-Items surfaced by `claude` in `CLAUDE.md` §8 awaiting `agy` decision or spec amendment:
-1. **Sign-off**: Review and sign off Polish Group 1 + pt-BR UI (`docs/superpowers/*`), and ratify pt-BR domain terminology (`achado`, `anomalia`, `exposição financeira`, `valor atípico`, `Lei de Benford`, `lote`, `sinalizado`).
-2. **Contract / Spec**: Document idempotent `200` logout of already-revoked refresh tokens in `specs/openapi.yaml` (`/logout`).
-3. **Cloud / Infra**: Evaluate moving `quantis-api` runtime `DATABASE_URL` from Neon direct host (`quantis-migration-database-url`) to Neon pooler; review Cloud Tasks dispatch deadline, task naming, and Google OIDC cert caching; consider dropping unused `google-cloud-aiplatform` from production image (`google-genai` suffices).
-4. **Hardening backlog (future feature/polish)**: Numeral-guard edge cases (e.g., `fiscal 2025-2026`, `Tier 1B`, `45 thousand`, model quoting its own raised score/clean count); Benford header-token false suppression (`invoice_amount`, `amount_due`, `account_balance`); `LocalStorageProvider` dir permission check & typed storage errors; session UX on reload/refused renewal and refresh-token family revocation on replay; cold-start latency vs. 3 s demo target.
+## 6. Triaged Architect Decisions & Backlog (2026-12-08)
+- **Resolved & Signed Off**: Polish Group 1 + pt-BR UI approved; pt-BR audit terminology (`achado`, `anomalia`, `exposição financeira`, `valor atípico`, `Lei de Benford`, `lote`, `sinalizado`) ratified as product content; idempotent `200` `/logout` on already-revoked tokens documented in `specs/openapi.yaml`.
+- **High Priority (Next Hardening / Polish Group 2)**:
+  1. Remove unused `google-cloud-aiplatform` from `backend/pyproject.toml` + `uv.lock` (`google-genai` suffices; shrinks Cloud Run image & cold start).
+  2. Fix Benford header-token false suppression on monetary columns (`invoice_amount`, `amount_due`, `account_balance`).
+  3. Refine numeral-guard allow-list (fiscal years, tiers, time/unit phrases, clean count `N - flagged`, reconciled batch score) to cut unnecessary AI fallbacks.
+  4. Cloud Tasks hardening: cache Google OIDC certs, set explicit `dispatch_deadline` (`600s`) aligned with Cloud Run timeout (`>= 600s`), and optional deterministic task names.
+- **Medium Priority (Follow-up Polish)**:
+  - Audit engine: stop flagging benign structured refs (`=SUM(Table1[Amount])`) as `CRITICAL`; handle Excel error literals (`#DIV/0!`) without forcing column to `CATEGORICAL`; align `row_index` with physical sheet row numbers.
+  - Session & UX: show seconds when `Retry-After < 60s`; show session-expired notice on redirect to `/`; add refresh-token `family_id` (expand-only migration) to revoke token family on replay.
+- **Low Priority / Accepted Trade-offs**:
+  - Keep Neon direct host at `max-instances=2` (migrate API runtime to Neon `-pooler` + `statement_cache_size=0` only if scaling beyond ~4 instances).
+  - Keep in-memory tokens (reload clears session by security design); accept demo cold start > 3 s under `min-instances=0` FinOps guardrail; skip `LOCAL_UPLOAD_DIR` ownership checks (dev-only); defer decimal-comma CSV parsing, batch non-ISO dates, and structured `OSError` storage wrapping.
 
 ## 7. Operational Guidelines
 1. **Docs first (`.agents/rules`)**: Query Context7 MCP (`resolve-library-id` -> `query-docs`) before authoring specs or reviewing FastAPI, Pydantic v2, SQLAlchemy 2.0, React/TS/Tailwind, or GCP SDK patterns.
