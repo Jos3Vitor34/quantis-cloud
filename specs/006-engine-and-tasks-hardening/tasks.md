@@ -28,11 +28,11 @@
 
 - [x] T007 [US3] Write failing unit tests in `backend/tests/unit/test_config.py` for `CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS` (default `600`, valid range `15..1800`, rejects `< 15` and `> 1800`).
 - [x] T008 [US3] Add `CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS: int = Field(600, ge=15, le=1800)` to `backend/app/core/config.py` and document it in `.env.example` to turn T007 Green.
-- [ ] T009 [US3] Write failing unit tests in `backend/tests/unit/test_cloud_tasks_and_gcs.py` for `_CachedCertsRequest` and `_verify`:
+- [x] T009 [US3] Write failing unit tests in `backend/tests/unit/test_cloud_tasks_and_gcs.py` for `_CachedCertsRequest` and `_verify`:
   - Repeated `GET` calls within `Cache-Control: max-age` invoke the underlying transport once.
   - Expired cache entries trigger a fresh fetch; `max-age` is clamped to `[60, 3600]` seconds (default `300s` when absent); non-200 responses are not cached.
   - A `ValueError` from `id_token.verify_oauth2_token` on a cached response invalidates the cache once and retries with a fresh fetch (succeeding when rotated keys match, still returning `401` when genuinely invalid).
-- [ ] T010 [US3] Implement thread-safe `_CachedCertsRequest` and single cache-invalidation retry in `backend/app/services/task_dispatcher.py` to turn T009 Green.
+- [x] T010 [US3] Implement thread-safe `_CachedCertsRequest` and single cache-invalidation retry in `backend/app/services/task_dispatcher.py` to turn T009 Green.
 - [ ] T011 [US3] Write failing unit tests in `backend/tests/unit/test_cloud_tasks_and_gcs.py` verifying:
   - `CloudTasksDispatcher` sets `"name": f"{queue_path}/tasks/audit-job-{job_id}"` (audit) and `f"{queue_path}/tasks/batch-eval-{batch_id}"` (batch) plus `"dispatch_deadline": {"seconds": dispatch_deadline_seconds}`.
   - Real `tasks_v2.CreateTaskRequest` protobuf test (`test_real_create_task_request_protobuf_for_audit_and_batch`) parses both `name` and `dispatch_deadline` cleanly.

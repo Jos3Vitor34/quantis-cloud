@@ -11,8 +11,13 @@ a background task, or a task for `/api/v1/internal/tasks/batch-evaluations/{batc
 
 import asyncio
 import logging
+import re
+import threading
+import time
 import uuid
+from collections.abc import Callable
 from functools import lru_cache
+from http import HTTPStatus
 from typing import Annotated, Any, Protocol, runtime_checkable
 
 from fastapi import BackgroundTasks, Depends
@@ -164,8 +169,76 @@ def get_task_dispatcher(settings: Settings) -> TaskDispatcher:
 oidc_bearer_scheme = HTTPBearer(auto_error=False, bearerFormat="JWT", scheme_name="BearerAuth")
 
 _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
-# One HTTP transport for Google's certificate fetches, reusing its connections.
-_CERTS_REQUEST = Request()
+
+# Feature 006: Google's certificate responses are kept for their `Cache-Control: max-age`,
+# clamped to [60, 3600] seconds (300 without one).
+CERTS_CACHE_DEFAULT_TTL_SECONDS = 300.0
+CERTS_CACHE_MIN_TTL_SECONDS = 60.0
+CERTS_CACHE_MAX_TTL_SECONDS = 3600.0
+_MAX_AGE = re.compile(r"(?:^|,)\s*max-age\s*=\s*(\d+)\s*(?:,|$)", re.IGNORECASE)
+
+
+def _cache_ttl(headers: Any) -> float:
+    cache_control = next(
+        (str(value) for name, value in dict(headers).items() if name.lower() == "cache-control"),
+        "",
+    )
+    match = _MAX_AGE.search(cache_control)
+    if match is None:
+        return CERTS_CACHE_DEFAULT_TTL_SECONDS
+    return min(max(float(match.group(1)), CERTS_CACHE_MIN_TTL_SECONDS), CERTS_CACHE_MAX_TTL_SECONDS)
+
+
+class _CachedCertsRequest:
+    """A `google.auth` transport that keeps successful GET responses (Google's certificates) in
+    memory until they expire, so most verifications make no network call.
+
+    Thread-safe: verifications run in worker threads. Whether the last call on this thread was
+    answered from the cache is kept per thread, for `_verify`'s retry.
+    """
+
+    def __init__(
+        self,
+        request: Callable[..., Any] | None = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._request: Callable[..., Any] = request if request is not None else Request()
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[float, Any]] = {}
+        self._local = threading.local()
+
+    def __call__(self, url: str, method: str = "GET", **kwargs: Any) -> Any:
+        self._local.hit = False
+        if method.upper() != "GET":
+            return self._request(url, method=method, **kwargs)
+        with self._lock:
+            entry = self._entries.get(url)
+        if entry is not None and self._clock() < entry[0]:
+            self._local.hit = True
+            return entry[1]
+        response = self._request(url, method=method, **kwargs)
+        if response.status == HTTPStatus.OK:
+            expires_at = self._clock() + _cache_ttl(response.headers)
+            with self._lock:
+                self._entries[url] = (expires_at, response)
+        return response
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+    def reset_hit(self) -> None:
+        self._local.hit = False
+
+    @property
+    def last_call_was_a_hit(self) -> bool:
+        return bool(getattr(self._local, "hit", False))
+
+
+# One cache, over one HTTP transport that reuses its connections.
+_CERTS_REQUEST = _CachedCertsRequest()
 
 
 def _rejected(detail: str) -> AppError:
@@ -173,10 +246,23 @@ def _rejected(detail: str) -> AppError:
 
 
 def _verify(token: str, audience: str) -> dict[str, Any]:
-    # Fetches (and checks against) Google's public certificates: blocking network I/O.
-    claims: dict[str, Any] = id_token.verify_oauth2_token(  # type: ignore[no-untyped-call]
-        token, _CERTS_REQUEST, audience=audience
-    )
+    """Check the token against Google's public certificates (blocking network I/O on a miss).
+
+    A token refused on cached certificates is checked once more on a fresh fetch: Google may
+    have rotated its keys since the certificates were cached.
+    """
+    _CERTS_REQUEST.reset_hit()
+    try:
+        claims: dict[str, Any] = id_token.verify_oauth2_token(  # type: ignore[no-untyped-call]
+            token, _CERTS_REQUEST, audience=audience
+        )
+    except ValueError:
+        if not _CERTS_REQUEST.last_call_was_a_hit:
+            raise
+        _CERTS_REQUEST.invalidate()
+        claims = id_token.verify_oauth2_token(  # type: ignore[no-untyped-call]
+            token, _CERTS_REQUEST, audience=audience
+        )
     return claims
 
 
