@@ -12,7 +12,7 @@
 ## 2. Sources of Truth
 | What | Where |
 | :--- | :--- |
-| Governance | `.specify/memory/constitution.md` (v1.0.0) |
+| Governance | `.specify/memory/constitution.md` (v1.1.0) |
 | Domain invariants | `specs/domain.md` |
 | API contract (canonical) | `specs/openapi.yaml` — 19 operations, 17 error codes |
 | Feature design docs | `specs/00N-*/{spec,plan,research,data-model,quickstart}.md`, `tasks.md`, `contracts/openapi.yaml` |
@@ -73,13 +73,13 @@ Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node 
 - `quantis-api` runs code defaults for Vertex AI: `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens, with `VERTEX_AI_ENABLED` set to true. Gemini 4 models get `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
 - Cloud Scheduler `quantis-maintenance-sweep` (`0 * * * *`, OIDC as `quantis-api-runner@quantis-cloud-jvf.iam.gserviceaccount.com`) calls `POST /api/v1/internal/maintenance/sweep`.
 - **2026-12-08**: the user granted `roles/iam.serviceAccountUser` to `quantis-api-runner` on itself (Cloud Tasks OIDC tasks failed with 403 `iam.serviceAccounts.actAs`, so every production upload ended FAILED "could not be queued"). Rechecked as a demo user: an upload of `sample_data/demo_ledger_anomalies.csv` reached COMPLETED with 12 findings, and a `sync=false` batch reached COMPLETED, `INTELLIGENT`, `gemini-4-hydrogen`, 38.6 MODERATE — the first live queued audit and the first live batch evaluation.
-- `DATABASE_URL` on `quantis-api` reads `quantis-migration-database-url` (Neon direct host, not the pooler). Works at 2 instances; noted for `agy`.
+- `DATABASE_URL` on `quantis-api` reads `quantis-migration-database-url` (Neon direct host, not the pooler); `agy` keeps it until about 4 instances (§8).
 - Not yet done: set the repository variable `SITE_URL` (enables OG tags); check that a spoofed `X-Forwarded-For` no longer resets `/demo`'s budget.
 
 ## 7. Domain Digest (verify against `specs/` before coding)
 **Auth** (`/api/v1/auth/*`): `POST /register` 201 `UserResponse` (no tokens) · `/login` 200 `TokenResponse` · `/demo` 200 · `/refresh` 200 (rotates) · `/logout` 200 `MessageResponse` · `GET /me`. Tokens travel in JSON bodies.
 - Email `strip().lower()` everywhere. Password 8–128, ≥1 letter and ≥1 digit (`^(?=.*[A-Za-z])(?=.*\d).{8,128}$`, needs `regex_engine="python-re"`). `hashed_password` never leaves the service layer.
-- Access claims: `sub`, `email`, `is_demo`, `iat`, `exp`, `jti`, `type="access"`. Refresh valid iff `revoked_at IS NULL and now < expires_at`; rotation revokes and inserts in one transaction under `SELECT ... FOR UPDATE`. Logout of an already-revoked token is 200 (idempotent, first `revoked_at` kept).
+- Access claims: `sub`, `email`, `is_demo`, `iat`, `exp`, `jti`, `type="access"`. Refresh valid iff `revoked_at IS NULL and now < expires_at`; rotation revokes and inserts in one transaction under `SELECT ... FOR UPDATE`. Logout of an already-revoked token is 200 (idempotent, first `revoked_at` kept); only an unknown token is 401.
 - Demo users: `demo-<uuid>@demo.quantis.local`, locked hash, hard TTL `created_at + 1h` (access `exp` and refresh `expires_at` capped to it), never allowed on `/login`. Login failures are non-enumerating (`AUTH_INVALID_CREDENTIALS`).
 - Rate limits (in-memory `SlidingWindowRateLimiter`, `max_keys=10_000`, key `sha256(f"{ip}:{JWT_SECRET_KEY}")`, up to 2× burst across 2 instances accepted): `/demo` 10/h, `/register` 10/h, `/login` 10/min, uploads 20/h, executive reports 10/h, batches 10/h; Argon2 semaphore wait 2 s → 429 `Retry-After: 5`. Client IP = `TRUSTED_PROXY_HOPS`-th entry from the right of `X-Forwarded-For` on Cloud Run; `ENV=local` uses the socket peer.
 
@@ -123,18 +123,16 @@ Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node 
 - Workflows and Dependabot rules are pinned by `tests/unit/test_cicd_workflows.py`; every action must be on its first Node 24 major or later.
 - The frontend CSP is rendered from `VITE_API_BASE_URL`'s origin at Docker build time.
 
-### Open for `agy` (not blocking)
-- Sign off polish group 1 and the pt-BR UI; ratify the Portuguese terminology (achado, anomalia, exposição financeira, valor atípico, Lei de Benford, lote, sinalizado).
-- Confirm idempotent logout of a revoked token and add it to the `/logout` description.
-- Runtime DB on the Neon direct host instead of the pooler.
-- Cloud Tasks: no dispatch deadline or task names set; Google certs fetched on every delivery (no cache). The queue deadline and Cloud Run timeout must exceed the slot wait plus a 100k-row audit.
-- Numeral-guard false positives (all fall back safely): `fiscal 2025-2026`, `Tier 1B`, `15m`, `45 thousand`, `30.103%`, `45/180 days`; the model quoting its own raised batch score or a clean count (`55 of 60`). Glued `SNAKE_CASE` flags are not read.
-- Statistical engine: Benford header-token suppression also skips `invoice_amount`, `amount_due`, `account_balance`; structured refs (`=SUM(Table1[Amount])`) are CRITICAL; decimal-comma CSVs stay text; Excel error literals make a column CATEGORICAL; `row_index` skips blank rows.
-- Batches: formula detection covers description and counterparty only; non-ISO timestamps use their first ten characters for the duplicate date and skip the splitting rule.
-- `LocalStorageProvider` does not check ownership/permissions of an existing `LOCAL_UPLOAD_DIR`; storage write errors are bare 500s.
-- Session UX: a reload loses the session; a refused renewal returns to `/` without a notice; a replayed refresh token does not revoke its family. `describeError` rounds `Retry-After` up to minutes.
-- Demo cold start (Cloud Run + Neon + Argon2) can exceed the 3 s target; the client waits 15 s.
-- The production image carries `google-cloud-aiplatform`, though `google-genai` alone would do.
+### Backlog triaged by `agy` (2026-12-08; source: `GEMINI.md` §6)
+Signed off: polish group 1 + pt-BR UI; the pt-BR audit terminology (achado, anomalia, exposição financeira, valor atípico, Lei de Benford, lote, sinalizado); idempotent `/logout` (in `specs/openapi.yaml`). None of the items below has a `tasks.md` yet: each needs a design/plan (user-directed) or tasks from `agy` before building.
+- **High (polish group 2)**:
+  1. Drop `google-cloud-aiplatform` (`pyproject.toml`, its mypy override, `uv lock`); `google-genai` covers the backend.
+  2. Benford must never be suppressed for strong monetary tokens (amount, balance, total, value, price, cost, due, revenue, expense, debit, credit); suppress only real id/sequence tokens (`*_id`, `*_number`, `*_no`, `seq`…). Today `invoice_amount`, `amount_due`, `account_balance` are skipped.
+  3. Numeral guard: allow fiscal-year ranges (`2025-2026`), tiers (`Tier 1B`), time units (`15m`), the clean count `total - flagged` and the final reconciled batch score, without opening a path for invented money figures. Other known false positives: `45 thousand`, `30.103%`, `45/180 days`.
+  4. Cloud Tasks: cache Google's OIDC certs; explicit `dispatch_deadline` 600 s, with Cloud Run's timeout ≥ 600 s; optional deterministic task names (`audit-{job_id}`).
+- **Medium**: benign structured refs (`=SUM(Table1[Amount])`) not CRITICAL; Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) count as missing in type inference; `row_index` = physical sheet row; session-expired notice on a refused renewal; `Retry-After` < 60 s shown in seconds; refresh-token `family_id` (expand-only migration) to revoke the family on replay.
+- **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
+- **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only and the 10-character date fallback for non-ISO timestamps.
 - Older `tasks.md` files still name `gemini-2.5-flash` (left as written, by the user's decision).
 
 ## 9. Operational Guidelines
