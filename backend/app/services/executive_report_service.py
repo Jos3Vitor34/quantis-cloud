@@ -58,6 +58,12 @@ from app.schemas.audit import (
     ExecutiveSeverityBreakdown,
 )
 from app.services import audit_service
+from app.services.statistical_engine import (
+    BENFORD_EXPECTED_RATIOS,
+    _header_tokens,
+    _is_monetary_header,
+    _parse_number,
+)
 
 # The money-header token sets are defined once, in the engine, and re-exported here.
 from app.services.statistical_engine import (
@@ -65,11 +71,6 @@ from app.services.statistical_engine import (
 )
 from app.services.statistical_engine import (
     MONETARY_TOKENS as MONETARY_TOKENS,
-)
-from app.services.statistical_engine import (
-    _header_tokens,
-    _is_monetary_header,
-    _parse_number,
 )
 
 logger = logging.getLogger(__name__)
@@ -495,6 +496,32 @@ PROSE_MAGNITUDE_PATTERN = re.compile(
     rf"(?<![A-Za-z0-9_.,])({_NUMBER})(MM|MN|BN|K|M|B)(?![A-Za-z0-9_])", re.IGNORECASE
 )
 MAGNITUDE_SCALES = {"K": 1e3, "M": 1e6, "MM": 1e6, "MN": 1e6, "B": 1e9, "BN": 1e9}
+# Feature 006: a lone lowercase `m` or `b` is a million or a billion only after a currency
+# ("$15m", "USD 15m"); otherwise ("15m" for minutes) the number is checked as written.
+CURRENCY_ONLY_SUFFIXES = frozenset({"m", "b"})
+_CURRENCY_BEFORE = re.compile(r"(?:[$€£]|\b(?:USD|EUR|GBP|BRL|CAD|AUD|JPY|CHF))\s*$")
+# A spelled-out magnitude ("45 thousand", "$1.2 million"), checked at its written precision.
+PROSE_WORD_MAGNITUDE_PATTERN = re.compile(
+    rf"(?<![A-Za-z0-9_.,-])({_NUMBER})(\s+)(thousand|million|billion)\b", re.IGNORECASE
+)
+WORD_MAGNITUDE_SCALES = {"THOUSAND": 1e3, "MILLION": 1e6, "BILLION": 1e9}
+# Spans that hold numbers but no quantity (Feature 006). Each is replaced by one letter before the
+# figures are read, so a figure next to it is still read (`$777-Tier 1B` keeps `777`).
+# A fiscal year or range: "fiscal 2025-2026", "fiscal year 2026", "FY2025-2026", "FY 2025-26".
+_FISCAL_YEAR_PATTERN = re.compile(
+    r"\b(?:fiscal(?:\s+year)?|FY)\s*\d{4}(?:\s*[-/]\s*(?:\d{4}|\d{2}))?\b", re.IGNORECASE
+)
+# A tier or document label: "Tier 1B", "Level 2M", "Phase 1K", "Appendix 2C" (never 1 billion).
+_STRUCTURAL_LABEL_PATTERN = re.compile(
+    r"\b(?:tier|level|phase|section|annex|appendix)\s+\d+[A-Za-z]\b", re.IGNORECASE
+)
+# A horizon with its time unit: "15m", "15 minutes", "45/180 days", "30-90 days". A lone `m` or
+# `h` is lowercase only, so "15M" is still a magnitude. Masked only when every number in it is a
+# standard horizon and no currency precedes it ("$45 days" is not a horizon).
+_TIMEFRAME_PATTERN = re.compile(
+    r"(?<![A-Za-z0-9_.,$€£/-])(\d+(?:[/-]\d+)*)\s*"
+    r"(?:m|h|(?i:mins?|minutes?|hrs?|hours?|days?|weeks?|months?))\b"
+)
 # An ISO currency code glued to a figure ("USD777,000", "777,000USD") is split off first, so the
 # figure is read like "$777,000".
 _GLUED_CURRENCY_BEFORE = re.compile(r"\b(USD|EUR|GBP|BRL|CAD|AUD|JPY|CHF)(?=\d)")
@@ -506,6 +533,10 @@ _SOURCE_NUMERAL_PATTERN = re.compile(_NUMBER)
 BENFORD_EXPECTED_PCTS = (30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6)
 # Remediation horizons ("within 30 days", "48 hours") are advice, not audit figures.
 EXEMPT_TIMEFRAME_FIGURES = frozenset({14.0, 24.0, 30.0, 48.0, 60.0, 72.0, 90.0})
+# Feature 006: horizons too, but only with a time unit next to them (`_TIMEFRAME_PATTERN`).
+CONTEXTUAL_TIMEFRAME_FIGURES = EXEMPT_TIMEFRAME_FIGURES | frozenset(
+    {15.0, 45.0, 120.0, 180.0, 365.0}
+)
 # Ordinary phrasing ("3-way match", "7 anomaly classes", "100%") is not a figure.
 EXEMPT_PROSE_FIGURES = (
     frozenset({float(n) for n in range(11)} | {100.0})
@@ -566,6 +597,9 @@ def _ground_truth_values(context: ReportContext, exposure: FinancialExposure) ->
             profile.iqr,
             profile.mad,
         ]
+    if summary.benford_analyses:
+        # Benford's exact first-digit shares in percent ("30.103%"), at any written precision.
+        values += [ratio * 100 for ratio in BENFORD_EXPECTED_RATIOS]
     for analysis in summary.benford_analyses:
         values += [
             analysis.sample_size,
@@ -607,18 +641,40 @@ def _prose_figure(literal: str, scale: float | None = None, suffix: str = "") ->
     return _ProseFigure(literal + suffix, float(digits), decimals, scale)
 
 
+def _mask_timeframe(match: re.Match[str]) -> str:
+    numbers = re.split(r"[/-]", match.group(1))
+    if _CURRENCY_BEFORE.search(match.string, 0, match.start()) or not all(
+        float(number) in CONTEXTUAL_TIMEFRAME_FIGURES for number in numbers
+    ):
+        return match.group(0)
+    return "X"
+
+
 def _prose_figures(text: str) -> list[_ProseFigure]:
     """Standalone figures, both sides of hyphen compounds, and magnitude-suffixed figures.
 
     The patterns never read the same characters: a plain figure may not touch a hyphen or a
-    letter, which is exactly where a compound or a suffix starts.
+    letter, which is exactly where a compound or a suffix starts. Fiscal years, tier labels and
+    standard horizons are masked first, and a spelled-out magnitude is read once, scaled.
     """
     text = _GLUED_CURRENCY_AFTER.sub(r" \1", _GLUED_CURRENCY_BEFORE.sub(r"\1 ", text))
-    figures = [_prose_figure(literal) for literal in PROSE_NUMERAL_PATTERN.findall(text)]
+    text = _FISCAL_YEAR_PATTERN.sub("X", text)
+    text = _STRUCTURAL_LABEL_PATTERN.sub("X", text)
+    text = _TIMEFRAME_PATTERN.sub(_mask_timeframe, text)
+    figures = [
+        _prose_figure(number, WORD_MAGNITUDE_SCALES[word.upper()], space + word)
+        for number, space, word in PROSE_WORD_MAGNITUDE_PATTERN.findall(text)
+    ]
+    text = PROSE_WORD_MAGNITUDE_PATTERN.sub("X", text)
+    figures += [_prose_figure(literal) for literal in PROSE_NUMERAL_PATTERN.findall(text)]
     figures += [_prose_figure(literal) for literal in PROSE_HYPHEN_LEFT_PATTERN.findall(text)]
     figures += [_prose_figure(literal) for literal in PROSE_RANGE_PATTERN.findall(text)]
-    for number, suffix in PROSE_MAGNITUDE_PATTERN.findall(text):
-        figures.append(_prose_figure(number, MAGNITUDE_SCALES[suffix.upper()], suffix))
+    for match in PROSE_MAGNITUDE_PATTERN.finditer(text):
+        number, suffix = match.groups()
+        if suffix in CURRENCY_ONLY_SUFFIXES and not _CURRENCY_BEFORE.search(text, 0, match.start()):
+            figures.append(_prose_figure(number))
+        else:
+            figures.append(_prose_figure(number, MAGNITUDE_SCALES[suffix.upper()], suffix))
     return figures
 
 
@@ -632,8 +688,10 @@ def _validate_prose_numerals(
     `Q3_2026_Accounts_Payable_Ledger.xlsx`, but not `20` or `202`). A figure is checked at the
     precision it is written with: a whole number or one decimal must be an audit figure rounded
     that way (either way at the half), and two or more decimals must be within one cent. A
-    magnitude-suffixed figure (`143K`, `$0.14M`) is checked the same way after scaling. Both sides
-    of a hyphen compound are checked.
+    magnitude-suffixed figure (`143K`, `$0.14M`, `45 thousand`) is checked the same way after
+    scaling. Both sides of a hyphen compound are checked. Fiscal years (`fiscal 2025-2026`), tier
+    labels (`Tier 1B`) and standard horizons with a time unit (`15m`, `45/180 days`) are not
+    figures (Feature 006).
     """
     summary = context.summary
     names = [context.filename, summary.sheet_name or "", *summary.sanitized_headers]
