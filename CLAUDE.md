@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-08 (features 001–005, polish group 1 and the pt-BR UI are merged and in production; feature 006 is built on `feat/006-engine-and-tasks-hardening`, awaiting `agy`'s sign-off; see §6). If this file disagrees with the code, the code and `specs/` win — then fix this file. Phase-by-phase history lives in git (`git log`, PRs #1–#25) and in each feature's `specs/` folder, not here.
+> Last synced: 2026-12-08 (features 001–005, polish group 1 and the pt-BR UI are merged and in production; feature 006 is signed off by `agy` on `feat/006-engine-and-tasks-hardening`, not merged yet; see §6). If this file disagrees with the code, the code and `specs/` win — then fix this file. Phase-by-phase history lives in git (`git log`, PRs #1–#25) and in each feature's `specs/` folder, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -55,7 +55,7 @@ E2E (`frontend/e2e/demo.spec.ts`): demo sign-in → Q3 sample audit (14 findings
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
 ## 6. Current State (2026-12-08)
-Features 001–005 and the polish work are on `main` and deployed; feature 006 (15/15 tasks) is on `feat/006-engine-and-tasks-hardening`, not merged yet. Dependabot #19 (`google-genai` 3.7) and #26 (`@types/node` 26) were closed unmerged on 2026-12-08 (see §8).
+Features 001–005 and the polish work are on `main` and deployed; feature 006 (15/15 tasks, signed off by `agy`; `domain.md` updated for the Benford monetary exemption) is on `feat/006-engine-and-tasks-hardening`, not merged yet. Dependabot #19 (`google-genai` 3.7) and #26 (`@types/node` 26) were closed unmerged on 2026-12-08 (see §8).
 
 | Feature | Spec folder | What it delivers | Key modules |
 | :--- | :--- | :--- | :--- |
@@ -126,7 +126,7 @@ Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node 
 
 ### Backlog triaged by `agy` (2026-12-08; source: `GEMINI.md` §6)
 Signed off: polish group 1 + pt-BR UI; the pt-BR audit terminology (achado, anomalia, exposição financeira, valor atípico, Lei de Benford, lote, sinalizado); idempotent `/logout` (in `specs/openapi.yaml`). The three High items (polish group 2) are built as feature 006. None of the items below has a `tasks.md` yet: each needs a design/plan (user-directed) or tasks from `agy` before building.
-- **Feature 006, for `agy`**: `specs/domain.md` (BENFORD_VIOLATION) still says every identifier/temporal header is suppressed (006 exempts monetary headers); 006 AC-1.1/AC-1.4 say "≥ 50" values, but the threshold stayed 30 (domain.md, 002); AC-2.6 reverses ruling T026c for the batch score (the model can back any figure in [rules' score, 100] by setting its score to it); a lowercase `m` after a standard horizon (`120m`) is minutes, never millions (AC-2.2); the `audit-job-`/`batch-eval-` prefixes are fixed, while Google recommends hashed prefixes (irrelevant at our volume); the OIDC retry runs on any `ValueError` (expired tokens too), as AC-3.2 says.
+- **Feature 006 trade-offs accepted by `agy` (2026-12-08)**: AC-2.6 supersedes ruling T026c for the reconciled batch score only (it is in [rules' score, 100]; the model's confidence still backs nothing); a lowercase `m` after a standard horizon (`120m`) is minutes, any other bare `25m` is checked as `25`; fixed `audit-job-`/`batch-eval-` task-id prefixes; the OIDC retry runs on any `ValueError` after a cache hit; a figure right after `word-` (`FY2026-250,000`) is read by no pattern (older parser gap).
 - **Medium**: benign structured refs (`=SUM(Table1[Amount])`) not CRITICAL; Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) count as missing in type inference; `row_index` = physical sheet row; session-expired notice on a refused renewal; `Retry-After` < 60 s shown in seconds; refresh-token `family_id` (expand-only migration) to revoke the family on replay.
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only and the 10-character date fallback for non-ISO timestamps.
