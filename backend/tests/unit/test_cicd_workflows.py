@@ -564,6 +564,17 @@ def test_dependabot_leaves_planned_frontend_majors_to_a_manual_upgrade() -> None
         } in ignores, name
 
 
+def test_the_production_image_carries_no_vertex_ai_platform_sdk() -> None:
+    # Both advisors call Vertex AI through google-genai alone. google-cloud-aiplatform only grew
+    # the image (and its cold start); agy dropped it on 2026-12-08. The lock is what the Docker
+    # build installs, so a transitive comeback fails here too.
+    lock = tomllib.loads((REPO_ROOT / "backend" / "uv.lock").read_text(encoding="utf-8"))
+    locked = {package["name"] for package in lock["package"]}
+
+    assert "google-genai" in locked
+    assert "google-cloud-aiplatform" not in locked
+
+
 def test_pre_commit_ruff_rev_is_the_ruff_pinned_for_ci() -> None:
     # Dependabot bumps the dev dependency; the hook must lint with the same ruff, or a commit
     # that passes the hook fails CI (or the reverse).
