@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 
 import { useAuth } from "../context/AuthContext";
 import { useI18n } from "../i18n/I18nProvider";
+import { localizeAuditFlag, localizeBatchEvaluation } from "../i18n/localizeRules";
 import type { Locale, Messages } from "../i18n/messages";
 import {
   createTransactionBatch,
@@ -21,11 +22,15 @@ import type {
 import { Breakable, SampleBadge, SeverityBadge } from "./auditLabels";
 import { TextField } from "./TextField";
 import { JudgementChip, lifecycleOf, ProvenanceTag, StatusMark, tierRank } from "./ui/Badges";
-import { buttonClass, FIELD, FIELD_LABEL, RAIL_HEADING, RAIL_ITEM } from "./ui/controls";
+import { Button } from "./ui/Button";
+import { FIELD, FIELD_LABEL, RAIL_HEADING, RAIL_ITEM } from "./ui/controls";
 import { cx } from "./ui/cx";
 import { KeyFigure } from "./ui/KeyFigure";
 import { MasterDetail } from "./ui/MasterDetail";
+import { SectionIcon } from "./ui/SectionIcon";
+import { SlideOver } from "./ui/SlideOver";
 import { Identifier, Inset, Panel } from "./ui/Surface";
+import { SECTION_IDS } from "./WorkspaceOutline";
 
 const POLL_INTERVAL_MS = 1_500;
 // A queued batch is usually evaluated within seconds; stop asking after this many checks.
@@ -124,9 +129,6 @@ function toSummary(
   return summary as TransactionBatchEvaluationSummaryResponse;
 }
 
-const PRIMARY_BUTTON = buttonClass({ variant: "primary", block: true });
-const SECONDARY_BUTTON = buttonClass({ variant: "secondary", size: "sm" });
-
 /**
  * Transaction batch screening: submit a batch of payments, list the user's evaluations (and the
  * demo samples), and read one evaluation's risk score and flagged transactions.
@@ -134,6 +136,7 @@ const SECONDARY_BUTTON = buttonClass({ variant: "secondary", size: "sm" });
 export function BatchAnomalyPanel() {
   const { authorizedRequest } = useAuth();
   const { t } = useI18n();
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [batches, setBatches] = useState<TransactionBatchEvaluationSummaryResponse[] | null>(
     null,
   );
@@ -243,36 +246,60 @@ export function BatchAnomalyPanel() {
       ...(current ?? []).filter((item) => item.id !== evaluation.id),
     ]);
     select(evaluation.id);
+    setDrawerOpen(false);
   }
 
   return (
-    <MasterDetail
-      title={t.batch.title}
-      description={t.batch.description}
-      rail={
-        <>
-          <BatchList
-            batches={batches}
-            error={listError === null ? null : describeError(listError.error, t)}
-            selectedId={selectedId}
-            onSelect={select}
-          />
-          <BatchForm onEvaluated={handleEvaluated} />
-        </>
-      }
-    >
-      {selectedId === null ? (
-        <Inset className="text-ui text-ink-2">{t.batch.selectPrompt}</Inset>
-      ) : shown !== null ? (
-        <BatchDetail key={shown.id} evaluation={shown} stalled={active && polls >= MAX_POLLS} />
-      ) : detailError !== null ? (
-        <p role="alert" className="font-medium text-error">
-          {describeError(detailError.error, t)}
-        </p>
-      ) : (
-        <p className="text-ink-2">{t.batch.loadingBatch}</p>
-      )}
-    </MasterDetail>
+    <>
+      <MasterDetail
+        title={t.batch.title}
+        description={t.batch.description}
+        rail={
+          <>
+            <div className="border-b border-rule p-3">
+              <Button
+                variant="primary"
+                block
+                onClick={() => {
+                  setDrawerOpen(true);
+                }}
+              >
+                {t.navigation.newBatch}
+              </Button>
+            </div>
+            <BatchList
+              batches={batches}
+              error={listError === null ? null : describeError(listError.error, t)}
+              selectedId={selectedId}
+              onSelect={select}
+            />
+          </>
+        }
+      >
+        {selectedId === null ? (
+          <Inset className="text-ui text-ink-2">{t.batch.selectPrompt}</Inset>
+        ) : shown !== null ? (
+          <BatchDetail key={shown.id} evaluation={shown} stalled={active && polls >= MAX_POLLS} />
+        ) : detailError !== null ? (
+          <p role="alert" className="font-medium text-error">
+            {describeError(detailError.error, t)}
+          </p>
+        ) : (
+          <p className="text-ink-2">{t.batch.loadingBatch}</p>
+        )}
+      </MasterDetail>
+
+      <SlideOver
+        open={drawerOpen}
+        title={t.batch.formHeading}
+        closeLabel={t.navigation.closeDialog}
+        onClose={() => {
+          setDrawerOpen(false);
+        }}
+      >
+        <BatchForm onEvaluated={handleEvaluated} />
+      </SlideOver>
+    </>
   );
 }
 
@@ -387,9 +414,9 @@ function BatchForm({
         <p id={transactionsHintId} className="mt-1 text-ui text-ink-2">
           {t.batch.transactionsHint}
         </p>
-        <button type="button" onClick={loadExample} className={`mt-3 ${SECONDARY_BUTTON}`}>
+        <Button variant="secondary" size="sm" onClick={loadExample} className="mt-3">
           {t.batch.loadExample}
-        </button>
+        </Button>
       </div>
       <div className="flex items-start gap-2">
         <input
@@ -416,9 +443,9 @@ function BatchForm({
           {notice.queued ? t.batch.queued(notice.name) : t.batch.evaluated(notice.name)}
         </p>
       )}
-      <button type="submit" aria-disabled={submitting} className={PRIMARY_BUTTON}>
+      <Button type="submit" variant="primary" block aria-disabled={submitting}>
         {submitting ? t.batch.evaluating : t.batch.evaluate}
-      </button>
+      </Button>
     </form>
   );
 }
@@ -488,7 +515,7 @@ function BatchList({
 }
 
 function BatchDetail({
-  evaluation,
+  evaluation: rawEvaluation,
   stalled,
 }: {
   evaluation: TransactionBatchEvaluationResponse;
@@ -496,7 +523,8 @@ function BatchDetail({
 }) {
   const headingId = useId();
   const findingsId = useId();
-  const { t, format } = useI18n();
+  const { t, format, locale } = useI18n();
+  const evaluation = localizeBatchEvaluation(rawEvaluation, locale);
   const completed = evaluation.status === "COMPLETED";
 
   return (
@@ -542,7 +570,7 @@ function BatchDetail({
 
       {completed && (
         <>
-          <Panel as="div" className="mt-6">
+          <Panel id={SECTION_IDS.batchScore} as="div" className="mt-6 scroll-mt-20">
             {/* The score and its scale on the left; the exposure, the view's carried total, on
                 the right; the supporting figures under the scale. */}
             <div className="grid gap-x-10 gap-y-6 md:grid-cols-[minmax(0,1fr)_auto]">
@@ -576,28 +604,37 @@ function BatchDetail({
               </dl>
             </div>
 
-            <p className="mt-6 max-w-[65ch] text-prose">{evaluation.summary_narrative}</p>
-            <p className="mt-3 max-w-[65ch] text-ui text-ink-3">
-              {evaluation.is_fallback ? t.batch.fallbackNote : t.batch.modelNote}
-              {t.batch.computedNote}
-            </p>
+            <div id={SECTION_IDS.batchNarrative} className="mt-6 scroll-mt-20 border-t border-rule pt-5">
+              <p className="max-w-[65ch] text-prose">{evaluation.summary_narrative}</p>
+              <p className="mt-3 max-w-[65ch] text-ui text-ink-3">
+                {evaluation.is_fallback ? t.batch.fallbackNote : t.batch.modelNote}
+                {t.batch.computedNote}
+              </p>
+            </div>
           </Panel>
 
-          <h4 id={findingsId} className="mt-8 font-display text-h2 font-semibold">
-            {t.batch.flaggedHeading}
-          </h4>
-          {evaluation.anomalies.length === 0 ? (
-            <p className="mt-2 max-w-[65ch] text-prose text-ink-2">{t.batch.noneFlagged}</p>
-          ) : (
-            <ul
-              aria-labelledby={findingsId}
-              className="mt-3 divide-y divide-rule rounded-lg border border-rule bg-surface"
-            >
-              {evaluation.anomalies.map((finding) => (
-                <FindingItem key={finding.id} finding={finding} currency={evaluation.currency} />
-              ))}
-            </ul>
-          )}
+          <Panel id={SECTION_IDS.batchFindings} as="div" className="mt-6 scroll-mt-20">
+            <div className="flex items-center gap-2.5">
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-rule bg-sunken text-pen">
+                <SectionIcon name="findings" />
+              </span>
+              <h4 id={findingsId} className="font-display text-h2 font-semibold">
+                {t.batch.flaggedHeading}
+              </h4>
+            </div>
+            {evaluation.anomalies.length === 0 ? (
+              <p className="mt-3 max-w-[65ch] text-prose text-ink-2">{t.batch.noneFlagged}</p>
+            ) : (
+              <ul
+                aria-labelledby={findingsId}
+                className="mt-4 divide-y divide-rule rounded-md border border-rule bg-sunken/25"
+              >
+                {evaluation.anomalies.map((finding) => (
+                  <FindingItem key={finding.id} finding={finding} currency={evaluation.currency} />
+                ))}
+              </ul>
+            )}
+          </Panel>
         </>
       )}
     </section>
@@ -633,7 +670,7 @@ function RiskScale({ score, tier }: { score: number; tier: BatchRiskTier }) {
         aria-valuemax={100}
         aria-valuenow={score}
         aria-valuetext={t.batch.scoreText(shownScore, label.toLowerCase())}
-        className="relative mt-3 h-4 border border-rule-strong"
+        className="relative mt-3 h-4 border border-rule-strong shadow-control"
       >
         <div aria-hidden="true" className="flex h-full">
           {TIER_BANDS.map((band) => (
@@ -647,7 +684,7 @@ function RiskScale({ score, tier }: { score: number; tier: BatchRiskTier }) {
         {/* The pen stroke: where the score falls on the scale. */}
         <div
           aria-hidden="true"
-          className="absolute -top-1.5 -bottom-1.5 w-1 -translate-x-1/2 bg-ink"
+          className="absolute -top-1.5 -bottom-1.5 w-1 -translate-x-1/2 bg-ink transition-[left] duration-500 ease-out motion-reduce:transition-none"
           style={{ left: `${String(position)}%` }}
         />
       </div>
@@ -676,7 +713,7 @@ function FindingItem({
   const headingId = useId();
   const confidenceId = useId();
   const flagsId = useId();
-  const { t, format } = useI18n();
+  const { t, format, locale } = useI18n();
   const percent = confidencePercent(finding.confidence_score);
 
   return (
@@ -722,9 +759,11 @@ function FindingItem({
         {finding.audit_flags.map((flag) => (
           <li
             key={flag}
-            className="rounded-xs border border-rule bg-sunken px-1.5 py-0.5 font-mono text-xs text-ink-2 [overflow-wrap:anywhere]"
+            title={flag}
+            data-flag={flag}
+            className="rounded-xs border border-rule bg-sunken px-2 py-0.5 text-caption font-medium text-ink-2"
           >
-            <Breakable text={flag} />
+            {localizeAuditFlag(flag, locale, t)}
           </li>
         ))}
       </ul>

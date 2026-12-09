@@ -50,8 +50,7 @@ Keep the existing token names so current classes and tests keep working. Add the
 | `--color-clear-tint` *(new)* | `#d8eadf` (5.2:1 with `clear`) | `#16301f` | Background of a clean result. |
 
 Rules:
-- **No gradients** anywhere: no `bg-gradient-*`, no `linear-gradient` and no gradient chart fills. Every fill is flat.
-- **No shadows or glow:** `shadow-*`, `drop-shadow-*`, `ring` used as a glow, `blur` and `backdrop-*` are banned. `ring-1 ring-inset` stays allowed as a 1px inner hairline.
+- **Subtle, purposeful depth (Modern Fintech / Living Ledger):** flat surfaces remain the default inside dense data tables, while top-level panels (`shadow-panel`), interactive controls (`shadow-control`), primary CTAs (`shadow-primary`), the sticky workspace header (`bg-surface/85 backdrop-blur-md`), and the login/register hero ambient radial wash (`.hero-ambient`) provide restrained spatial hierarchy. Avoid loud neon glows or saturated marketing gradients.
 - Colour never carries meaning alone. Every severity, tier and status also has a word, and severity has a glyph as well (§4).
 - One filled accent per view: the primary button. Every other control is outlined or plain text.
 - Dark theme: override the same variables under `@media (prefers-color-scheme: dark)` and `[data-theme="dark"]`. The theme stays `@theme`, not `@theme inline`, so the utilities resolve the variables at runtime. Check this against Context7 first.
@@ -60,11 +59,11 @@ Rules:
 
 The current faces have a defect. **Georgia sets old-style, proportional figures and has no `tnum`/`lnum` features**, so `font-display tabular-nums` on the risk score and the exposure does nothing (verify in the browser before you rely on it). That is why this spec replaces the faces.
 
-| Role | Face | Package (self-hosted, no CDN; verified on npm 2026-11-17: v5.3.1, OFL-1.1) | Features |
+| Role | Face | Package (self-hosted, no CDN) | Features |
 | :--- | :--- | :--- | :--- |
-| Display, headings, carried totals | **Source Serif 4** (variable, optical sizes) | `@fontsource-variable/source-serif-4` | `lnum tnum` on figures |
-| UI and body | **Source Sans 3** (variable) | `@fontsource-variable/source-sans-3` | `tnum` in tables |
-| Identifiers only | **Source Code Pro** | `@fontsource-variable/source-code-pro` | none |
+| Display, headings, carried totals | **Plus Jakarta Sans** (variable, geometric) | `@fontsource-variable/plus-jakarta-sans` | `lnum tnum` on figures |
+| UI and body | **DM Sans** (variable, Google Fonts geometric) | `@fontsource-variable/dm-sans` | `tnum` in tables |
+| Identifiers only | **Roboto Mono** (variable) | `@fontsource-variable/roboto-mono` | none |
 
 Self-hosting keeps the app free of third-party requests (no CSP origin is decided yet, CLAUDE.md §8). The fallbacks stay `Georgia` and `ui-sans-serif, system-ui, "Segoe UI"`.
 
@@ -92,7 +91,7 @@ Self-hosting keeps the app free of third-party requests (no CSP origin is decide
 - **Radius sets the level:** `0` for tables, rules and the risk scale; `2px` for badges and chips; `6px` for inputs and buttons; `8px` for panels and the drop tray. Nothing is larger. A fully round shape is only for the 28px icon buttons.
 - **Borders:** always `1px`. `border-rule` on containers and row dividers, `border-rule-strong` on controls and the table header. `border-b-4 border-double border-ink` is reserved for carried totals.
 - **Focus:** keep the current rule, `focus-visible:outline-2 outline-offset-2 outline-pen`, on every interactive element and on scrollable table regions.
-- **Motion:** transitions of `color`, `background-color` and `border-color` only, 120ms `ease-out`, on user-triggered states. No entrance animations, no spinners that loop forever (a static "running" glyph plus the live region instead), and `motion-reduce:transition-none`.
+- **Motion:** tactile 150ms `ease-out` transitions on interactive controls (`active:scale-[0.985]`, hover border/shadow lift), one orchestrated entrance (`animate-fade-up` + `animate-scan-row`) on the login/register hero, data-driven transitions on `BenfordChart` bars and `RiskScale` needle, and subtle shimmer skeletons while loading. Every animation respects `prefers-reduced-motion: reduce` (`motion-reduce:animate-none`, `motion-reduce:transition-none`).
 
 ## 4. Badge grammar
 
@@ -169,7 +168,7 @@ These rules apply to `AnomalyTable`, the flagged transactions in `BatchAnomalyPa
 ## 8. Acceptance checks for any UI task built on this spec
 
 1. Text contrast: ≥ 4.5:1 on `ledger`, `surface` and `sunken`, and ≥ 3:1 for hairlines that mark a control's boundary (`rule-strong`). Check it again for dark mode.
-2. A grep of `frontend/src` finds no `shadow-`, `drop-shadow`, `gradient`, `blur` or `backdrop` classes.
+2. A grep of `frontend/src` finds no hardcoded palette colors (`text-white`, `bg-slate-*`, etc.) outside `index.css`, and every custom animation honors `prefers-reduced-motion: reduce`.
 3. Every severity, tier and status renders its word, and screen readers do not announce the glyph.
 4. At 390px the page has no horizontal scroll, and tables scroll inside their own region.
 5. Keyboard: there is a visible focus ring on every control and table region, and tab order follows reading order (rail, then main).

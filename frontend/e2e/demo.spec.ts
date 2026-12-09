@@ -7,7 +7,7 @@ test("a recruiter tours the demo workspace without a browser error", async ({ pa
   const warmUp = page.waitForRequest((request) => request.url().endsWith("/api/v1/health"));
   await page.goto("/");
   expect((await warmUp).method()).toBe("GET");
-  await page.getByRole("button", { name: "Start the 1-click recruiter demo" }).click();
+  await page.getByRole("button", { name: "Explore 1-click demo" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Sample audit workspace" })).toBeVisible();
 
   const audits = page.getByRole("navigation", { name: "Audits" });

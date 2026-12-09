@@ -152,7 +152,7 @@ async function openDemoWorkspace(): Promise<void> {
       <App />
     </MemoryRouter>,
   );
-  await userEvent.click(screen.getByRole("button", { name: /1-click recruiter demo/i }));
+  await userEvent.click(screen.getByRole("button", { name: /explore 1-click demo/i }));
   await screen.findByRole("heading", { name: /sample audit workspace/i });
 }
 
@@ -162,10 +162,26 @@ async function openStandardWorkspace(): Promise<void> {
       <App />
     </MemoryRouter>,
   );
-  await userEvent.type(screen.getByLabelText(/^email$/i), "analyst@quantis.io");
-  await userEvent.type(screen.getByLabelText(/^password$/i), "Passw0rd1");
   await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+  const dialog = screen.getByRole("dialog");
+  await userEvent.type(within(dialog).getByLabelText(/^email$/i), "analyst@quantis.io");
+  await userEvent.type(within(dialog).getByLabelText(/^password$/i), "Passw0rd1");
+  await userEvent.click(within(dialog).getByRole("button", { name: /^sign in$/i }));
   await screen.findByRole("heading", { name: /your workspace/i });
+}
+
+async function openUploadDrawer(): Promise<void> {
+  if (screen.queryByRole("form", { name: /audit a spreadsheet/i }) === null) {
+    await userEvent.click(screen.getByRole("button", { name: /\+ new audit/i }));
+  }
+}
+
+async function openBenfordTab(): Promise<void> {
+  await userEvent.click(await screen.findByRole("tab", { name: /benford/i }));
+}
+
+async function openFindingsTab(): Promise<void> {
+  await userEvent.click(await screen.findByRole("tab", { name: /findings & columns/i }));
 }
 
 function fileInput(): HTMLElement {
@@ -200,6 +216,7 @@ describe("spreadsheet upload in the workspace", () => {
   it("tells demo users their uploads are capped at 5 MB", async () => {
     routeFetch(fetchMock, { [DEMO_URL]: () => jsonResponse(session(true)) });
     await openDemoWorkspace();
+    await openUploadDrawer();
 
     expect(screen.getByText("Up to 5 MB in Demo mode")).toBeVisible();
   });
@@ -207,6 +224,7 @@ describe("spreadsheet upload in the workspace", () => {
   it("tells standard users their uploads are capped at 25 MB", async () => {
     routeFetch(fetchMock, { [LOGIN_URL]: () => jsonResponse(session(false)) });
     await openStandardWorkspace();
+    await openUploadDrawer();
 
     expect(screen.getByText("Up to 25 MB")).toBeVisible();
   });
@@ -221,6 +239,7 @@ describe("spreadsheet upload in the workspace", () => {
         }),
     });
     await openDemoWorkspace();
+    await openUploadDrawer();
     const file = csvFile();
 
     await userEvent.upload(fileInput(), file);
@@ -242,13 +261,10 @@ describe("spreadsheet upload in the workspace", () => {
 
     finishUpload(jsonResponse(auditJob(), { status: 202 }));
 
-    expect(await uploadForm().findByRole("status")).toHaveTextContent(
-      /ledger\.csv was uploaded\. The audit is pending\./i,
-    );
-    expect(screen.getByRole("button", { name: /start audit/i })).toHaveAttribute(
-      "aria-busy",
-      "false",
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(await auditList().findByRole("button", { name: /ledger\.csv/ })).toBeVisible();
   });
 
   it("leaves key_columns out when the field is blank", async () => {
@@ -257,12 +273,15 @@ describe("spreadsheet upload in the workspace", () => {
       [AUDITS_URL]: () => jsonResponse(auditJob(), { status: 202 }),
     });
     await openDemoWorkspace();
+    await openUploadDrawer();
 
     await userEvent.upload(fileInput(), csvFile());
     await userEvent.type(screen.getByLabelText(/key columns/i), "   ");
     await startAudit();
 
-    await uploadForm().findByRole("status");
+    await waitFor(() => {
+      expect(uploadCalls(fetchMock)).toHaveLength(1);
+    });
     expect(sentForm(uploadCalls(fetchMock)[0]).has("key_columns")).toBe(false);
   });
 
@@ -277,6 +296,7 @@ describe("spreadsheet upload in the workspace", () => {
         ),
     });
     await openDemoWorkspace();
+    await openUploadDrawer();
 
     await userEvent.upload(fileInput(), csvFile());
     await startAudit();
@@ -293,6 +313,7 @@ describe("spreadsheet upload in the workspace", () => {
         errorResponse(422, "The file content is not CSV text.", "AUDIT_FILE_INVALID"),
     });
     await openDemoWorkspace();
+    await openUploadDrawer();
 
     await userEvent.upload(fileInput(), csvFile("spoofed.csv"));
     await startAudit();
@@ -312,6 +333,7 @@ describe("spreadsheet upload in the workspace", () => {
         ),
     });
     await openDemoWorkspace();
+    await openUploadDrawer();
 
     await userEvent.upload(fileInput(), csvFile());
     await startAudit();
@@ -327,6 +349,7 @@ describe("spreadsheet upload in the workspace", () => {
       [AUDITS_URL]: () => jsonResponse(auditJob("dropped.csv"), { status: 202 }),
     });
     await openDemoWorkspace();
+    await openUploadDrawer();
     const file = csvFile("dropped.csv");
 
     fireEvent.dragOver(dropZone(), { dataTransfer: { files: [file] } });
@@ -334,13 +357,16 @@ describe("spreadsheet upload in the workspace", () => {
 
     expect(dropZone()).toHaveTextContent("dropped.csv");
     await startAudit();
-    await uploadForm().findByRole("status");
+    await waitFor(() => {
+      expect(uploadCalls(fetchMock)).toHaveLength(1);
+    });
     expect(sentForm(uploadCalls(fetchMock)[0]).get("file")).toBe(file);
   });
 
   it("asks for a file before uploading", async () => {
     routeFetch(fetchMock, { [DEMO_URL]: () => jsonResponse(session(true)) });
     await openDemoWorkspace();
+    await openUploadDrawer();
 
     await startAudit();
 
@@ -351,6 +377,7 @@ describe("spreadsheet upload in the workspace", () => {
   it("rejects other file types without uploading them", async () => {
     routeFetch(fetchMock, { [DEMO_URL]: () => jsonResponse(session(true)) });
     await openDemoWorkspace();
+    await openUploadDrawer();
 
     fireEvent.drop(dropZone(), {
       dataTransfer: { files: [new File(["%PDF-1.7"], "report.pdf", { type: "application/pdf" })] },
@@ -366,6 +393,7 @@ describe("spreadsheet upload in the workspace", () => {
   it("rejects files over the tier cap without uploading them", async () => {
     routeFetch(fetchMock, { [DEMO_URL]: () => jsonResponse(session(true)) });
     await openDemoWorkspace();
+    await openUploadDrawer();
 
     await userEvent.upload(fileInput(), csvFile("big.csv", DEMO_CAP_BYTES + 1));
     await startAudit();
@@ -386,12 +414,14 @@ describe("spreadsheet upload in the workspace", () => {
           : errorResponse(401, "Access token has expired.", "AUTH_TOKEN_EXPIRED"),
     });
     await openStandardWorkspace();
+    await openUploadDrawer();
 
     await userEvent.upload(fileInput(), csvFile());
     await startAudit();
 
-    expect(await uploadForm().findByRole("status")).toHaveTextContent(/ledger\.csv was uploaded/i);
-    expect(uploadCalls(fetchMock)).toHaveLength(2);
+    await waitFor(() => {
+      expect(uploadCalls(fetchMock)).toHaveLength(2);
+    });
   });
 });
 
@@ -538,9 +568,11 @@ describe("audit reports in the workspace", () => {
     expect(payables).not.toHaveAttribute("aria-current");
     expect(auditList().getAllByText("Sample")).toHaveLength(2);
     const reportView = await findReport(TRAVEL.filename);
+    await openBenfordTab();
     expect(
       await reportView.findByRole("figure", { name: /leading digits of amount_usd/i }),
     ).toHaveTextContent("Conforms to Benford's Law");
+    await openFindingsTab();
     expect(findingRows()).toHaveLength(3);
     expect(reportView.getByText("420")).toBeVisible();
     const [request] = getCalls(fetchMock, reportUrl(TRAVEL.id));
@@ -559,6 +591,7 @@ describe("audit reports in the workspace", () => {
     await userEvent.click(auditList().getByRole("button", { name: /Q3_2026_Accounts_Payable/ }));
 
     const reportView = await findReport(PAYABLES.filename);
+    await openBenfordTab();
     expect(
       await reportView.findByText("Deviates from Benford's Law"),
     ).toBeVisible();
@@ -568,7 +601,7 @@ describe("audit reports in the workspace", () => {
     );
   });
 
-  it("lays each workspace out as a rail of list and form beside the selected item", async () => {
+  it("lays each workspace out as a rail of action and list beside the selected item", async () => {
     routeFetch(fetchMock, {
       [`GET ${AUDITS_URL}`]: () => jsonResponse({ items: [TRAVEL, PAYABLES], total: 2 }),
       [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, FINDINGS),
@@ -577,18 +610,17 @@ describe("audit reports in the workspace", () => {
 
     const audits = within(screen.getByRole("region", { name: "Spreadsheet audits" }));
     const list = audits.getByRole("navigation", { name: "Audits" });
-    const form = audits.getByRole("form", { name: /audit a spreadsheet/i });
+    const newAuditBtn = audits.getByRole("button", { name: /\+ new audit/i });
     const report = await audits.findByRole("region", { name: TRAVEL.filename });
-    // The rail holds the list, then the form; the selected report follows the rail.
-    expect(list.parentElement).toBe(form.parentElement);
-    expect(list.compareDocumentPosition(form)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(newAuditBtn).toBeVisible();
     expect(list.parentElement?.contains(report)).toBe(false);
-    expect(form.compareDocumentPosition(report)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(list.compareDocumentPosition(report)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(within(report).getByText("Complete")).toBeVisible();
 
+    await userEvent.click(screen.getByRole("tab", { name: "Transaction batches" }));
     const batches = within(screen.getByRole("region", { name: "Transaction batches" }));
     expect(batches.getByRole("navigation", { name: /evaluated batches/i })).toBeVisible();
-    expect(batches.getByRole("form", { name: /evaluate a transaction batch/i })).toBeVisible();
+    expect(batches.getByRole("button", { name: /\+ new batch/i })).toBeVisible();
   });
 
   it("polls a running audit every 1.5 seconds until it completes", async () => {
@@ -617,6 +649,7 @@ describe("audit reports in the workspace", () => {
     expect(getCalls(fetchMock, reportUrl(running.id))).toHaveLength(0);
 
     await advance(POLL_INTERVAL_MS);
+    await openFindingsTab();
     expect(await screen.findByRole("table", { name: /findings/i })).toBeVisible();
     expect(auditList().getByRole("button", { name: /ledger\.csv/ })).toHaveTextContent("Complete");
 
@@ -672,6 +705,7 @@ describe("audit reports in the workspace", () => {
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(1);
     await advance(POLL_INTERVAL_MS);
 
+    await openFindingsTab();
     expect(await screen.findByRole("table", { name: /findings/i })).toBeVisible();
     expect(getCalls(fetchMock, jobUrl(running.id))).toHaveLength(2);
     expect(reportView.queryByRole("alert")).not.toBeInTheDocument();
@@ -749,6 +783,7 @@ describe("audit reports in the workspace", () => {
     });
     await openDemoWorkspace();
     await findReport(TRAVEL.filename);
+    await openUploadDrawer();
 
     await userEvent.upload(fileInput(), csvFile());
     await startAudit();
@@ -759,6 +794,7 @@ describe("audit reports in the workspace", () => {
     expect((await findReport("ledger.csv")).getByText("The audit is pending.")).toBeVisible();
 
     await advance(POLL_INTERVAL_MS);
+    await openFindingsTab();
     await screen.findByRole("table", { name: /findings/i });
     expect(findingRows()).toHaveLength(2);
   });
@@ -787,6 +823,7 @@ describe("audit reports in the workspace", () => {
       [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, FINDINGS),
     });
     await openDemoWorkspace();
+    await openFindingsTab();
     await screen.findByRole("table", { name: /findings/i });
 
     await userEvent.selectOptions(screen.getByLabelText("Finding type"), "FORMULA_INJECTION");
@@ -816,6 +853,7 @@ describe("audit reports in the workspace", () => {
       [reportUrl(TRAVEL.id)]: reportHandler(TRAVEL, many),
     });
     await openDemoWorkspace();
+    await openFindingsTab();
     expect(await screen.findByText("Showing 1–25 of 30 findings")).toBeVisible();
 
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));

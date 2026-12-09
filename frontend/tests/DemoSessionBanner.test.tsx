@@ -19,12 +19,12 @@ describe("DemoSessionBanner", () => {
     vi.useRealTimers();
   });
 
-  it("announces evaluation mode and the one-hour limit", () => {
+  it("announces evaluation mode and the time-limit expiration notice", () => {
     render(<DemoSessionBanner startedAt={startedMinutesAgo(0)} />);
 
     const banner = screen.getByRole("status");
     expect(banner).toHaveTextContent(/evaluation mode/i);
-    expect(banner).toHaveTextContent(/1 hour/i);
+    expect(banner).toHaveTextContent("This demo session expires when the time limit ends.");
     expect(screen.getByRole("timer")).toHaveTextContent(/60 minutes remaining/i);
   });
 

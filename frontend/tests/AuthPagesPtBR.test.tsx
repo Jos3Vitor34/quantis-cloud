@@ -37,25 +37,37 @@ afterEach(() => {
 });
 
 describe("sign-in page in Portuguese", () => {
-  it("shows the heading, the demo button and the sign-in form in Portuguese", () => {
+  it("shows the heading, demo CTA, caption, pillars, preview and opens the sign-in modal in Portuguese", async () => {
     renderAppInPortuguese();
     expect(
       screen.getByRole("heading", { level: 1, name: "Encontre o lançamento que não fecha." }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /demonstração de 1 clique/i }),
+      screen.getByRole("button", { name: "Explorar demonstração (1 clique)" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Entre na sua conta" })).toBeInTheDocument();
-    expect(screen.getByLabelText("E-mail")).toBeInTheDocument();
-    expect(screen.getByLabelText("Senha")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Entrar" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Criar uma conta" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Acesso imediato para recrutadores • Sem cadastro • Sessão de 1h"),
+    ).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /razão de exemplo/i })).toBeInTheDocument();
+    expect(screen.getByText("Duplicidades e outliers")).toBeInTheDocument();
+    expect(screen.getByText("Lei de Benford")).toBeInTheDocument();
+    expect(screen.getByText("Parecer executivo com IA")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "Entre na sua conta" })).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("E-mail")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Senha")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Entrar" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("tab", { name: "Criar uma conta" })).toBeInTheDocument();
   });
 
   it("words empty-field errors in Portuguese and re-words them on a switch", async () => {
     renderAppInPortuguese();
     await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Entrar" }));
     expect(screen.getByText("Informe seu e-mail.")).toBeInTheDocument();
     expect(screen.getByText("Informe sua senha.")).toBeInTheDocument();
 
@@ -73,9 +85,11 @@ describe("sign-in page in Portuguese", () => {
       ),
     );
     renderAppInPortuguese();
-    await userEvent.type(screen.getByLabelText("E-mail"), "auditor@example.com");
-    await userEvent.type(screen.getByLabelText("Senha"), "wrong-pass1");
     await userEvent.click(screen.getByRole("button", { name: "Entrar" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(within(dialog).getByLabelText("E-mail"), "auditor@example.com");
+    await userEvent.type(within(dialog).getByLabelText("Senha"), "wrong-pass1");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Entrar" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("E-mail ou senha incorretos.");
     await userEvent.click(screen.getByRole("button", { name: "English" }));
@@ -114,6 +128,9 @@ describe("demo session in Portuguese", () => {
   it("shows the banner countdown in Portuguese", () => {
     renderInPortuguese(<DemoSessionBanner startedAt={new Date().toISOString()} />);
     expect(screen.getByText("Modo de avaliação.")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Esta sessão de demonstração expira ao fim do tempo limite.",
+    );
     expect(screen.getByRole("timer")).toHaveTextContent("60 minutos restantes.");
   });
 
@@ -132,7 +149,7 @@ describe("demo session in Portuguese", () => {
       );
     });
     renderAppInPortuguese();
-    await userEvent.click(screen.getByRole("button", { name: /demonstração de 1 clique/i }));
+    await userEvent.click(screen.getByRole("button", { name: "Explorar demonstração (1 clique)" }));
     const header = await screen.findByRole("banner");
     expect(within(header).getByRole("button", { name: "Encerrar demonstração" })).toBeInTheDocument();
   });

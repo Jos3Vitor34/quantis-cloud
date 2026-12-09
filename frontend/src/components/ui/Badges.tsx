@@ -109,9 +109,9 @@ export function tierRank(tier: BatchRiskTier): Rank {
 
 /** Only rank 4 is solid; the others are tints with a hairline in a related tone. */
 const RANK_CLASS: Record<Rank, string> = {
-  4: "border-error bg-error text-white",
+  4: "border-error bg-error text-on-error",
   3: "border-error/30 bg-alarm text-error",
-  2: "border-flag bg-flag text-ink",
+  2: "border-flag bg-flag text-on-flag",
   1: "border-rule-strong bg-surface text-ink",
 };
 
@@ -156,7 +156,7 @@ export function JudgementChip({ rank, children, className }: JudgementChipProps)
     <span
       data-rank={rank}
       className={cx(
-        "inline-flex items-center gap-1 rounded-xs border px-1.5 py-0.5 text-xs leading-4 font-semibold whitespace-nowrap",
+        "inline-flex items-center gap-1 rounded-xs border px-1.5 py-0.5 text-caption font-semibold whitespace-nowrap",
         RANK_CLASS[rank],
         className,
       )}
@@ -180,8 +180,8 @@ export function ProvenanceTag({ tone = "plain", className, children, ...rest }: 
     <span
       {...rest}
       className={cx(
-        "inline-block rounded-xs border border-rule-strong px-1.5 py-0.5 text-xs leading-4 font-medium whitespace-nowrap",
-        tone === "highlight" ? "bg-flag text-ink" : "text-ink-2",
+        "inline-block rounded-xs border border-rule-strong px-1.5 py-0.5 text-caption font-medium whitespace-nowrap",
+        tone === "highlight" ? "bg-flag text-on-flag" : "text-ink-2",
         className,
       )}
     >

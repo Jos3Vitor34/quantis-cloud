@@ -21,7 +21,10 @@ export function Panel({ as: Element = "section", className, children, ...rest }:
   return (
     <Element
       {...rest}
-      className={cx("rounded-lg border border-rule bg-surface p-4 md:p-6", className)}
+      className={cx(
+        "rounded-lg border border-rule bg-surface p-4 shadow-panel transition-shadow duration-200 md:p-6 motion-reduce:transition-none",
+        className,
+      )}
     >
       {children}
     </Element>
@@ -55,5 +58,18 @@ export function Identifier({ className, children }: { className?: string; childr
     >
       {children}
     </code>
+  );
+}
+
+/** Subtle shimmer placeholder shown while panels or lists are loading. */
+export function Skeleton({ className }: { className?: string }) {
+  return (
+    <div
+      aria-hidden="true"
+      className={cx(
+        "animate-shimmer rounded-md bg-sunken motion-reduce:animate-none",
+        className,
+      )}
+    />
   );
 }

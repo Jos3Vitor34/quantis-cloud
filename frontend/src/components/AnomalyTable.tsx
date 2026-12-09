@@ -2,11 +2,13 @@ import { useId } from "react";
 import type { ReactNode } from "react";
 
 import { ANOMALY_TYPES, Breakable, SEVERITIES, SeverityBadge } from "./auditLabels";
-import { buttonClass, FIELD, FIELD_LABEL } from "./ui/controls";
+import { Button } from "./ui/Button";
+import { FIELD, FIELD_LABEL } from "./ui/controls";
 import { cx } from "./ui/cx";
 import { Cell, DataTable, HeaderCell, Row, TableRegion } from "./ui/DataTable";
 import { Identifier } from "./ui/Surface";
 import { useI18n } from "../i18n/I18nProvider";
+import { localizeExpectedThreshold } from "../i18n/localizeRules";
 import type { AnomalyResponse, AnomalySeverity, AnomalyType } from "../types/audit";
 
 export interface AnomalyFilters {
@@ -29,11 +31,6 @@ export interface AnomalyTableProps extends AnomalyFilters {
 
 // FIELD sets `w-full`; the breakpoint width only applies from `sm`, so the two never compete.
 const SELECT_CLASS = cx(FIELD, "sm:w-60");
-const PAGE_BUTTON_CLASS = buttonClass({
-  variant: "secondary",
-  size: "sm",
-  disabledCursor: "not-allowed",
-});
 
 /** Placeholders for cells a finding does not have: tertiary ink, never italic. */
 function Muted({ children }: { children: ReactNode }) {
@@ -63,7 +60,7 @@ export function AnomalyTable({
 }: AnomalyTableProps) {
   const typeId = useId();
   const severityId = useId();
-  const { t, format } = useI18n();
+  const { t, format, locale } = useI18n();
   const filtered = anomalyType !== null || severity !== null;
   const first = offset + 1;
   const last = offset + anomalies.length;
@@ -147,13 +144,13 @@ export function AnomalyTable({
               <tbody>
                 {anomalies.map((finding) => (
                   <Row key={finding.id}>
-                    <Cell>
+                    <Cell className="whitespace-nowrap">
                       <SeverityBadge severity={finding.severity} />
                     </Cell>
-                    <Cell className="font-medium">
+                    <Cell className="font-medium whitespace-nowrap">
                       {t.labels.anomalyType[finding.anomaly_type]}
                     </Cell>
-                    <Cell numeric>
+                    <Cell numeric className="whitespace-nowrap">
                       {finding.row_index === null ? (
                         <Muted>{t.anomalyTable.wholeColumn}</Muted>
                       ) : (
@@ -167,11 +164,11 @@ export function AnomalyTable({
                         <Breakable text={finding.column_name} />
                       )}
                     </Cell>
-                    <Cell className="max-w-[16rem] break-all tabular-nums">
+                    <Cell className="max-w-[22rem] break-words tabular-nums">
                       <ObservedValue value={finding.observed_value} />
                     </Cell>
-                    <Cell className="max-w-[14rem] break-all text-ink-2 tabular-nums">
-                      {finding.expected_or_threshold}
+                    <Cell className="max-w-[20rem] break-words text-ink-2 tabular-nums">
+                      {localizeExpectedThreshold(finding.expected_or_threshold, locale)}
                     </Cell>
                   </Row>
                 ))}
@@ -196,30 +193,32 @@ export function AnomalyTable({
           </p>
           <div className="flex gap-2">
             {/* aria-disabled, not `disabled`: reaching the last page keeps focus on the button. */}
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              disabledCursor="not-allowed"
               aria-disabled={atStart}
               onClick={() => {
                 if (!atStart) {
                   onPageChange(Math.max(0, offset - limit));
                 }
               }}
-              className={PAGE_BUTTON_CLASS}
             >
               {t.anomalyTable.previous}
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabledCursor="not-allowed"
               aria-disabled={atEnd}
               onClick={() => {
                 if (!atEnd) {
                   onPageChange(offset + limit);
                 }
               }}
-              className={PAGE_BUTTON_CLASS}
             >
               {t.anomalyTable.next}
-            </button>
+            </Button>
           </div>
         </div>
       )}

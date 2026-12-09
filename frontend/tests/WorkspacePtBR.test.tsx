@@ -59,6 +59,7 @@ describe("workspace in Portuguese", () => {
       await screen.findByRole("button", { name: "Baixar Excel destacado (.xlsx)" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Linhas")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "Lei de Benford" }));
     expect(screen.getByRole("heading", { name: "Lei de Benford" })).toBeInTheDocument();
   });
 
@@ -66,6 +67,7 @@ describe("workspace in Portuguese", () => {
     routeWorkspace(fetchMock);
     await openDemoWorkspaceInPortuguese();
 
+    await userEvent.click(screen.getByRole("button", { name: "+ Nova auditoria" }));
     const form = screen.getByRole("form", { name: "Auditar uma planilha" });
     expect(within(form).getByText("Solte um arquivo .csv ou .xlsx aqui")).toBeInTheDocument();
     expect(within(form).getByText("Até 5 MB no modo de demonstração")).toBeInTheDocument();

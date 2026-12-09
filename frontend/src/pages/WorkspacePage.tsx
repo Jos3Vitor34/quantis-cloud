@@ -15,9 +15,14 @@ import {
 import { BenfordChart } from "../components/BenfordChart";
 import { DemoSessionBanner } from "../components/DemoSessionBanner";
 import { LanguageSwitch } from "../components/LanguageSwitch";
+import { ThemeSwitch } from "../components/ThemeSwitch";
+import { SECTION_IDS, WorkspaceOutline } from "../components/WorkspaceOutline";
+import type { WorkspaceModule } from "../components/WorkspaceOutline";
 import { ExecutiveReportPanel } from "../components/ExecutiveReportPanel";
 import type { ExecutiveReportLoader } from "../components/ExecutiveReportPanel";
-import { buttonClass, RAIL_HEADING, RAIL_ITEM } from "../components/ui/controls";
+import { Button } from "../components/ui/Button";
+import { RAIL_HEADING, RAIL_ITEM } from "../components/ui/controls";
+import { cx } from "../components/ui/cx";
 import {
   Cell,
   DataTable,
@@ -28,7 +33,11 @@ import {
 } from "../components/ui/DataTable";
 import { PAGE_WIDTH } from "../components/ui/layout";
 import { MasterDetail } from "../components/ui/MasterDetail";
-import { Inset, Panel } from "../components/ui/Surface";
+import { RevealOnScroll } from "../components/ui/RevealOnScroll";
+import { ScrollProgress } from "../components/ui/ScrollProgress";
+import { SectionIcon } from "../components/ui/SectionIcon";
+import { SlideOver } from "../components/ui/SlideOver";
+import { Inset, Panel, Skeleton } from "../components/ui/Surface";
 import { useAuth } from "../context/AuthContext";
 import type { Formatters } from "../i18n/format";
 import { useI18n } from "../i18n/I18nProvider";
@@ -162,16 +171,43 @@ function Figure({ term, value }: { term: string; value: string }) {
   );
 }
 
+const SEVERITY_BAR_CLASS = {
+  CRITICAL: "bg-error",
+  HIGH: "bg-alarm border-r border-error/30",
+  MEDIUM: "bg-flag",
+  LOW: "bg-rule-strong",
+} as const;
+
 function SeverityCounts({ summary }: { summary: AuditMetadataSummary }) {
   const { t, format } = useI18n();
   const present = SEVERITIES.filter((level) => (summary.anomaly_counts_by_severity[level] ?? 0) > 0);
   if (present.length === 0) {
     return null;
   }
+  const total = present.reduce(
+    (sum, level) => sum + (summary.anomaly_counts_by_severity[level] ?? 0),
+    0,
+  );
   return (
     <div className="mt-5">
       <p className="text-label font-medium text-ink-3">{t.workspace.bySeverity}</p>
-      <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
+      <div
+        aria-hidden="true"
+        className="mt-2 flex h-2.5 w-full overflow-hidden rounded-full border border-rule bg-sunken"
+      >
+        {present.map((level) => {
+          const count = summary.anomaly_counts_by_severity[level] ?? 0;
+          const pct = total > 0 ? (count / total) * 100 : 0;
+          return (
+            <div
+              key={level}
+              className={`${SEVERITY_BAR_CLASS[level]} h-full transition-[width] duration-500 ease-out`}
+              style={{ width: `${String(pct)}%` }}
+            />
+          );
+        })}
+      </div>
+      <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-2">
         {present.map((level) => (
           <li key={level} className="inline-flex items-center gap-2 text-ui tabular-nums">
             <SeverityBadge severity={level} />
@@ -274,14 +310,9 @@ function ExportWorkbookButton({
 
   return (
     <div className="flex flex-col items-start gap-2 sm:items-end">
-      <button
-        type="button"
-        aria-disabled={pending}
-        onClick={start}
-        className={buttonClass({ variant: "primary" })}
-      >
+      <Button variant="primary" aria-disabled={pending} onClick={start}>
         {pending ? t.workspace.exportPending : t.workspace.exportButton}
-      </button>
+      </Button>
       <p className="max-w-[40ch] text-label text-ink-3 sm:text-right">{t.workspace.exportHint}</p>
       {error !== null && (
         <p role="alert" className="max-w-[40ch] text-ui font-medium text-error sm:text-right">
@@ -291,6 +322,8 @@ function ExportWorkbookButton({
     </div>
   );
 }
+
+type AuditDetailTab = "risks" | "benford" | "findings";
 
 interface ReportViewProps {
   job: AuditJobResponse;
@@ -305,6 +338,8 @@ interface ReportViewProps {
   onPageChange: (offset: number) => void;
   loadExecutiveReport: ExecutiveReportLoader;
   downloadExport: ExportDownloader;
+  activeTab: AuditDetailTab;
+  onTabChange: (tab: AuditDetailTab) => void;
 }
 
 function ReportView({
@@ -319,6 +354,8 @@ function ReportView({
   onPageChange,
   loadExecutiveReport,
   downloadExport,
+  activeTab,
+  onTabChange,
 }: ReportViewProps) {
   const headingId = useId();
   const { t, format } = useI18n();
@@ -376,13 +413,9 @@ function ReportView({
       </div>
 
       {ACTIVE_STATUSES.has(job.status) && pollStopped && (
-        <button
-          type="button"
-          onClick={onCheckAgain}
-          className={`mt-3 ${buttonClass({ variant: "secondary" })}`}
-        >
+        <Button variant="secondary" onClick={onCheckAgain} className="mt-3">
           {t.workspace.checkAgain}
-        </button>
+        </Button>
       )}
 
       {error !== null && (
@@ -392,12 +425,16 @@ function ReportView({
       )}
 
       {job.status === "COMPLETED" && report === null && error === null && (
-        <p className="mt-6 text-ink-2">{t.workspace.loadingReport}</p>
+        <div className="mt-6 space-y-3">
+          <p className="text-ui text-ink-2">{t.workspace.loadingReport}</p>
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-40 w-full" />
+        </div>
       )}
 
       {job.status === "COMPLETED" && report !== null && (
         <>
-          <Panel as="div" className="mt-6">
+          <Panel id={SECTION_IDS.overview} as="div" className="mt-6 scroll-mt-20">
             <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
               <Figure term={t.workspace.rows} value={format.count(job.row_count ?? 0)} />
               <Figure term={t.workspace.columns} value={format.count(job.column_count ?? 0)} />
@@ -422,57 +459,156 @@ function ReportView({
             )}
           </Panel>
 
-          {summary !== null && (
-            <>
-              <div className="mt-6">
-                <ExecutiveReportPanel jobId={job.id} loadReport={loadExecutiveReport} />
+          {(() => {
+            const subTabsBar = (
+              <div
+                role="tablist"
+                aria-label={t.navigation.auditSectionsLabel}
+                className="relative z-10 mt-6 flex flex-wrap items-center gap-1.5 rounded-lg border border-rule bg-surface p-1.5 shadow-control"
+              >
+                {(
+                  [
+                    {
+                      id: "risks" as const,
+                      icon: "executive" as const,
+                      label: t.navigation.risksAndRemediation,
+                    },
+                    {
+                      id: "benford" as const,
+                      icon: "benford" as const,
+                      label: t.navigation.benfordTab,
+                    },
+                    {
+                      id: "findings" as const,
+                      icon: "findings" as const,
+                      label: `${t.navigation.findingsAndColumns} (${format.count(report.total_anomalies)})`,
+                    },
+                  ] as const
+                ).map((tab) => {
+                  const selected = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => {
+                        onTabChange(tab.id);
+                      }}
+                      className={cx(
+                        "inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-ui font-medium transition-[color,background-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen",
+                        selected
+                          ? "bg-pen-tint text-pen shadow-control"
+                          : "text-ink-2 hover:bg-sunken hover:text-ink",
+                      )}
+                    >
+                      <SectionIcon name={tab.icon} className="h-4 w-4" />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
               </div>
+            );
 
-              <Panel as="div" className="mt-6">
-                <h4 className="font-display text-h2 font-semibold">
-                  {t.workspace.benfordHeading}
-                </h4>
-                <p className="mt-1 max-w-[65ch] text-ui text-ink-2">{t.workspace.benfordIntro}</p>
-                <div className="mt-5 space-y-8">
-                  {tested.map((analysis) => (
-                    <BenfordChart key={analysis.column_name} analysis={analysis} />
-                  ))}
+            if (summary !== null) {
+              return (
+                <div id={SECTION_IDS.executive} className="mt-6 scroll-mt-20">
+                  <ExecutiveReportPanel
+                    jobId={job.id}
+                    loadReport={loadExecutiveReport}
+                    showDetails={activeTab === "risks"}
+                    tabsBar={subTabsBar}
+                  />
                 </div>
-                {tested.length === 0 && (
-                  <p className="mt-4 text-prose">{t.workspace.benfordNone}</p>
-                )}
-                {untested.length > 0 && (
-                  <p className="mt-4 max-w-[65ch] text-ui text-ink-3">
-                    {t.workspace.benfordUntested(
-                      untested.map((analysis) => analysis.column_name).join(", "),
-                    )}
-                  </p>
-                )}
-              </Panel>
+              );
+            }
+            return subTabsBar;
+          })()}
 
-              <h4 className="mt-8 font-display text-h2 font-semibold">
-                {t.workspace.columnsHeading}
-              </h4>
-              <ColumnTable columns={summary.columns} />
-            </>
+          {summary !== null && activeTab === "benford" && (
+            <div id={SECTION_IDS.benford} className="mt-6 scroll-mt-20">
+              <RevealOnScroll>
+                <Panel as="div">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-rule bg-sunken text-pen">
+                      <SectionIcon name="benford" />
+                    </span>
+                    <h4 className="font-display text-h2 font-semibold">
+                      {t.workspace.benfordHeading}
+                    </h4>
+                  </div>
+                  <p className="mt-2 max-w-[65ch] text-ui text-ink-2">
+                    {t.workspace.benfordIntro}
+                  </p>
+                  <div className="mt-5 space-y-8">
+                    {tested.map((analysis) => (
+                      <BenfordChart key={analysis.column_name} analysis={analysis} />
+                    ))}
+                  </div>
+                  {tested.length === 0 && (
+                    <p className="mt-4 text-prose">{t.workspace.benfordNone}</p>
+                  )}
+                  {untested.length > 0 && (
+                    <p className="mt-4 max-w-[65ch] text-ui text-ink-3">
+                      {t.workspace.benfordUntested(
+                        untested.map((analysis) => analysis.column_name).join(", "),
+                      )}
+                    </p>
+                  )}
+                </Panel>
+              </RevealOnScroll>
+            </div>
           )}
 
-          <h4 className="mt-8 font-display text-h2 font-semibold">
-            {t.workspace.findingsHeading}
-          </h4>
-          <div className="mt-3">
-            <AnomalyTable
-              anomalies={report.anomalies}
-              total={report.total_anomalies}
-              limit={report.limit}
-              offset={report.offset}
-              anomalyType={filters.anomalyType}
-              severity={filters.severity}
-              onFilterChange={onFilterChange}
-              onPageChange={onPageChange}
-              busy={loading}
-            />
-          </div>
+          {activeTab === "findings" && (
+            <>
+              <div id={SECTION_IDS.findings} className="mt-6 scroll-mt-20">
+                <RevealOnScroll>
+                  <Panel as="div">
+                    <div className="flex items-center gap-2.5">
+                      <span className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-rule bg-sunken text-pen">
+                        <SectionIcon name="findings" />
+                      </span>
+                      <h4 className="font-display text-h2 font-semibold">
+                        {t.workspace.findingsHeading}
+                      </h4>
+                    </div>
+                    <div className="mt-4">
+                      <AnomalyTable
+                        anomalies={report.anomalies}
+                        total={report.total_anomalies}
+                        limit={report.limit}
+                        offset={report.offset}
+                        anomalyType={filters.anomalyType}
+                        severity={filters.severity}
+                        onFilterChange={onFilterChange}
+                        onPageChange={onPageChange}
+                        busy={loading}
+                      />
+                    </div>
+                  </Panel>
+                </RevealOnScroll>
+              </div>
+
+              {summary !== null && (
+                <div id={SECTION_IDS.columns} className="mt-6 scroll-mt-20">
+                  <RevealOnScroll>
+                    <Panel as="div">
+                      <div className="flex items-center gap-2.5">
+                        <span className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-rule bg-sunken text-pen">
+                          <SectionIcon name="columns" />
+                        </span>
+                        <h4 className="font-display text-h2 font-semibold">
+                          {t.workspace.columnsHeading}
+                        </h4>
+                      </div>
+                      <ColumnTable columns={summary.columns} />
+                    </Panel>
+                  </RevealOnScroll>
+                </div>
+              )}
+            </>
+          )}
         </>
       )}
     </section>
@@ -487,9 +623,18 @@ interface LoadedReport {
 }
 
 /** Job list, live status polling and the selected job's report. */
-function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
+function AuditWorkspace({
+  isDemo,
+  activeTab,
+  onTabChange,
+}: {
+  isDemo: boolean;
+  activeTab: AuditDetailTab;
+  onTabChange: (tab: AuditDetailTab) => void;
+}) {
   const { authorizedRequest } = useAuth();
   const { t } = useI18n();
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [jobs, setJobs] = useState<AuditJobResponse[] | null>(null);
   const [listError, setListError] = useState<Failure | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -699,25 +844,36 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
         : null;
 
   return (
-    <MasterDetail
-      title={t.workspace.auditsTitle}
-      description={t.workspace.auditsDescription}
-      rail={
-        <>
-          <JobList
-            jobs={jobs}
-            error={listError === null ? null : failureText(t.workspace.listFailed, listError, t)}
-            selectedId={selectedId}
-            onSelect={select}
-          />
-          <AuditUploadForm isDemo={isDemo} onUploaded={handleUploaded} />
-        </>
-      }
-    >
-      {selectedJob === null ? (
-        <Inset className="text-ui text-ink-2">{t.workspace.selectPrompt}</Inset>
-      ) : (
-        <ReportView
+    <>
+      <MasterDetail
+        title={t.workspace.auditsTitle}
+        description={t.workspace.auditsDescription}
+        rail={
+          <>
+            <div className="border-b border-rule p-3">
+              <Button
+                variant="primary"
+                block
+                onClick={() => {
+                  setDrawerOpen(true);
+                }}
+              >
+                {t.navigation.newAudit}
+              </Button>
+            </div>
+            <JobList
+              jobs={jobs}
+              error={listError === null ? null : failureText(t.workspace.listFailed, listError, t)}
+              selectedId={selectedId}
+              onSelect={select}
+            />
+          </>
+        }
+      >
+        {selectedJob === null ? (
+          <Inset className="text-ui text-ink-2">{t.workspace.selectPrompt}</Inset>
+        ) : (
+          <ReportView
             job={selectedJob}
             report={shown?.report ?? null}
             loading={reportLoading}
@@ -732,9 +888,29 @@ function AuditWorkspace({ isDemo }: { isDemo: boolean }) {
             onPageChange={setOffset}
             loadExecutiveReport={loadExecutiveReport}
             downloadExport={downloadExport}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
           />
-      )}
-    </MasterDetail>
+        )}
+      </MasterDetail>
+
+      <SlideOver
+        open={drawerOpen}
+        title={t.upload.heading}
+        closeLabel={t.navigation.closeDialog}
+        onClose={() => {
+          setDrawerOpen(false);
+        }}
+      >
+        <AuditUploadForm
+          isDemo={isDemo}
+          onUploaded={(job) => {
+            handleUploaded(job);
+            setDrawerOpen(false);
+          }}
+        />
+      </SlideOver>
+    </>
   );
 }
 
@@ -743,9 +919,21 @@ export function WorkspacePage() {
   const { session, signOut } = useAuth();
   const { t } = useI18n();
   const [signingOut, setSigningOut] = useState(false);
+  const [activeModule, setActiveModule] = useState<WorkspaceModule>("audits");
+  const [auditTab, setAuditTab] = useState<AuditDetailTab>("risks");
 
   if (session === null) {
-    return <Navigate to="/" replace />;
+    return <Navigate to="/" replace state={signingOut ? undefined : { requireAuth: true }} />;
+  }
+
+  function handleOutlineNavigate(sectionId: string) {
+    if (sectionId === SECTION_IDS.benford) {
+      setAuditTab("benford");
+    } else if (sectionId === SECTION_IDS.findings || sectionId === SECTION_IDS.columns) {
+      setAuditTab("findings");
+    } else if (sectionId === SECTION_IDS.patterns || sectionId === SECTION_IDS.remediation) {
+      setAuditTab("risks");
+    }
   }
 
   const idleLabel = session.user.is_demo ? t.banner.endDemo : t.banner.signOut;
@@ -762,11 +950,13 @@ export function WorkspacePage() {
 
   return (
     <>
+      <ScrollProgress />
       {session.user.is_demo && <DemoSessionBanner startedAt={session.user.created_at} />}
-      <header className="border-b border-rule bg-surface px-4 sm:px-6">
+      <header className="sticky top-0 z-20 border-b border-rule/80 bg-surface/85 px-4 backdrop-blur-md transition-colors duration-200 sm:px-6">
         <div className={`${PAGE_WIDTH} flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2`}>
           <p className="font-display text-h3 font-semibold">Quantis Cloud</p>
-          <div className="ml-auto flex items-center gap-4">
+          <div className="ml-auto flex items-center gap-3">
+            <ThemeSwitch />
             <LanguageSwitch />
             <button
               type="button"
@@ -790,9 +980,70 @@ export function WorkspacePage() {
           <span className="font-medium break-all text-ink">{session.user.email}</span>.
           {session.user.is_demo && t.workspace.demoIntro}
         </p>
-        <div className="mt-8 space-y-12">
-          <AuditWorkspace isDemo={session.user.is_demo} />
-          <BatchAnomalyPanel />
+        {/* Primary module tabs separate Audits and Batches to cut vertical scrolling in half. */}
+        <div
+          role="tablist"
+          aria-label={t.navigation.modulesLabel}
+          className="mt-6 flex flex-wrap items-center gap-2 border-b border-rule pb-3"
+        >
+          {(
+            [
+              { id: "audits" as const, icon: "overview" as const, label: t.navigation.auditsTab },
+              { id: "batches" as const, icon: "batches" as const, label: t.navigation.batchesTab },
+            ] as const
+          ).map((mod) => {
+            const selected = activeModule === mod.id;
+            return (
+              <button
+                key={mod.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => {
+                  setActiveModule(mod.id);
+                }}
+                className={cx(
+                  "inline-flex items-center gap-2 rounded-md border px-4 py-2 text-ui font-medium transition-[color,background-color,border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen",
+                  selected
+                    ? "border-pen bg-pen-tint text-pen shadow-control"
+                    : "border-rule bg-surface text-ink-2 hover:border-rule-strong hover:text-ink",
+                )}
+              >
+                <SectionIcon name={mod.icon} />
+                <span>{mod.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <WorkspaceOutline
+          variant="bar"
+          activeModule={activeModule}
+          activeTabKey={activeModule === "audits" ? auditTab : "batches"}
+          onNavigate={handleOutlineNavigate}
+        />
+
+        {/* No `items-start` here so the right-hand sticky `<aside>` spans the full row height. */}
+        <div className="mt-6 flex gap-8">
+          <div className="min-w-0 flex-1">
+            {activeModule === "audits" ? (
+              <AuditWorkspace
+                isDemo={session.user.is_demo}
+                activeTab={auditTab}
+                onTabChange={setAuditTab}
+              />
+            ) : (
+              <div id={SECTION_IDS.batches} className="scroll-mt-20">
+                <BatchAnomalyPanel />
+              </div>
+            )}
+          </div>
+          <WorkspaceOutline
+            variant="sidebar"
+            activeModule={activeModule}
+            activeTabKey={activeModule === "audits" ? auditTab : "batches"}
+            onNavigate={handleOutlineNavigate}
+          />
         </div>
       </main>
     </>

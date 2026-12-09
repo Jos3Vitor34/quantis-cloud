@@ -34,14 +34,22 @@
   --color-clear: #1f6b45;
   --color-clear-tint: #d8eadf;
 
-  /* Self-hosted variable faces (main.tsx), with the previous system stacks as fallbacks. */
-  --font-display: "Source Serif 4 Variable", Georgia, "Iowan Old Style", "Times New Roman", serif;
-  --font-sans:
-    "Source Sans 3 Variable", ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial,
+  /* Foreground ink on solid/highlighted fills (maintains >= 4.5:1 in light and dark themes). */
+  --color-on-pen: #ffffff;
+  --color-on-flag: #14202b;
+  --color-on-error: #ffffff;
+
+  /* Self-hosted Google-style geometric variable faces (main.tsx), with system fallbacks. */
+  --font-display:
+    "Plus Jakarta Sans Variable", "DM Sans Variable", ui-sans-serif, system-ui, "Segoe UI", Roboto,
     sans-serif;
-  --font-mono: "Source Code Pro Variable", ui-monospace, Consolas, "Courier New", monospace;
+  --font-sans:
+    "DM Sans Variable", ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "Roboto Mono Variable", ui-monospace, Consolas, "Courier New", monospace;
 
   /* Type scale (The Elements of Typographic Style): 12 13 14 16 18 21 24 36 48. */
+  --text-caption: 0.75rem;
+  --text-caption--line-height: 1rem;
   --text-label: 0.8125rem;
   --text-label--line-height: 1.125rem;
   --text-ui: 0.875rem;
@@ -58,8 +66,178 @@
   --text-figure--line-height: 2.5rem;
   --text-display: 3rem;
   --text-display--line-height: 3.25rem;
+
+  /* Subtle elevation shadows (Modern Fintech / Living Ledger). */
+  --shadow-control: 0 1px 2px rgb(20 32 43 / 0.06);
+  --shadow-panel: 0 1px 2px rgb(20 32 43 / 0.05), 0 8px 24px -12px rgb(20 32 43 / 0.12);
+  --shadow-panel-hover: 0 2px 6px rgb(20 32 43 / 0.08), 0 14px 32px -12px rgb(20 32 43 / 0.18);
+  --shadow-primary: 0 1px 2px rgb(23 59 163 / 0.28), 0 6px 16px -6px rgb(31 79 216 / 0.42);
+
+  /* Motion tokens: restrained, purposeful choreography (honors prefers-reduced-motion). */
+  --animate-fade-up: fade-up 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  --animate-scan-row: scan-row 680ms cubic-bezier(0.16, 1, 0.3, 1) 260ms both;
+  --animate-bar-grow: bar-grow 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  --animate-shimmer: shimmer 1.6s ease-in-out infinite;
+
+  @keyframes fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes scan-row {
+    from {
+      opacity: 0.35;
+      transform: translateX(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes bar-grow {
+    from {
+      transform: scaleY(0);
+    }
+    to {
+      transform: scaleY(1);
+    }
+  }
+
+  @keyframes shimmer {
+    0%,
+    100% {
+      opacity: 0.55;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+}
+
+:root {
+  color-scheme: light;
+  --hero-glow-a: rgb(31 79 216 / 0.09);
+  --hero-glow-b: rgb(31 107 69 / 0.08);
+}
+
+/*
+ * Night ledger dark theme (FRONTEND_DESIGN.md §3.1, phase 2).
+ * Activates automatically via OS preference unless overridden by [data-theme="light"],
+ * or explicitly via [data-theme="dark"].
+ */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-ledger: #111815;
+    --color-surface: #18201c;
+    --color-sunken: #0c120f;
+    --color-rule: #2a3530;
+    --color-rule-strong: #3d4a44;
+    --color-ink: #e6ece7;
+    --color-ink-2: #a9b5ae;
+    --color-ink-3: #87948d;
+    --color-pen: #7b9bff;
+    --color-pen-deep: #a3b8ff;
+    --color-pen-tint: #1c2747;
+    --color-flag: #4a3f1a;
+    --color-alarm: #3d1f1c;
+    --color-error: #ff9a8f;
+    --color-clear: #7fd1a3;
+    --color-clear-tint: #16301f;
+    --color-on-pen: #111815;
+    --color-on-flag: #f3d98b;
+    --color-on-error: #111815;
+    --shadow-control: 0 1px 2px rgb(0 0 0 / 0.38);
+    --shadow-panel: 0 1px 2px rgb(0 0 0 / 0.42), 0 12px 32px -12px rgb(0 0 0 / 0.6);
+    --shadow-panel-hover: 0 4px 10px rgb(0 0 0 / 0.48), 0 18px 40px -12px rgb(0 0 0 / 0.72);
+    --shadow-primary: 0 1px 2px rgb(0 0 0 / 0.45), 0 8px 20px -6px rgb(123 155 255 / 0.35);
+    --hero-glow-a: rgb(123 155 255 / 0.14);
+    --hero-glow-b: rgb(127 209 163 / 0.1);
+  }
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --color-ledger: #111815;
+  --color-surface: #18201c;
+  --color-sunken: #0c120f;
+  --color-rule: #2a3530;
+  --color-rule-strong: #3d4a44;
+  --color-ink: #e6ece7;
+  --color-ink-2: #a9b5ae;
+  --color-ink-3: #87948d;
+  --color-pen: #7b9bff;
+  --color-pen-deep: #a3b8ff;
+  --color-pen-tint: #1c2747;
+  --color-flag: #4a3f1a;
+  --color-alarm: #3d1f1c;
+  --color-error: #ff9a8f;
+  --color-clear: #7fd1a3;
+  --color-clear-tint: #16301f;
+  --color-on-pen: #111815;
+  --color-on-flag: #f3d98b;
+  --color-on-error: #111815;
+  --shadow-control: 0 1px 2px rgb(0 0 0 / 0.38);
+  --shadow-panel: 0 1px 2px rgb(0 0 0 / 0.42), 0 12px 32px -12px rgb(0 0 0 / 0.6);
+  --shadow-panel-hover: 0 4px 10px rgb(0 0 0 / 0.48), 0 18px 40px -12px rgb(0 0 0 / 0.72);
+  --shadow-primary: 0 1px 2px rgb(0 0 0 / 0.45), 0 8px 20px -6px rgb(123 155 255 / 0.35);
+  --hero-glow-a: rgb(123 155 255 / 0.14);
+  --hero-glow-b: rgb(127 209 163 / 0.1);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --color-ledger: #eef2ec;
+  --color-surface: #fcfdfb;
+  --color-sunken: #e4eae2;
+  --color-rule: #c9d3cb;
+  --color-rule-strong: #9fb0a4;
+  --color-ink: #14202b;
+  --color-ink-2: #45525e;
+  --color-ink-3: #5f6b76;
+  --color-pen: #1f4fd8;
+  --color-pen-deep: #173ba3;
+  --color-pen-tint: #dfe7fb;
+  --color-flag: #f3d98b;
+  --color-alarm: #f6d6d1;
+  --color-error: #9b1c1c;
+  --color-clear: #1f6b45;
+  --color-clear-tint: #d8eadf;
+  --color-on-pen: #ffffff;
+  --color-on-flag: #14202b;
+  --color-on-error: #ffffff;
+  --shadow-control: 0 1px 2px rgb(20 32 43 / 0.06);
+  --shadow-panel: 0 1px 2px rgb(20 32 43 / 0.05), 0 8px 24px -12px rgb(20 32 43 / 0.12);
+  --shadow-panel-hover: 0 2px 6px rgb(20 32 43 / 0.08), 0 14px 32px -12px rgb(20 32 43 / 0.18);
+  --shadow-primary: 0 1px 2px rgb(23 59 163 / 0.28), 0 6px 16px -6px rgb(31 79 216 / 0.42);
+  --hero-glow-a: rgb(31 79 216 / 0.09);
+  --hero-glow-b: rgb(31 107 69 / 0.08);
+}
+
+/* Subtle atmospheric light behind login/register hero; never interferes with reading contrast. */
+.hero-ambient {
+  background-image:
+    radial-gradient(60% 45% at 15% 0%, var(--hero-glow-a), transparent 70%),
+    radial-gradient(50% 40% at 88% 8%, var(--hero-glow-b), transparent 70%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 body {
-  @apply bg-ledger font-sans text-ink antialiased;
+  @apply bg-ledger font-sans text-ink antialiased transition-colors duration-200;
 }

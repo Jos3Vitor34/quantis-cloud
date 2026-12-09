@@ -1,4 +1,5 @@
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { en } from "../src/i18n/en";
@@ -126,39 +127,46 @@ describe("Portuguese workspace", () => {
     await openDemoWorkspaceInPortuguese();
     await screen.findByRole("heading", { name: "Resumo executivo" });
     await screen.findByRole("group", { name: "Exposição financeira calculada" });
-    await screen.findByRole("meter", { name: "Pontuação de risco do lote" });
+    await userEvent.click(screen.getByRole("tab", { name: /Achados e colunas/ }));
     expect(within(screen.getByRole("table", { name: "Achados" })).getAllByRole("row").length).toBe(3);
 
-    // Backend content (narratives, explanations, flags, names) is English by design; strip it.
-    const backend = [
-      executiveReport().executive_summary,
-      ...executiveReport().key_patterns.flatMap((pattern) => [
-        pattern.headline,
-        pattern.narrative,
-        pattern.financial_risk_impact,
-      ]),
-      ...executiveReport().priority_remediation_actions.flatMap((step) => [
-        step.control_area,
-        step.action,
-      ]),
-      evaluation.summary_narrative,
-      ...evaluation.anomalies.flatMap((finding) => [finding.explanation, ...finding.audit_flags]),
-    ];
-    let text = document.body.textContent;
-    for (const content of backend) {
-      text = text.split(content).join("");
-    }
-    const attributes = [...document.querySelectorAll("[aria-label], [title], [aria-valuetext]")]
-      .flatMap((element) => [
-        element.getAttribute("aria-label") ?? "",
-        element.getAttribute("title") ?? "",
-        element.getAttribute("aria-valuetext") ?? "",
-      ])
-      .join("\n");
+    const checkNoEnglishSentinels = () => {
+      // Backend content (narratives, explanations, flags, names) is English by design; strip it.
+      const backend = [
+        executiveReport().executive_summary,
+        ...executiveReport().key_patterns.flatMap((pattern) => [
+          pattern.headline,
+          pattern.narrative,
+          pattern.financial_risk_impact,
+        ]),
+        ...executiveReport().priority_remediation_actions.flatMap((step) => [
+          step.control_area,
+          step.action,
+        ]),
+        evaluation.summary_narrative,
+        ...evaluation.anomalies.flatMap((finding) => [finding.explanation, ...finding.audit_flags]),
+      ];
+      let text = document.body.textContent;
+      for (const content of backend) {
+        text = text.split(content).join("");
+      }
+      const attributes = [...document.querySelectorAll("[aria-label], [title], [aria-valuetext]")]
+        .flatMap((element) => [
+          element.getAttribute("aria-label") ?? "",
+          element.getAttribute("title") ?? "",
+          element.getAttribute("aria-valuetext") ?? "",
+        ])
+        .join("\n");
 
-    const found = SENTINELS.filter(
-      (sentinel) => text.includes(sentinel) || attributes.includes(sentinel),
-    );
-    expect(found).toEqual([]);
+      const found = SENTINELS.filter(
+        (sentinel) => text.includes(sentinel) || attributes.includes(sentinel),
+      );
+      expect(found).toEqual([]);
+    };
+
+    checkNoEnglishSentinels();
+    await userEvent.click(screen.getByRole("tab", { name: "Lotes de transações" }));
+    await screen.findByRole("meter", { name: "Pontuação de risco do lote" });
+    checkNoEnglishSentinels();
   });
 });

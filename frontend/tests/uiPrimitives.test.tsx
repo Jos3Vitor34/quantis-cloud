@@ -103,9 +103,9 @@ describe("JudgementChip (severity, risk tier)", () => {
       false,
       false,
     ]);
-    expect(chips[0]).toHaveClass("text-white");
+    expect(chips[0]).toHaveClass("text-on-error");
     expect(chips[1]).toHaveClass("bg-alarm", "text-error", "border-error/30");
-    expect(chips[2]).toHaveClass("bg-flag", "text-ink");
+    expect(chips[2]).toHaveClass("bg-flag", "text-on-flag");
     expect(chips[3]).toHaveClass("bg-surface", "text-ink", "border-rule-strong");
     for (const chip of chips) {
       expect(chip).toHaveClass("rounded-xs", "border");
@@ -128,7 +128,7 @@ describe("ProvenanceTag", () => {
       </ProvenanceTag>,
     );
     const tag = screen.getByText("Sample");
-    expect(tag).toHaveClass("bg-flag", "border-rule-strong");
+    expect(tag).toHaveClass("bg-flag", "text-on-flag", "border-rule-strong");
     expect(tag).toHaveAttribute("title", "A read-only sample");
   });
 });

@@ -149,6 +149,10 @@ describe("ExecutiveReportPanel", () => {
     expect(card.getByText("Outlier (IQR)")).toBeInTheDocument();
     expect(card.getByText("High")).toBeInTheDocument();
     expect(card.getByText(/2 findings/)).toBeInTheDocument();
+    const toggle = card.queryByRole("button", { name: /show details/i });
+    if (toggle !== null) {
+      await userEvent.click(toggle);
+    }
     expect(card.getByText(/amount/, { selector: "dd" })).toBeInTheDocument();
     expect(card.getByText(/beyond the interquartile fences/)).toBeInTheDocument();
     expect(card.getByText(/possible overpayment/i)).toBeInTheDocument();

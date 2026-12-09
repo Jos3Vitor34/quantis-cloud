@@ -3,7 +3,8 @@ import type { ChangeEvent, DragEvent, FormEvent } from "react";
 
 import { TextField } from "./TextField";
 import { ProvenanceTag } from "./ui/Badges";
-import { buttonClass, LINK } from "./ui/controls";
+import { Button } from "./ui/Button";
+import { LINK } from "./ui/controls";
 import { useAuth } from "../context/AuthContext";
 import { useI18n } from "../i18n/I18nProvider";
 import type { Locale, Messages } from "../i18n/messages";
@@ -216,15 +217,17 @@ export function AuditUploadForm({ isDemo, onUploaded }: AuditUploadFormProps) {
         />
       </div>
 
-      <button
+      <Button
         type="submit"
+        variant="primary"
+        block
         // aria-disabled instead of `disabled` keeps keyboard focus on the button.
         aria-disabled={pending}
         aria-busy={pending}
-        className={`mt-4 ${buttonClass({ variant: "primary", block: true })}`}
+        className="mt-4"
       >
         {pending ? t.upload.uploading : t.upload.start}
-      </button>
+      </Button>
 
       {error !== null && (
         <p role="alert" className="mt-3 text-ui font-medium text-error">

@@ -34,7 +34,7 @@ export function TableRegion({ label, children, className }: TableRegionProps) {
       role="region"
       aria-label={label}
       className={cx(
-        "overflow-x-auto rounded-lg border border-rule bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen",
+        "overflow-x-auto rounded-lg border border-rule bg-surface shadow-panel focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen",
         className,
       )}
     >
