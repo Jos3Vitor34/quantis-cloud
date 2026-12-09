@@ -55,7 +55,7 @@ Features `001`–`006`, Polish Group 1, pt-BR UI, and PR #31 (`google-cloud-aipl
 **Production Snapshot (`quantis-cloud-jvf` / `us-central1`)**:
 - API `https://quantis-api-23zbepah7a-uc.a.run.app` running `gemini-4-hydrogen` (`GCP_LOCATION=global`, `VERTEX_AI_ENABLED=true`, 35 s timeout, 8,192 tokens), verified end-to-end without `google-cloud-aiplatform` (demo upload -> COMPLETED 12 findings, executive report 200 in 18 s, async batch `sync=false` -> COMPLETED `INTELLIGENT` 38.6 MODERATE).
 - Cloud Scheduler `quantis-maintenance-sweep` (`0 * * * *`, OIDC as `quantis-api-runner@quantis-cloud-jvf.iam.gserviceaccount.com`) targets `POST /api/v1/internal/maintenance/sweep`.
-- **Remaining ops checks**: set GitHub repo variable `SITE_URL` (OG tags) and verify spoofed `X-Forwarded-For` no longer resets `/demo` rate limits.
+- **Ops checks closed (2026-12-09)**: repo variable `SITE_URL` set (`https://quantis-web-23zbepah7a-uc.a.run.app`; OG tags ship with the next CD run); spoofed `X-Forwarded-For` verified live: 10 × 200 then 429 `AUTH_DEMO_RATE_LIMITED` across 11 forged IPs from one client.
 
 ## 6. Triaged Architect Decisions & Backlog (2026-12-08)
 - **Completed, Signed Off & Merged (`006-engine-and-tasks-hardening`, `T001`–`T015`, PR #32)**: Benford monetary column eligibility (`invoice_amount`, `amount_due`, `account_balance`), numeral-guard false-positive reduction (AC-2.6 supersedes T026c for `reconciled.batch_risk_score` only), and Cloud Tasks OIDC cert caching / `600s` `dispatch_deadline` + Cloud Run timeout / deterministic task names.
