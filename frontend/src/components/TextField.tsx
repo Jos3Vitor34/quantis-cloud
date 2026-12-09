@@ -1,6 +1,7 @@
 import { forwardRef } from "react";
 
-import { FIELD, FIELD_LABEL } from "./ui/controls";
+import { FIELD_LABEL } from "./ui/controls";
+import { Input } from "./ui/Input";
 
 interface TextFieldProps {
   id: string;
@@ -31,7 +32,7 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
       <label htmlFor={id} className={FIELD_LABEL}>
         {label}
       </label>
-      <input
+      <Input
         ref={ref}
         id={id}
         name={id}
@@ -46,7 +47,6 @@ export const TextField = forwardRef<HTMLInputElement, TextFieldProps>(function T
         aria-describedby={describedBy === "" ? undefined : describedBy}
         spellCheck={false}
         autoCapitalize="none"
-        className={FIELD}
       />
       {error !== undefined && (
         <p id={errorId} className="mt-1 text-ui font-medium text-error">

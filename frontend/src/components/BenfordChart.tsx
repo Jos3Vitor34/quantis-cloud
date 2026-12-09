@@ -102,104 +102,120 @@ export function BenfordChart({ analysis }: BenfordChartProps) {
             <Stat term={t.benford.limit} value={fixed(analysis.critical_value, 2, locale)} />
           </dl>
 
-          {/* Headroom above the tallest bar for its hover label. */}
-          <div className="mt-12 flex gap-2">
-            {/* Value axis: recessive labels on the same grid as the bars. */}
-            <div
-              aria-hidden="true"
-              className="relative h-48 w-9 shrink-0 text-right text-xs text-ink-3"
-            >
-              {gridSteps.map((step) => (
-                <span
-                  key={step}
-                  className="absolute right-0 translate-y-1/2 tabular-nums"
-                  style={{ bottom: `${String((step / max) * 100)}%` }}
-                >
-                  {Math.round(step * 100)}%
-                </span>
-              ))}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="relative h-48">
-                {gridSteps.map((step) => (
-                  <div
-                    key={step}
-                    aria-hidden="true"
-                    className={cx(
-                      "absolute inset-x-0 border-t",
-                      step === 0 ? "border-ink-3" : "border-rule",
-                    )}
-                    style={{ bottom: `${String((step / max) * 100)}%` }}
-                  />
-                ))}
-                <div className="absolute inset-0 flex gap-1.5 sm:gap-3">
-                  {analysis.digit_distribution.map((stat) => {
-                    const observed = format.percent(stat.observed_ratio);
-                    const expected = format.percent(stat.expected_ratio);
-                    const count = format.count(stat.observed_count);
-                    return (
-                      <div
-                        key={stat.digit}
-                        role="img"
-                        tabIndex={0}
-                        aria-label={t.benford.digitLabel(
-                          stat.digit,
-                          observed,
-                          count,
-                          stat.observed_count,
-                          expected,
-                        )}
-                        className="group relative flex-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
-                      >
-                        <div
-                          className="absolute inset-x-0 bottom-0 rounded-t-xs bg-ink-3 transition-colors duration-120 group-hover:bg-ink-2 motion-reduce:transition-none"
-                          style={{ height: `${String((stat.observed_ratio / max) * 100)}%` }}
-                        />
-                        <div
-                          className="absolute -inset-x-1 h-0.5 bg-ink"
-                          style={{ bottom: `${String((stat.expected_ratio / max) * 100)}%` }}
-                        />
-                        <span
-                          aria-hidden="true"
-                          // Just above this bar (or its expectation tick, if higher).
-                          style={{
-                            bottom: `calc(${String((Math.max(stat.observed_ratio, stat.expected_ratio) / max) * 100)}% + 0.5rem)`,
-                          }}
-                          className="pointer-events-none absolute left-1/2 z-10 hidden w-max -translate-x-1/2 rounded-md bg-ink px-2.5 py-1.5 text-xs leading-snug text-white tabular-nums group-hover:block group-focus-visible:block"
-                        >
-                          {t.benford.tipDigit(stat.digit)}
-                          <br />
-                          {t.benford.tipObserved(observed, count)}
-                          <br />
-                          {t.benford.tipExpected(expected)}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+          {/* Framed chart stage with headroom above the tallest bar for its hover tooltip. */}
+          <div className="mt-6 rounded-lg border border-rule bg-sunken/45 px-3 pt-12 pb-4 sm:px-5">
+            <div className="flex gap-2">
+              {/* Value axis: recessive labels on the same grid as the bars. */}
               <div
                 aria-hidden="true"
-                className="mt-1.5 flex gap-1.5 text-center text-ui text-ink-2 sm:gap-3"
+                className="relative h-56 w-9 shrink-0 text-right text-caption text-ink-3"
               >
-                {analysis.digit_distribution.map((stat) => (
-                  <span key={stat.digit} className="flex-1 tabular-nums">
-                    {stat.digit}
+                {gridSteps.map((step) => (
+                  <span
+                    key={step}
+                    className="absolute right-0 translate-y-1/2 tabular-nums"
+                    style={{ bottom: `${String((step / max) * 100)}%` }}
+                  >
+                    {Math.round(step * 100)}%
                   </span>
                 ))}
               </div>
+              <div className="min-w-0 flex-1">
+                <div className="relative h-56">
+                  {gridSteps.map((step) => (
+                    <div
+                      key={step}
+                      aria-hidden="true"
+                      className={cx(
+                        "absolute inset-x-0 border-t",
+                        step === 0 ? "border-rule-strong" : "border-rule/80",
+                      )}
+                      style={{ bottom: `${String((step / max) * 100)}%` }}
+                    />
+                  ))}
+                  <div className="absolute inset-0 flex gap-1.5 sm:gap-3">
+                    {analysis.digit_distribution.map((stat) => {
+                      const observed = format.percent(stat.observed_ratio);
+                      const expected = format.percent(stat.expected_ratio);
+                      const count = format.count(stat.observed_count);
+                      const deviating =
+                        analysis.status === "VIOLATION" &&
+                        Math.abs(stat.observed_ratio - stat.expected_ratio) >= 0.05;
+                      return (
+                        <div
+                          key={stat.digit}
+                          role="img"
+                          tabIndex={0}
+                          aria-label={t.benford.digitLabel(
+                            stat.digit,
+                            observed,
+                            count,
+                            stat.observed_count,
+                            expected,
+                          )}
+                          className="group relative flex-1 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen"
+                        >
+                          <div
+                            className={cx(
+                              "absolute inset-x-0 bottom-0 origin-bottom animate-bar-grow rounded-t-md transition-[background-color,opacity,transform] duration-150 group-hover:scale-y-[1.02] motion-reduce:animate-none motion-reduce:transition-none",
+                              deviating
+                                ? "bg-error/85 group-hover:bg-error"
+                                : "bg-pen/75 group-hover:bg-pen",
+                            )}
+                            style={{
+                              height: `${String((stat.observed_ratio / max) * 100)}%`,
+                              animationDelay: `${String((stat.digit - 1) * 35)}ms`,
+                            }}
+                          />
+                          <div
+                            className="absolute -inset-x-1 h-0.5 rounded-full bg-ink"
+                            style={{ bottom: `${String((stat.expected_ratio / max) * 100)}%` }}
+                          />
+                          <span
+                            aria-hidden="true"
+                            // Just above this bar (or its expectation tick, if higher).
+                            style={{
+                              bottom: `calc(${String((Math.max(stat.observed_ratio, stat.expected_ratio) / max) * 100)}% + 0.5rem)`,
+                            }}
+                            className="pointer-events-none absolute left-1/2 z-10 hidden w-max -translate-x-1/2 rounded-md bg-ink px-2.5 py-1.5 text-caption leading-snug text-ledger tabular-nums shadow-panel-hover group-hover:block group-focus-visible:block"
+                          >
+                            {t.benford.tipDigit(stat.digit)}
+                            <br />
+                            {t.benford.tipObserved(observed, count)}
+                            <br />
+                            {t.benford.tipExpected(expected)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="mt-2 flex gap-1.5 text-center text-ui font-medium text-ink-2 sm:gap-3"
+                >
+                  {analysis.digit_distribution.map((stat) => (
+                    <span key={stat.digit} className="flex-1 tabular-nums">
+                      {stat.digit}
+                    </span>
+                  ))}
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div aria-hidden="true" className="mt-3 flex flex-wrap gap-x-6 gap-y-1 text-ui text-ink-2">
-            <span className="inline-flex items-center gap-2">
-              <span className="inline-block h-3 w-3 rounded-t-xs bg-ink-3" />
-              {t.benford.legendObserved}
-            </span>
-            <span className="inline-flex items-center gap-2">
-              <span className="inline-block h-0.5 w-4 bg-ink" />
-              {t.benford.legendExpected}
-            </span>
+            <div
+              aria-hidden="true"
+              className="mt-4 flex flex-wrap gap-x-6 gap-y-1 border-t border-rule pt-3 text-ui text-ink-2"
+            >
+              <span className="inline-flex items-center gap-2">
+                <span className="inline-block h-3 w-3 rounded-xs bg-pen/75" />
+                {t.benford.legendObserved}
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span className="inline-block h-0.5 w-4 rounded-full bg-ink" />
+                {t.benford.legendExpected}
+              </span>
+            </div>
           </div>
         </>
       )}

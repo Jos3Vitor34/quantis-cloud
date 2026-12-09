@@ -7,7 +7,7 @@ test("a recruiter tours the demo workspace without a browser error", async ({ pa
   const warmUp = page.waitForRequest((request) => request.url().endsWith("/api/v1/health"));
   await page.goto("/");
   expect((await warmUp).method()).toBe("GET");
-  await page.getByRole("button", { name: "Start the 1-click recruiter demo" }).click();
+  await page.getByRole("button", { name: "Explore 1-click demo" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Sample audit workspace" })).toBeVisible();
 
   const audits = page.getByRole("navigation", { name: "Audits" });
@@ -16,10 +16,12 @@ test("a recruiter tours the demo workspace without a browser error", async ({ pa
 
   const audit = page.getByRole("region", { name: "Q3_2026_Accounts_Payable_Ledger.xlsx" });
   await expect(audit.getByRole("status", { name: "Audit status" })).toContainText("14 findings");
+  await audit.getByRole("tab", { name: /Benford/ }).click();
   const benford = audit.getByRole("figure", { name: "Leading digits of amount_usd" });
   await expect(benford).toContainText("Deviates from Benford's Law");
   await expect(benford.getByRole("img")).toHaveCount(9);
 
+  await page.getByRole("tab", { name: "Transaction batches" }).click();
   const batches = page.getByRole("navigation", { name: "Evaluated batches" });
   await batches.getByRole("button", { name: /^Q4_2026_Wire_Disbursements_Batch/ }).click();
   const batch = page.getByRole("region", { name: "Q4_2026_Wire_Disbursements_Batch" });

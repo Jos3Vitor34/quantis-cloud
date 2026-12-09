@@ -33,17 +33,19 @@ describe("transaction batches in Portuguese", () => {
   it("shows the form in Portuguese and keeps the example batch in English", async () => {
     routeWorkspace(fetchMock);
     await openDemoWorkspaceInPortuguese();
-
-    const form = screen.getByRole("form", { name: "Avaliar um lote de transações" });
-    expect(within(form).getByLabelText("Nome do lote")).toBeInTheDocument();
-    expect(within(form).getByLabelText("Moeda")).toBeInTheDocument();
-    expect(within(form).getByLabelText("Transações (JSON)")).toBeInTheDocument();
-    expect(within(form).getByRole("checkbox", { name: /Avaliar em segundo plano/ })).toBeChecked();
+    await userEvent.click(screen.getByRole("tab", { name: "Lotes de transações" }));
     expect(
       await screen.findByText(
         "Nenhum lote ainda. Carregue o lote de exemplo abaixo para ver como a análise funciona.",
       ),
     ).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "+ Novo lote" }));
+    const form = screen.getByRole("form", { name: "Avaliar um lote de transações" });
+    expect(within(form).getByLabelText("Nome do lote")).toBeInTheDocument();
+    expect(within(form).getByLabelText("Moeda")).toBeInTheDocument();
+    expect(within(form).getByLabelText("Transações (JSON)")).toBeInTheDocument();
+    expect(within(form).getByRole("checkbox", { name: /Avaliar em segundo plano/ })).toBeChecked();
 
     await userEvent.click(within(form).getByRole("button", { name: "Carregar o lote de exemplo" }));
     expect(within(form).getByLabelText("Nome do lote")).toHaveValue("October vendor payments");
@@ -52,6 +54,8 @@ describe("transaction batches in Portuguese", () => {
   it("words the client-side JSON checks in Portuguese", async () => {
     routeWorkspace(fetchMock);
     await openDemoWorkspaceInPortuguese();
+    await userEvent.click(screen.getByRole("tab", { name: "Lotes de transações" }));
+    await userEvent.click(screen.getByRole("button", { name: "+ Novo lote" }));
 
     const form = screen.getByRole("form", { name: "Avaliar um lote de transações" });
     await userEvent.click(within(form).getByRole("button", { name: "Avaliar lote" }));
@@ -76,6 +80,7 @@ describe("transaction batches in Portuguese", () => {
       [`GET ${TEST_API(`/batches/${WIRE_SAMPLE_ID}`)}`]: () => jsonResponse(evaluation),
     });
     await openDemoWorkspaceInPortuguese();
+    await userEvent.click(screen.getByRole("tab", { name: "Lotes de transações" }));
 
     const section = batchesSection();
     const list = within(section).getByRole("navigation", { name: "Lotes avaliados" });

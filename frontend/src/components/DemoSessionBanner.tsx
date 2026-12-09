@@ -30,7 +30,7 @@ export function DemoSessionBanner({ startedAt }: { startedAt: string }) {
   // role="status" is a polite live region, so it holds only the notice that changes once
   // (when the session ends). The per-minute countdown is a role="timer", which is not announced.
   return (
-    <div className="border-b border-rule-strong bg-flag px-4 py-2 text-ui text-ink sm:px-6">
+    <div className="border-b border-rule-strong bg-flag px-4 py-2 text-ui text-on-flag sm:px-6">
       <p className={PAGE_WIDTH}>
         <span role="status">
           <span className="font-semibold">{t.banner.mode}</span>{" "}

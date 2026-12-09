@@ -86,6 +86,6 @@ export function routeWorkspace(fetchMock: FetchMock, routes: Record<string, Rout
 /** Signs into the demo in Portuguese and waits for the workspace heading. */
 export async function openDemoWorkspaceInPortuguese(): Promise<void> {
   renderAppInPortuguese();
-  await userEvent.click(screen.getByRole("button", { name: /demonstração de 1 clique/i }));
+  await userEvent.click(screen.getByRole("button", { name: /explorar demonstração \(1 clique\)/i }));
   await screen.findByRole("heading", { level: 1 });
 }

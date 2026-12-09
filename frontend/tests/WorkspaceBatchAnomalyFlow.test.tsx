@@ -135,8 +135,9 @@ async function openDemoWorkspace(): Promise<void> {
       <App />
     </MemoryRouter>,
   );
-  await userEvent.click(screen.getByRole("button", { name: /1-click recruiter demo/i }));
+  await userEvent.click(screen.getByRole("button", { name: /explore 1-click demo/i }));
   await screen.findByRole("heading", { name: /sample audit workspace/i });
+  await userEvent.click(screen.getByRole("tab", { name: /transaction batches/i }));
 }
 
 async function openStandardWorkspace(): Promise<void> {
@@ -145,10 +146,19 @@ async function openStandardWorkspace(): Promise<void> {
       <App />
     </MemoryRouter>,
   );
-  await userEvent.type(screen.getByLabelText(/^email$/i), "analyst@quantis.io");
-  await userEvent.type(screen.getByLabelText(/^password$/i), "Passw0rd1");
   await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+  const dialog = screen.getByRole("dialog");
+  await userEvent.type(within(dialog).getByLabelText(/^email$/i), "analyst@quantis.io");
+  await userEvent.type(within(dialog).getByLabelText(/^password$/i), "Passw0rd1");
+  await userEvent.click(within(dialog).getByRole("button", { name: /^sign in$/i }));
   await screen.findByRole("heading", { name: /your workspace/i });
+  await userEvent.click(screen.getByRole("tab", { name: /transaction batches/i }));
+}
+
+async function openBatchDrawer(): Promise<void> {
+  if (screen.queryByRole("form", { name: /evaluate a transaction batch/i }) === null) {
+    await userEvent.click(screen.getByRole("button", { name: /\+ new batch/i }));
+  }
 }
 
 function batchList() {
@@ -229,7 +239,9 @@ describe("transaction batch anomaly panel", () => {
     expect(confidence).toHaveAttribute("aria-valuenow", "0.95");
     expect(confidence).toHaveAttribute("aria-valuetext", "95%");
     const flags = first.getByRole("list", { name: /audit flags/i });
-    expect(within(flags).getByText("FORMULA_INJECTION_PREFIX")).toBeVisible();
+    const flagItem = within(flags).getByTitle("FORMULA_INJECTION_PREFIX");
+    expect(flagItem).toBeVisible();
+    expect(flagItem).toHaveTextContent("Formula injection prefix");
     expect(first.getByText(/spreadsheet formula trigger/i)).toBeVisible();
     expect(within(items[1] as HTMLElement).getByText("High")).toBeVisible();
   });
@@ -268,6 +280,7 @@ describe("transaction batch anomaly panel", () => {
     });
     await openStandardWorkspace();
     await screen.findByText(/no batches yet/i);
+    await openBatchDrawer();
 
     await userEvent.click(batchForm().getByRole("button", { name: /load the example batch/i }));
     const name = batchForm().getByLabelText(/batch name/i);
@@ -292,7 +305,7 @@ describe("transaction batch anomaly panel", () => {
     );
     expect(within(detail).getByText("Elevated risk")).toBeVisible();
     expect(within(detail).getByText(/AI-enriched by gemini-2\.5-flash/i)).toBeVisible();
-    expect(within(detail).getByText("SPREADSHEET_FORMULA_PAYLOAD")).toBeVisible();
+    expect(within(detail).getByTitle("SPREADSHEET_FORMULA_PAYLOAD")).toBeVisible();
     expect(within(detail).getByRole("meter", { name: /confidence/i })).toHaveAttribute(
       "aria-valuetext",
       "97%",
@@ -300,7 +313,7 @@ describe("transaction batch anomaly panel", () => {
     expect(
       batchList().getByRole("button", { name: /October vendor payments/ }),
     ).toHaveAttribute("aria-current", "true");
-    expect(await batchForm().findByRole("status")).toHaveTextContent(/evaluated/i);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("evaluates in the background unless asked otherwise", async () => {
@@ -313,6 +326,7 @@ describe("transaction batch anomaly panel", () => {
     });
     await openStandardWorkspace();
     await screen.findByText(/no batches yet/i);
+    await openBatchDrawer();
 
     const background = batchForm().getByLabelText(/evaluate in the background/i);
     expect(background).toBeChecked();
@@ -345,6 +359,7 @@ describe("transaction batch anomaly panel", () => {
     });
     await openStandardWorkspace();
     await screen.findByText(/no batches yet/i);
+    await openBatchDrawer();
 
     await userEvent.click(batchForm().getByRole("button", { name: /load the example batch/i }));
     await userEvent.click(batchForm().getByRole("button", { name: /evaluate batch/i }));
@@ -366,6 +381,7 @@ describe("transaction batch anomaly panel", () => {
     });
     await openDemoWorkspace();
     await screen.findByRole("region", { name: /Q4_2026_Wire_Disbursements_Batch/ });
+    await openBatchDrawer();
 
     await userEvent.click(batchForm().getByRole("button", { name: /load the example batch/i }));
     await userEvent.click(batchForm().getByRole("button", { name: /evaluate batch/i }));
@@ -384,6 +400,7 @@ describe("transaction batch anomaly panel", () => {
     routeFetch(fetchMock, {});
     await openStandardWorkspace();
     await screen.findByText(/no batches yet/i);
+    await openBatchDrawer();
 
     await userEvent.type(batchForm().getByLabelText(/batch name/i), "Broken batch");
     await replaceTransactions("{ not json");
@@ -407,6 +424,7 @@ describe("transaction batch anomaly panel", () => {
     });
     await openStandardWorkspace();
     await screen.findByText(/no batches yet/i);
+    await openBatchDrawer();
 
     await userEvent.click(batchForm().getByRole("button", { name: /load the example batch/i }));
     await userEvent.click(batchForm().getByRole("button", { name: /evaluate batch/i }));
@@ -432,6 +450,7 @@ describe("transaction batch anomaly panel", () => {
     });
     await openStandardWorkspace();
     await screen.findByText(/no batches yet/i);
+    await openBatchDrawer();
 
     await userEvent.click(batchForm().getByRole("button", { name: /load the example batch/i }));
     await userEvent.click(batchForm().getByRole("button", { name: /evaluate batch/i }));
@@ -461,6 +480,7 @@ describe("transaction batch anomaly panel", () => {
     });
     await openStandardWorkspace();
     await screen.findByText(/no batches yet/i);
+    await openBatchDrawer();
 
     await userEvent.click(batchForm().getByRole("button", { name: /load the example batch/i }));
     await userEvent.click(batchForm().getByRole("button", { name: /evaluate batch/i }));

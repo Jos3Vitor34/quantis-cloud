@@ -104,6 +104,7 @@ describe("language switch", () => {
 
   it("keeps a typed value across a switch", async () => {
     renderApp();
+    await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
     const email = screen.getByLabelText(/^email/i);
     await userEvent.type(email, "auditor@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Português (Brasil)" }));
@@ -119,7 +120,7 @@ describe("language switch", () => {
       return Promise.resolve(json({ items: [], total: 0 }));
     });
     renderApp();
-    await userEvent.click(screen.getByRole("button", { name: /1-click recruiter demo/i }));
+    await userEvent.click(screen.getByRole("button", { name: /explore 1-click demo/i }));
 
     const header = await screen.findByRole("banner");
     expect(within(header).getByRole("group", { name: "Language" })).toBeInTheDocument();

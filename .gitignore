@@ -51,3 +51,7 @@ htmlcov/
 # Playwright
 frontend/test-results/
 frontend/playwright-report/
+.playwright-mcp/
+
+# Superpowers local state
+.superpowers/sdd/

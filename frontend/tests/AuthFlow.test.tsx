@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -17,7 +17,7 @@ import type {
 } from "../src/types/auth";
 
 const DEMO_URL = `${API_BASE_URL}/api/v1/auth/demo`;
-const DEMO_BUTTON = /1-click recruiter demo/i;
+const DEMO_BUTTON = /explore 1-click demo/i;
 
 function demoSession(createdAt: Date = new Date()): TokenResponse {
   const timestamp = createdAt.toISOString();
@@ -110,7 +110,7 @@ describe("1-click recruiter demo flow", () => {
     ).toBeVisible();
     const banner = screen.getByRole("status");
     expect(banner).toHaveTextContent(/evaluation mode/i);
-    expect(banner).toHaveTextContent(/1 hour/i);
+    expect(banner).toHaveTextContent(/time limit/i);
     expect(screen.queryByRole("button", { name: DEMO_BUTTON })).not.toBeInTheDocument();
   });
 
@@ -188,11 +188,94 @@ describe("1-click recruiter demo flow", () => {
     expect(screen.getByRole("button", { name: DEMO_BUTTON })).toBeEnabled();
   });
 
-  it("sends visitors without a session from the workspace back to the login page", () => {
+  it("sends visitors without a session from the workspace back to the login page and opens the auth modal", () => {
     renderApp("/workspace");
 
     expect(screen.getByRole("button", { name: DEMO_BUTTON })).toBeVisible();
+    expect(screen.getByRole("dialog")).toBeVisible();
     expect(screen.queryByRole("heading", { name: /sample audit workspace/i })).toBeNull();
+  });
+});
+
+describe("landing layout and authentication modal", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+  });
+
+  it("renders the GitHub link, demo caption, and 3 system pillars, and translates them on language switch", async () => {
+    renderApp();
+
+    const github = screen.getByRole("link", { name: /github/i });
+    expect(github).toHaveAttribute("href", "https://github.com/Jos3Vitor34/quantis-cloud");
+    expect(github).toHaveAttribute("target", "_blank");
+    expect(github).toHaveAttribute("rel", "noopener noreferrer");
+
+    expect(
+      screen.getByText("Instant access for recruiters • No sign-up • 1h session"),
+    ).toBeVisible();
+    expect(screen.getByText("Duplicates & outliers")).toBeVisible();
+    expect(screen.getByText("Benford’s Law")).toBeVisible();
+    expect(screen.getByText("AI executive summary")).toBeVisible();
+
+    await userEvent.click(screen.getByRole("button", { name: "Português (Brasil)" }));
+
+    expect(screen.getByRole("button", { name: "Explorar demonstração (1 clique)" })).toBeVisible();
+    expect(
+      screen.getByText("Acesso imediato para recrutadores • Sem cadastro • Sessão de 1h"),
+    ).toBeVisible();
+    expect(screen.getByText("Duplicidades e outliers")).toBeVisible();
+    expect(screen.getByText("Lei de Benford")).toBeVisible();
+    expect(screen.getByText("Parecer executivo com IA")).toBeVisible();
+  });
+
+  it("opens the authentication modal from the header and closes it via X button, Escape, and backdrop", async () => {
+    renderApp();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Open & close via X button
+    await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: /^close$/i }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Open & close via Escape key
+    await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    // Open & close via backdrop click
+    await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await userEvent.click(screen.getByTestId("auth-modal-backdrop"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("allows creating an account inside the auth modal and transitions back to sign-in", async () => {
+    fetchMock.mockResolvedValue(jsonResponse(standardUser(), { status: 201 }));
+    renderApp();
+
+    await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("tab", { name: /create an account/i }));
+
+    await userEvent.type(within(dialog).getByLabelText(/^email$/i), EMAIL);
+    await userEvent.type(within(dialog).getByLabelText(/^password$/i), PASSWORD);
+    await userEvent.click(within(dialog).getByRole("button", { name: /^create account$/i }));
+
+    expect(await within(dialog).findByRole("status")).toHaveTextContent(
+      "Account created. Sign in to continue.",
+    );
+    expect(within(dialog).getByLabelText(/^email$/i)).toHaveValue(EMAIL);
   });
 });
 
@@ -256,9 +339,17 @@ async function fillCredentials(email: string, password: string): Promise<void> {
   }
 }
 
+async function openSignInModal(): Promise<HTMLElement> {
+  await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+  return screen.getByRole("dialog");
+}
+
+function submitSignInButton(): HTMLElement {
+  return within(screen.getByRole("dialog")).getByRole("button", { name: /^sign in$/i });
+}
+
 describe("standard sign-in", () => {
   const fetchMock = vi.fn<typeof fetch>();
-  const SIGN_IN = { name: /^sign in$/i };
 
   beforeEach(() => {
     fetchMock.mockReset();
@@ -271,22 +362,25 @@ describe("standard sign-in", () => {
     window.sessionStorage.clear();
   });
 
-  it("offers an e-mail and password form next to the demo button", () => {
+  it("offers an e-mail and password form inside the sign-in modal alongside the demo button", async () => {
     renderApp();
+
+    expect(screen.getByRole("button", { name: DEMO_BUTTON })).toBeEnabled();
+    await openSignInModal();
 
     expect(emailField()).toHaveAttribute("type", "email");
     expect(passwordField()).toHaveAttribute("type", "password");
     expect(passwordField()).toHaveAttribute("autocomplete", "current-password");
-    expect(screen.getByRole("button", SIGN_IN)).toBeEnabled();
-    expect(screen.getByRole("button", { name: DEMO_BUTTON })).toBeEnabled();
+    expect(submitSignInButton()).toBeEnabled();
   });
 
   it("signs in with an unauthenticated JSON POST to /api/v1/auth/login", async () => {
     fetchMock.mockResolvedValue(jsonResponse(standardSession()));
     renderApp();
 
+    await openSignInModal();
     await fillCredentials(` ${EMAIL} `, PASSWORD);
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await userEvent.click(submitSignInButton());
 
     await waitFor(() => {
       expect(authCalls(fetchMock)).toHaveLength(1);
@@ -302,8 +396,9 @@ describe("standard sign-in", () => {
     fetchMock.mockResolvedValue(jsonResponse(standardSession()));
     renderApp();
 
+    await openSignInModal();
     await fillCredentials(EMAIL, PASSWORD);
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await userEvent.click(submitSignInButton());
 
     expect(await screen.findByRole("heading", { name: /your workspace/i })).toBeVisible();
     expect(screen.getByText(EMAIL)).toBeVisible();
@@ -314,19 +409,23 @@ describe("standard sign-in", () => {
   it("lets a signed-in user sign out and returns to the login page", async () => {
     fetchMock.mockResolvedValue(jsonResponse(standardSession()));
     renderApp();
+    await openSignInModal();
     await fillCredentials(EMAIL, PASSWORD);
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await userEvent.click(submitSignInButton());
 
     await userEvent.click(await screen.findByRole("button", { name: /^sign out$/i }));
 
     expect(screen.getByRole("button", { name: DEMO_BUTTON })).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await openSignInModal();
     expect(emailField()).toHaveValue("");
   });
 
   it("asks for missing fields without calling the server and focuses the first one", async () => {
     renderApp();
 
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await openSignInModal();
+    await userEvent.click(submitSignInButton());
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(emailField()).toBeInvalid();
@@ -342,8 +441,9 @@ describe("standard sign-in", () => {
     );
     renderApp();
 
+    await openSignInModal();
     await fillCredentials(EMAIL, "x");
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await userEvent.click(submitSignInButton());
 
     // A one-character password is still sent: only registration enforces complexity.
     await waitFor(() => {
@@ -357,14 +457,15 @@ describe("standard sign-in", () => {
     );
     renderApp();
 
+    await openSignInModal();
     await fillCredentials(EMAIL, "Wr0ngPassword");
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await userEvent.click(submitSignInButton());
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Invalid email or password.");
     expect(emailField()).toHaveValue(EMAIL);
     expect(passwordField()).toHaveValue("");
     expect(passwordField()).toHaveFocus();
-    expect(screen.getByRole("button", SIGN_IN)).toBeEnabled();
+    expect(submitSignInButton()).toBeEnabled();
   });
 
   it("sends demo-style addresses to the server like any other so they get the same 401", async () => {
@@ -373,8 +474,9 @@ describe("standard sign-in", () => {
     );
     renderApp();
 
+    await openSignInModal();
     await fillCredentials("demo-1234@demo.quantis.local", PASSWORD);
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await userEvent.click(submitSignInButton());
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Invalid email or password.");
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -388,9 +490,10 @@ describe("standard sign-in", () => {
       }),
     );
     renderApp();
+    await openSignInModal();
     await fillCredentials(EMAIL, PASSWORD);
 
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await userEvent.click(submitSignInButton());
 
     const pending = screen.getByRole("button", { name: /signing in/i });
     expect(pending).toHaveAttribute("aria-disabled", "true");
@@ -405,8 +508,9 @@ describe("standard sign-in", () => {
     fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
     renderApp();
 
+    await openSignInModal();
     await fillCredentials(EMAIL, PASSWORD);
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await userEvent.click(submitSignInButton());
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/unable to reach/i);
     expect(emailField()).toHaveValue(EMAIL);
@@ -417,8 +521,9 @@ describe("standard sign-in", () => {
     fetchMock.mockResolvedValue(jsonResponse(standardSession()));
     renderApp();
 
+    await openSignInModal();
     await fillCredentials(EMAIL, PASSWORD);
-    await userEvent.click(screen.getByRole("button", SIGN_IN));
+    await userEvent.click(submitSignInButton());
     await screen.findByRole("heading", { name: /your workspace/i });
 
     expect(window.localStorage.length).toBe(0);
@@ -441,14 +546,15 @@ describe("registration", () => {
     window.sessionStorage.clear();
   });
 
-  it("is reachable from the login page and links back to sign-in", async () => {
+  it("is reachable from the auth modal and switches back to sign-in", async () => {
     renderApp();
 
-    await userEvent.click(screen.getByRole("link", { name: /create an account/i }));
+    const dialog = await openSignInModal();
+    await userEvent.click(within(dialog).getByRole("button", { name: /create an account/i }));
 
-    expect(screen.getByRole("heading", { name: /create your account/i })).toBeVisible();
-    await userEvent.click(screen.getByRole("link", { name: /^sign in$/i }));
-    expect(screen.getByRole("button", { name: DEMO_BUTTON })).toBeVisible();
+    expect(within(dialog).getByRole("heading", { name: /create your account/i })).toBeVisible();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^sign in$/i }));
+    expect(within(dialog).getByRole("heading", { name: /sign in to your account/i })).toBeVisible();
   });
 
   it("states the password rules up front and ties them to the field", () => {
@@ -983,8 +1089,9 @@ describe("signing out", () => {
 
   async function openWorkspaceAsStandardUser(): Promise<void> {
     renderApp();
+    await openSignInModal();
     await fillCredentials(EMAIL, PASSWORD);
-    await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    await userEvent.click(submitSignInButton());
     await screen.findByRole("heading", { name: /your workspace/i });
   }
 
@@ -1002,6 +1109,7 @@ describe("signing out", () => {
     expect(logoutCalls).toHaveLength(1);
     expect(logoutCalls[0]?.[1]?.method).toBe("POST");
     expect(bodyOf(logoutCalls[0])).toEqual({ refresh_token: "standard-refresh-token" });
+    await openSignInModal();
     expect(emailField()).toHaveValue("");
   });
 
