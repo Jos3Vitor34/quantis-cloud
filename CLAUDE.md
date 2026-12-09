@@ -46,7 +46,7 @@ Backend (from `backend/`, with the repo-root `.venv`: `..\.venv\Scripts\python.e
 - `pytest -v` (needs `docker compose up -d postgres`; ~85 s for ~2,580 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
 - `ruff check .` · `ruff format --check .` · `mypy app tests`
 
-Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~473 tests) · `npm run test:e2e` (Playwright, see below).
+Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~470 tests) · `npm run test:e2e` (Playwright, see below).
 
 Local stack: `docker compose up -d postgres`; then from `backend/` with `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY`: `alembic upgrade head` and `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`; `npm run dev` on `:5173`. Open the app at `http://localhost:5173` (the only default `CORS_ORIGINS`). Install the hook once per clone: `uvx pre-commit install`. Scenarios: each feature's `quickstart.md`.
 
