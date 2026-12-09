@@ -10,6 +10,10 @@ import "@fontsource-variable/source-code-pro";
 
 import { App } from "./App";
 import "./index.css";
+import { warmUpApi } from "./services/warmUpApi";
+
+// Once per page load, before React renders, so a cold Cloud Run instance starts right away.
+void warmUpApi();
 
 const container = document.getElementById("root");
 if (container === null) {

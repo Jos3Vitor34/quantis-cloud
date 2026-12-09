@@ -26,7 +26,7 @@ describe("API warm-up on page load", () => {
     await warmUpApi();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [target, init] = fetchMock.mock.calls[0];
+    const [target, init] = fetchMock.mock.calls[0] ?? [];
     expect(target).toBe(`${API_BASE_URL}/api/v1/health`);
     expect(init?.method ?? "GET").toBe("GET");
     expect(new Headers(init?.headers).has("Authorization")).toBe(false);
