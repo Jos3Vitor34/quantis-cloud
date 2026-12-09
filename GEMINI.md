@@ -1,6 +1,6 @@
 # GEMINI.md — Quantis Cloud Architect Context & Operational Guide
 
-> Last synced: 2026-12-08 (Features 001–005, Polish Group 1, and pt-BR UI are merged and live in production; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` (PRs #1–#25) and each feature's `specs/00N-*/` folder.
+> Last synced: 2026-12-09 (Features 001–006, Polish Group 1, and pt-BR UI are merged and live in production; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` (PRs #1–#32) and each feature's `specs/00N-*/` folder.
 
 ## 1. Role & Boundaries (Constitution v1.1.0, Principle IV)
 - **Architect & Spec Owner (`agy` — Antigravity Gemini)**: Operates with **GitHub Spec Kit** (`.specify/`, `.agents/skills/`) and **Global Agent Skills** (`~/.gemini/antigravity-cli/skills/`). Exclusively owns `specs/` (`domain.md`, `openapi.yaml`, `spec.md`, `plan.md`, `research.md`, `data-model.md`, `tasks.md`), GCP IAM/FinOps policies, Vertex AI prompt architecture, and phase/PR security & contract sign-off reviews. **Never writes application code in `backend/` or `frontend/`.**
@@ -13,8 +13,8 @@
 | Constitution | `.specify/memory/constitution.md` (`v1.1.0`, Webhooks/`WebhookLog` retired) |
 | Domain invariants | `specs/domain.md` (`User`, `RefreshToken`, `AuditJob`, `Anomaly`, `TransactionBatchEvaluation`, `FlaggedTransactionAnomaly`) |
 | Canonical API contract | `specs/openapi.yaml` (OpenAPI 3.1 — 19 operations, 17 `ErrorCode` values) |
-| Feature specs & plans | `specs/001-*` through `specs/005-*` (`spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `tasks.md`, `contracts/openapi.yaml`) |
-| Polish / UI design docs | `docs/superpowers/{specs,plans}/` (Polish Group 1 & pt-BR UI) |
+| Feature specs & plans | `specs/001-*` through `specs/006-*` (`spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `tasks.md`, `contracts/openapi.yaml`) |
+| Polish / UI design docs | `docs/superpowers/{specs,plans}/` (Polish Group 1, pt-BR UI, API warm-up) |
 | Builder protocol | `CLAUDE.md` (runtime gotchas, test harness, local stack commands) |
 
 ## 3. Core Architecture & Constitutional Guardrails
@@ -39,8 +39,8 @@ Proactively invoke centralized **Global Skills** (`~/.gemini/antigravity-cli/ski
 | `code-review` | PR/`git diff` review categorized as `[BLOCKER]`, `[WARNING]`, `[NIT]` |
 | `speckit-*` & `spec-verifier` (`.agents/skills/`) | Feature lifecycle (`specify`, `clarify`, `plan`, `tasks`, `analyze`, `converge`, `checklist`) and executor sign-off |
 
-## 5. Current Project & Production State (2026-12-08)
-Features `001`–`005`, Polish Group 1, pt-BR UI, and PR #31 (`google-cloud-aiplatform` removal) are merged on `main` (`297327e`) and verified in production. Active branch: `feat/006-engine-and-tasks-hardening` (`15/15` tasks implemented by `claude` and signed off by `agy`, ready to push & open PR).
+## 5. Current Project & Production State (2026-12-09)
+Features `001`–`006`, Polish Group 1, pt-BR UI, and PR #31 (`google-cloud-aiplatform` removal) are merged on `main` and verified in production; feature `006` merged in PR #32 (`5682e0f`) on 2026-12-08. In review: API warm-up on page load (`docs/superpowers/*/2026-12-09-api-warmup*`), user-directed polish.
 
 | Scope | Status | Summary |
 | :--- | :--- | :--- |
@@ -50,7 +50,7 @@ Features `001`–`005`, Polish Group 1, pt-BR UI, and PR #31 (`google-cloud-aipl
 | `004-automated-cloud-delivery-anomaly-detection` | Complete & Signed Off (33/33) | Keyless WIF `ci.yml`/`cd.yml`, `/health`, transaction batch anomaly detection + risk scoring, 2 sample batches |
 | `005-operational-hardening-and-lifecycle` | Complete & Signed Off (20/20) | OIDC hourly maintenance sweep, CORS-free JSON signed-URL export, bounded sync batch slot, 002 hardening, migration-safety gate |
 | Polish Group 1, pt-BR UI & PR #31 | Complete & Signed Off (2026-12-08) | Right-to-left `X-Forwarded-For`, `AppError`, Dependabot/CI guardrails, CSP/OG tags, Playwright E2E, EN/pt-BR UI, unused `google-cloud-aiplatform` removed |
-| `006-engine-and-tasks-hardening` | Verified & Signed Off (`15/15`, on branch) | Benford monetary column eligibility, numeral-guard precision, Cloud Tasks OIDC cert cache + `600s` deadline/timeout + deterministic task names |
+| `006-engine-and-tasks-hardening` | Complete & Signed Off (`15/15`, PR #32) | Benford monetary column eligibility, numeral-guard precision, Cloud Tasks OIDC cert cache + `600s` deadline/timeout + deterministic task names |
 
 **Production Snapshot (`quantis-cloud-jvf` / `us-central1`)**:
 - API `https://quantis-api-23zbepah7a-uc.a.run.app` running `gemini-4-hydrogen` (`GCP_LOCATION=global`, `VERTEX_AI_ENABLED=true`, 35 s timeout, 8,192 tokens), verified end-to-end without `google-cloud-aiplatform` (demo upload -> COMPLETED 12 findings, executive report 200 in 18 s, async batch `sync=false` -> COMPLETED `INTELLIGENT` 38.6 MODERATE).
@@ -58,13 +58,13 @@ Features `001`–`005`, Polish Group 1, pt-BR UI, and PR #31 (`google-cloud-aipl
 - **Remaining ops checks**: set GitHub repo variable `SITE_URL` (OG tags) and verify spoofed `X-Forwarded-For` no longer resets `/demo` rate limits.
 
 ## 6. Triaged Architect Decisions & Backlog (2026-12-08)
-- **Completed & Signed Off (`006-engine-and-tasks-hardening`, `T001`–`T015`, ready for PR)**: Benford monetary column eligibility (`invoice_amount`, `amount_due`, `account_balance`), numeral-guard false-positive reduction (AC-2.6 supersedes T026c for `reconciled.batch_risk_score` only), and Cloud Tasks OIDC cert caching / `600s` `dispatch_deadline` + Cloud Run timeout / deterministic task names.
+- **Completed, Signed Off & Merged (`006-engine-and-tasks-hardening`, `T001`–`T015`, PR #32)**: Benford monetary column eligibility (`invoice_amount`, `amount_due`, `account_balance`), numeral-guard false-positive reduction (AC-2.6 supersedes T026c for `reconciled.batch_risk_score` only), and Cloud Tasks OIDC cert caching / `600s` `dispatch_deadline` + Cloud Run timeout / deterministic task names.
 - **Medium Priority (Follow-up Polish)**:
   - Audit engine: stop flagging benign structured refs (`=SUM(Table1[Amount])`) as `CRITICAL`; handle Excel error literals (`#DIV/0!`) without forcing column to `CATEGORICAL`; align `row_index` with physical sheet row numbers.
   - Session & UX: show seconds when `Retry-After < 60s`; show session-expired notice on redirect to `/`; add refresh-token `family_id` (expand-only migration) to revoke token family on replay.
 - **Low Priority / Accepted Trade-offs**:
   - Keep Neon direct host at `max-instances=2` (migrate API runtime to Neon `-pooler` + `statement_cache_size=0` only if scaling beyond ~4 instances).
-  - Keep in-memory tokens (reload clears session by security design); accept demo cold start > 3 s under `min-instances=0` FinOps guardrail; skip `LOCAL_UPLOAD_DIR` ownership checks (dev-only); defer decimal-comma CSV parsing, batch non-ISO dates, and structured `OSError` storage wrapping.
+  - Keep in-memory tokens (reload clears session by security design); accept demo cold start > 3 s under `min-instances=0` FinOps guardrail (softened by the SPA's one `GET /api/v1/health` per page load); skip `LOCAL_UPLOAD_DIR` ownership checks (dev-only); defer decimal-comma CSV parsing, batch non-ISO dates, and structured `OSError` storage wrapping.
 
 ## 7. Operational Guidelines
 1. **Docs first (`.agents/rules`)**: Query Context7 MCP (`resolve-library-id` -> `query-docs`) before authoring specs or reviewing FastAPI, Pydantic v2, SQLAlchemy 2.0, React/TS/Tailwind, or GCP SDK patterns.

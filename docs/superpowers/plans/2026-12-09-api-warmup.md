@@ -6,6 +6,6 @@ Design: `docs/superpowers/specs/2026-12-09-api-warmup-design.md`. Branch: `feat/
    on a network failure). Commit the failing test.
 2. [x] Green: `frontend/src/services/warmUpApi.ts`; call it once in `main.tsx`; Playwright checks
    that loading `/` sends the health request. Run lint, `tsc`, Vitest.
-3. [ ] Docs: `CLAUDE.md` §6 and `GEMINI.md` record feature 006 as merged (PR #32) and the warm-up;
+3. [x] Docs: `CLAUDE.md` §6 and `GEMINI.md` record feature 006 as merged (PR #32) and the warm-up;
    README mentions it next to the live demo.
 4. [ ] Open a PR to `main`.
