@@ -40,6 +40,8 @@
 > Clique em **Iniciar a demonstração de 1 clique para recrutadores** (**Start the 1-click recruiter demo** com a interface em inglês). Não é preciso criar conta; a sessão de demonstração expira após uma hora e abre duas auditorias de planilhas e dois lotes de transações já carregados.
 >
 > A interface está disponível em português do Brasil e em inglês: segue o idioma do navegador, e o seletor **EN / PT** no topo de cada página troca o idioma (a escolha fica salva). O conteúdo gerado pelo backend, como as narrativas dos relatórios e os nomes dos exemplos, continua em inglês.
+>
+> A API escala a zero quando está ociosa. Ao abrir a página, uma checagem de saúde a acorda enquanto você lê, então o clique na demonstração costuma encontrar uma instância já ativa; logo depois de um longo período ocioso, o primeiro clique ainda pode levar alguns segundos.
 
 ## Visão geral
 

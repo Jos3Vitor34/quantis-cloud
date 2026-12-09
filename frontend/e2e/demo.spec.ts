@@ -3,7 +3,10 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
 
 test("a recruiter tours the demo workspace without a browser error", async ({ page }) => {
+  // Loading the page wakes the API up before the demo click.
+  const warmUp = page.waitForRequest((request) => request.url().endsWith("/api/v1/health"));
   await page.goto("/");
+  expect((await warmUp).method()).toBe("GET");
   await page.getByRole("button", { name: "Start the 1-click recruiter demo" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Sample audit workspace" })).toBeVisible();
 
