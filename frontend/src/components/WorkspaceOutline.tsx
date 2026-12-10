@@ -37,28 +37,27 @@ const TAB_DEFAULT_SECTION: Record<string, string> = {
 const READING_LINE = 0.3;
 
 /**
- * The section being read: the one the reading line crosses, else the next one below it (the line
- * sits in a gap such as the tab bar), else the last one above it. At the bottom of the page the
- * last section wins, since a short final section never reaches the line.
+ * The section being read: the lowest one whose top has passed the reading line, so a heading
+ * anchor nested in a taller section wins once it is reached. Before any has passed, the first one;
+ * at the bottom of the page the last one, since a short final section never reaches the line.
  */
 function sectionAtReadingLine(ids: readonly string[]): string | null {
   const present = ids.flatMap((id) => {
     const element = document.getElementById(id);
-    return element === null ? [] : [{ id, rect: element.getBoundingClientRect() }];
+    return element === null ? [] : [{ id, top: element.getBoundingClientRect().top }];
   });
   if (present.length === 0) {
     return null;
   }
+  const byTop = [...present].sort((a, b) => a.top - b.top);
   const atBottom =
     window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
   if (atBottom) {
-    return present[present.length - 1]?.id ?? null;
+    return byTop.at(-1)?.id ?? null;
   }
   const line = window.innerHeight * READING_LINE;
-  const crossing = present.find(({ rect }) => rect.top <= line && rect.bottom > line);
-  const below = present.find(({ rect }) => rect.top > line);
-  const above = present.filter(({ rect }) => rect.bottom <= line).at(-1);
-  return (crossing ?? below ?? above)?.id ?? null;
+  const passed = byTop.filter(({ top }) => top <= line);
+  return (passed.at(-1) ?? byTop[0])?.id ?? null;
 }
 
 function scrollToSection(id: string): void {
@@ -124,6 +123,18 @@ export function WorkspaceOutline({
     };
   }, []);
 
+  /** Holds the highlight while a click's smooth scroll or a tab's content swap moves the page. */
+  function lockBriefly() {
+    lockedRef.current = true;
+    if (unlockTimerRef.current !== null) {
+      window.clearTimeout(unlockTimerRef.current);
+    }
+    unlockTimerRef.current = window.setTimeout(() => {
+      lockedRef.current = false;
+      unlockTimerRef.current = null;
+    }, 600);
+  }
+
   useEffect(() => {
     if (prevTabKeyRef.current === activeTabKey) {
       return;
@@ -134,6 +145,8 @@ export function WorkspaceOutline({
     }
     const fallback = TAB_DEFAULT_SECTION[activeTabKey];
     if (fallback !== undefined) {
+      // The content swap moves the page (scroll anchoring); keep the tab's section lit meanwhile.
+      lockBriefly();
       // eslint-disable-next-line react-hooks/set-state-in-effect -- sync scrollspy highlight when parent switches sub-tab
       setSelectedId(fallback);
     }
@@ -161,14 +174,7 @@ export function WorkspaceOutline({
   }, [items]);
 
   function handleSelect(id: string) {
-    lockedRef.current = true;
-    if (unlockTimerRef.current !== null) {
-      window.clearTimeout(unlockTimerRef.current);
-    }
-    unlockTimerRef.current = window.setTimeout(() => {
-      lockedRef.current = false;
-      unlockTimerRef.current = null;
-    }, 600);
+    lockBriefly();
     setSelectedId(id);
     onNavigate?.(id);
     // Wait two frames so React commits any sub-tab switch and lays out the newly mounted target.
