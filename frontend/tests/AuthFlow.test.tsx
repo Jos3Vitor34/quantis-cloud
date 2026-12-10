@@ -220,7 +220,7 @@ describe("landing layout and authentication modal", () => {
     expect(github).toHaveAttribute("rel", "noopener noreferrer");
 
     expect(
-      screen.getByText("Instant access for recruiters • No sign-up • 1h session"),
+      screen.getByText("No sign-up • Sample data preloaded • 1-hour session"),
     ).toBeVisible();
     expect(screen.getByText("Duplicates & outliers")).toBeVisible();
     expect(screen.getByText("Benford’s Law")).toBeVisible();
@@ -230,7 +230,7 @@ describe("landing layout and authentication modal", () => {
 
     expect(screen.getByRole("button", { name: "Explorar demonstração (1 clique)" })).toBeVisible();
     expect(
-      screen.getByText("Acesso imediato para recrutadores • Sem cadastro • Sessão de 1h"),
+      screen.getByText("Sem cadastro • Dados de exemplo prontos • Sessão de 1 hora"),
     ).toBeVisible();
     expect(screen.getByText("Duplicidades e outliers")).toBeVisible();
     expect(screen.getByText("Lei de Benford")).toBeVisible();

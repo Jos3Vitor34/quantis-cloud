@@ -46,7 +46,7 @@ describe("sign-in page in Portuguese", () => {
       screen.getByRole("button", { name: "Explorar demonstração (1 clique)" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("Acesso imediato para recrutadores • Sem cadastro • Sessão de 1h"),
+      screen.getByText("Sem cadastro • Dados de exemplo prontos • Sessão de 1 hora"),
     ).toBeInTheDocument();
     expect(screen.getByRole("img", { name: /razão de exemplo/i })).toBeInTheDocument();
     expect(screen.getByText("Duplicidades e outliers")).toBeInTheDocument();
