@@ -271,6 +271,15 @@ describe("KeyFigure", () => {
     expect(screen.getByText(".00")).toHaveClass("text-[0.6em]", "text-ink-2");
   });
 
+  it("wraps a long figure only after a thousands separator, never inside it", () => {
+    const { container } = render(<KeyFigure value="US$ 12.283.900,00" data-testid="total" />);
+    const figure = screen.getByTestId("total");
+    expect(figure).toHaveTextContent(/^US\$ 12\.283\.900,00$/);
+    expect(figure).not.toHaveClass("[overflow-wrap:anywhere]");
+    const breaks = container.querySelectorAll("wbr");
+    expect([...breaks].map((wbr) => wbr.previousSibling?.textContent)).toEqual(["US$ 12.", "283."]);
+  });
+
   it("can drop the rule and use the smaller step", () => {
     render(<KeyFigure value="$9.10" ruled={false} size="h2" data-testid="plain" />);
     const figure = screen.getByTestId("plain");
