@@ -54,6 +54,8 @@ describe("rules localization (PT and EN)", () => {
 
   it("localizes deterministic executive report summary, patterns, and remediation actions in Portuguese", () => {
     const raw = executiveReport({
+      is_fallback: true,
+      model_name: "deterministic-fallback-v1",
       executive_summary:
         "The deterministic audit of 362 data rows and 8 columns of Q3_ledger.xlsx detected 14 anomalies (1 CRITICAL, 6 HIGH, 1 MEDIUM, 6 LOW) across 4 anomaly classes. Statistical outliers on amount_usd total a calculated financial exposure of 283,900.00 USD. Benford's Law first-digit testing flags a violation in amount_usd. The most severe finding is executable spreadsheet payloads detected (CRITICAL, 1 finding), which should be remediated first. This summary was produced by the deterministic fallback engine from the audit's statistical results.",
       key_patterns: [
