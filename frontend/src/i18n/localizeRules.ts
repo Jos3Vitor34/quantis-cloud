@@ -531,3 +531,23 @@ export function localizeExpectedThreshold(value: string, locale: Locale): string
 
   return value;
 }
+
+// --- Anomaly table observed values written by the engine (pt-BR) ------------------------------
+
+/** The placeholder the engine writes for a missing cell. */
+export const ENGINE_BLANK = "(blank)";
+
+/** Localizes the observed values the engine writes itself, where a row has no cell value. */
+export function localizeObservedValue(value: string, locale: Locale): string {
+  if (locale === "en") {
+    return value;
+  }
+  if (value === ENGINE_BLANK) {
+    return "(em branco)";
+  }
+  const sameRow = /^Same values as row (\d+) in every column$/.exec(value);
+  if (sameRow !== null) {
+    return `Mesmos valores da linha ${sameRow[1] ?? ""} em todas as colunas`;
+  }
+  return value;
+}
