@@ -319,7 +319,8 @@ export function localizeExecutiveReport(
   report: ExecutiveReportResponse,
   locale: Locale,
 ): ExecutiveReportResponse {
-  if (locale === "en") {
+  // Only the rules engine's own wording is known; model prose stays as the model wrote it.
+  if (locale === "en" || !report.is_fallback) {
     return report;
   }
 
@@ -465,7 +466,8 @@ export function localizeBatchEvaluation(
   evaluation: TransactionBatchEvaluationResponse,
   locale: Locale,
 ): TransactionBatchEvaluationResponse {
-  if (locale === "en") {
+  // Only the rules engine's own wording is known; model prose stays as the model wrote it.
+  if (locale === "en" || !evaluation.is_fallback) {
     return evaluation;
   }
 
