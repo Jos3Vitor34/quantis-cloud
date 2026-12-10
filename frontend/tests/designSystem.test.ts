@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { Button } from "../src/components/ui/Button";
 import { FIELD, FIELD_LABEL } from "../src/components/ui/controls";
 import { Input } from "../src/components/ui/Input";
+import packageJson from "../package.json";
 
 /**
  * FRONTEND_DESIGN.md §3 and §8: the tokens exist, the fonts are self-hosted, elevation and
@@ -80,6 +81,13 @@ describe("design tokens", () => {
   ])("sets the %s step to %s on %s", (token, size, lineHeight) => {
     expect(INDEX_CSS).toMatch(new RegExp(`${token}:\\s*${size};`));
     expect(INDEX_CSS).toMatch(new RegExp(`${token}--line-height:\\s*${lineHeight};`));
+  });
+
+  it("installs only the font packages main.tsx loads", () => {
+    const fontPackages = Object.keys(packageJson.dependencies).filter((name) =>
+      name.startsWith("@fontsource"),
+    );
+    expect(fontPackages.filter((name) => !MAIN_TSX.includes(`"${name}`))).toEqual([]);
   });
 
   it("loads all three faces from the installed packages, never from a CDN", () => {
