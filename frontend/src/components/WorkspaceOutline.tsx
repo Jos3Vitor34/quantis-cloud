@@ -33,6 +33,34 @@ const TAB_DEFAULT_SECTION: Record<string, string> = {
   findings: SECTION_IDS.findings,
 };
 
+/** Sections are read against a line 30% down the viewport. */
+const READING_LINE = 0.3;
+
+/**
+ * The section being read: the one the reading line crosses, else the next one below it (the line
+ * sits in a gap such as the tab bar), else the last one above it. At the bottom of the page the
+ * last section wins, since a short final section never reaches the line.
+ */
+function sectionAtReadingLine(ids: readonly string[]): string | null {
+  const present = ids.flatMap((id) => {
+    const element = document.getElementById(id);
+    return element === null ? [] : [{ id, rect: element.getBoundingClientRect() }];
+  });
+  if (present.length === 0) {
+    return null;
+  }
+  const atBottom =
+    window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+  if (atBottom) {
+    return present[present.length - 1]?.id ?? null;
+  }
+  const line = window.innerHeight * READING_LINE;
+  const crossing = present.find(({ rect }) => rect.top <= line && rect.bottom > line);
+  const below = present.find(({ rect }) => rect.top > line);
+  const above = present.filter(({ rect }) => rect.bottom <= line).at(-1);
+  return (crossing ?? below ?? above)?.id ?? null;
+}
+
 function scrollToSection(id: string): void {
   const target = document.getElementById(id);
   if (target !== null && typeof target.scrollIntoView === "function") {
@@ -112,61 +140,25 @@ export function WorkspaceOutline({
   }, [activeTabKey]);
 
   useEffect(() => {
-    if (typeof IntersectionObserver === "undefined") {
-      return;
+    const ids = items.map((item) => item.id);
+
+    function onScroll() {
+      if (lockedRef.current) {
+        return;
+      }
+      const next = sectionAtReadingLine(ids);
+      if (next !== null) {
+        setSelectedId(next);
+      }
     }
 
-    const ids = items.map((item) => item.id);
-    const ratios = new Map<string, number>();
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          ratios.set(entry.target.id, entry.isIntersecting ? entry.intersectionRatio : 0);
-        }
-        if (lockedRef.current) {
-          return;
-        }
-        let bestId: string | null = null;
-        let bestRatio = 0;
-        for (const id of ids) {
-          if (document.getElementById(id) === null) {
-            ratios.delete(id);
-            continue;
-          }
-          const ratio = ratios.get(id) ?? 0;
-          if (ratio > bestRatio) {
-            bestRatio = ratio;
-            bestId = id;
-          }
-        }
-        if (bestId !== null) {
-          setSelectedId(bestId);
-        }
-      },
-      { rootMargin: "-16% 0px -58% 0px", threshold: [0, 0.15, 0.4, 0.7] },
-    );
-
-    const observeAll = () => {
-      for (const id of ids) {
-        const element = document.getElementById(id);
-        if (element !== null) {
-          observer.observe(element);
-        } else {
-          ratios.delete(id);
-        }
-      }
-    };
-
-    observeAll();
-    const mutation = new MutationObserver(observeAll);
-    mutation.observe(document.body, { childList: true, subtree: true });
-
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
     return () => {
-      observer.disconnect();
-      mutation.disconnect();
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
     };
-  }, [items, activeTabKey]);
+  }, [items]);
 
   function handleSelect(id: string) {
     lockedRef.current = true;
