@@ -78,7 +78,7 @@ export const ptBR: Messages = {
       "O Quantis Cloud audita planilhas e lotes financeiros em busca de duplicidades, desvios na Lei de Benford e anomalias com diagnóstico assistido por IA.",
     startDemo: "Explorar demonstração (1 clique)",
     startingDemo: "Iniciando a demonstração…",
-    demoCaption: "Acesso imediato para recrutadores • Sem cadastro • Sessão de 1h",
+    demoCaption: "Sem cadastro • Dados de exemplo prontos • Sessão de 1 hora",
     githubAriaLabel: "Repositório do Quantis Cloud no GitHub (abre em nova aba)",
     authModalTabsLabel: "Opções de autenticação",
     signInHeading: "Entre na sua conta",

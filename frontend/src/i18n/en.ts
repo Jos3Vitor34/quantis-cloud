@@ -89,7 +89,7 @@ export const en = {
       "Quantis Cloud audits spreadsheets and financial batches for duplicates, Benford’s Law deviations, and anomalies with AI-assisted diagnosis.",
     startDemo: "Explore 1-click demo",
     startingDemo: "Starting demo…",
-    demoCaption: "Instant access for recruiters • No sign-up • 1h session",
+    demoCaption: "No sign-up • Sample data preloaded • 1-hour session",
     githubAriaLabel: "Quantis Cloud repository on GitHub (opens in a new tab)",
     authModalTabsLabel: "Authentication options",
     signInHeading: "Sign in to your account",
