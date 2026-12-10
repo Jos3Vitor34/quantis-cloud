@@ -137,6 +137,10 @@
         "Within [-5291.86125, 10595.228749999998]",
         "chi_square <= 15.507313 (alpha = 0.05, df = 8)",
         "|modified_z_score| <= 3.5"
+      ],
+      "engine_observed_values": [
+        "(blank)",
+        "Same values as row 65 in every column"
       ]
     },
     {
@@ -259,6 +263,10 @@
         "Unique row",
         "Within [-170.02750000000003, 468.5725]",
         "|modified_z_score| <= 3.5"
+      ],
+      "engine_observed_values": [
+        "(blank)",
+        "Same values as row 133 in every column"
       ]
     },
     {
@@ -399,6 +407,10 @@
         "Within [-2367.2, 9406.32]",
         "chi_square <= 15.507313 (alpha = 0.05, df = 8)",
         "|modified_z_score| <= 3.5"
+      ],
+      "engine_observed_values": [
+        "(blank)",
+        "Same values as row 6 in every column"
       ]
     }
   ],

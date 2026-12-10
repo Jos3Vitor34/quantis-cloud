@@ -47,6 +47,31 @@ describe("findings table in Portuguese", () => {
     expect(screen.getAllByText("<= 900.00").length).toBe(2);
   });
 
+  it("translates the observed values the engine writes where a row has no cell value", () => {
+    renderInPortuguese(
+      <AnomalyTable
+        anomalies={[
+          anomaly("DUPLICATE_EXACT", "MEDIUM", {
+            column_name: null,
+            observed_value: "Same values as row 65 in every column",
+          }),
+          anomaly("MISSING_VALUE", "LOW", { column_name: "approver", observed_value: "(blank)" }),
+        ]}
+        total={2}
+        limit={25}
+        offset={0}
+        anomalyType={null}
+        severity={null}
+        onFilterChange={() => undefined}
+        onPageChange={() => undefined}
+      />,
+    );
+    const table = within(screen.getByRole("table"));
+    expect(table.getByText("Mesmos valores da linha 65 em todas as colunas")).toBeInTheDocument();
+    expect(table.getByText("Em branco")).toBeInTheDocument();
+    expect(table.queryByText("(blank)")).not.toBeInTheDocument();
+  });
+
   it("words the empty state in Portuguese", () => {
     renderInPortuguese(
       <AnomalyTable

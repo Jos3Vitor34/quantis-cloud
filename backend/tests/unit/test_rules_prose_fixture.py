@@ -54,6 +54,14 @@ def _audit_entry(name: str, job_id: uuid.UUID, outcome: AuditOutcome) -> dict[st
         "name": name,
         "executive_report": report.model_dump(mode="json"),
         "expected_or_threshold": sorted({found.expected_or_threshold for found in findings}),
+        # Where no cell value exists, the engine writes the observed value itself.
+        "engine_observed_values": sorted(
+            {
+                found.observed_value
+                for found in findings
+                if found.anomaly_type in {"DUPLICATE_EXACT", "MISSING_VALUE"}
+            }
+        ),
     }
 
 

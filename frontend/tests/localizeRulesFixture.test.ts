@@ -5,6 +5,7 @@ import {
   localizeBatchEvaluation,
   localizeExecutiveReport,
   localizeExpectedThreshold,
+  localizeObservedValue,
 } from "../src/i18n/localizeRules";
 import { ptBR } from "../src/i18n/ptBR";
 import type { ExecutiveReportResponse } from "../src/types/audit";
@@ -15,7 +16,7 @@ import prose from "./fixtures/rulesEngineProse.json";
 
 /** English words the rules engine writes that never occur in the Portuguese wording. */
 const ENGLISH =
-  /\b(the|of|and|were|was|with|from|for|this|that|are|is|row|rows|column|columns|value|values|above|below|within|review|payment|payments|transaction|transactions|finding|findings|duplicate|unique|plain|missing|share|batch|flagged|exposure|leading|limit)\b/i;
+  /\b(the|of|and|were|was|with|from|for|this|that|are|is|row|rows|column|columns|value|values|above|below|within|review|payment|payments|transaction|transactions|finding|findings|duplicate|unique|plain|missing|share|batch|flagged|exposure|leading|limit|blank|every|same)\b/i;
 
 function englishLeftIn(texts: readonly string[]): string[] {
   return texts.filter((text) => ENGLISH.test(text));
@@ -58,6 +59,13 @@ describe("pt-BR translation of the real rules-engine prose", () => {
     expect(englishLeftIn(thresholds.map((value) => localizeExpectedThreshold(value, "pt-BR")))).toEqual(
       [],
     );
+  });
+
+  it("translates every observed value the engine writes itself", () => {
+    const values = prose.audits.flatMap((audit) => audit.engine_observed_values);
+    expect(values.length).toBeGreaterThan(0);
+    expect(englishLeftIn(values.map((value) => localizeObservedValue(value, "pt-BR")))).toEqual([]);
+    expect(values.map((value) => localizeObservedValue(value, "en"))).toEqual(values);
   });
 
   it.each(prose.batches.map((entry) => [entry.name, entry] as const))(
