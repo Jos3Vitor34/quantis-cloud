@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-09 (features 001–006, polish group 1 and the pt-BR UI are merged and in production; see §6). If this file disagrees with the code, the code and `specs/` win — then fix this file. Phase-by-phase history lives in git (`git log`, PRs #1–#32) and in each feature's `specs/` folder, not here.
+> Last synced: 2026-12-10 (features 001–006, polish group 1, the pt-BR UI and the Night Ledger redesign are merged and in production; see §6). If this file disagrees with the code, the code and `specs/` win — then fix this file. Phase-by-phase history lives in git (`git log`, PRs #1–#34) and in each feature's `specs/` folder, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -27,7 +27,7 @@ Per-feature contract copies and the tests that police them:
 
 ## 3. Core Technical Invariants
 - **Backend**: Python 3.12, FastAPI, SQLAlchemy 2.0 async (`AsyncSession`, `Mapped[...]`, `asyncpg`; `<2.1`), Alembic, Pydantic v2 (`.model_dump()`, never `.dict()`), `pydantic-settings`, PyJWT, httpx, pandas/numpy/openpyxl, `google-genai`, `google-cloud-{storage,tasks}`.
-- **Frontend**: React 18, TypeScript 5 strict (no `any`), Vite, Tailwind v4, React Router, Vitest + RTL, Playwright Test (e2e). Ledger design system: `FRONTEND_DESIGN.md`, `components/ui/*`, self-hosted Source Serif 4 / Sans 3 / Code Pro.
+- **Frontend**: React 18, TypeScript 5 strict (no `any`), Vite, Tailwind v4, React Router, Vitest + RTL, Playwright Test (e2e). Ledger design system: `FRONTEND_DESIGN.md`, `components/ui/*`, self-hosted Plus Jakarta Sans / DM Sans / Roboto Mono; Light, Dark ("Night Ledger") and System themes (`hooks/useTheme.ts`).
 - **Security**: Argon2id only (`pwdlib[argon2]`, t=3, m=65536, p=4). HS256 access JWT (15 min) + opaque refresh token (`secrets.token_urlsafe(48)`, stored as SHA-256 `token_hash`, single-use rotation). No hardcoded secrets (`.env` ignored, `.env.example` versioned, prod secrets in Secret Manager). Pre-commit runs `gitleaks` + `ruff`.
 - **FinOps**: Cloud Run `us-central1`, `min-instances=0`, `max-instances=2`, < $10/month. Forbidden: Cloud SQL, Memorystore/Redis, Global HTTP LB, Cloud Armor. PostgreSQL 16+ (Neon in prod, Compose locally).
 - **Environment switch**: `ENV=local` → local files under `LOCAL_UPLOAD_DIR` + FastAPI `BackgroundTasks`; `ENV=production` → GCS (V4 signed URLs) + Cloud Tasks with OIDC. `Settings` refuses to start with `K_SERVICE` set and `ENV=local`.
@@ -46,7 +46,7 @@ Backend (from `backend/`, with the repo-root `.venv`: `..\.venv\Scripts\python.e
 - `pytest -v` (needs `docker compose up -d postgres`; ~85 s for ~2,580 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
 - `ruff check .` · `ruff format --check .` · `mypy app tests`
 
-Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~470 tests) · `npm run test:e2e` (Playwright, see below).
+Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~545 tests) · `npm run test:e2e` (Playwright, see below).
 
 Local stack: `docker compose up -d postgres`; then from `backend/` with `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY`: `alembic upgrade head` and `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`; `npm run dev` on `:5173`. Open the app at `http://localhost:5173` (the only default `CORS_ORIGINS`). Install the hook once per clone: `uvx pre-commit install`. Scenarios: each feature's `quickstart.md`.
 
@@ -54,7 +54,7 @@ E2E (`frontend/e2e/demo.spec.ts`): health warm-up on load → demo sign-in → Q
 
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
-## 6. Current State (2026-12-09)
+## 6. Current State (2026-12-10)
 Features 001–006 and the polish work are on `main` and deployed (006: 15/15 tasks, signed off by `agy`, merged in PR #32 on 2026-12-08; `domain.md` updated for the Benford monetary exemption). Dependabot #19 (`google-genai` 3.7) and #26 (`@types/node` 26) were closed unmerged on 2026-12-08 (see §8).
 
 | Feature | Spec folder | What it delivers | Key modules |
@@ -68,7 +68,7 @@ Features 001–006 and the polish work are on `main` and deployed (006: 15/15 ta
 | pt-BR UI (PR #7) | `docs/superpowers/*/2026-12-07-ui-pt-br*` | EN/PT switch, locale detection, localized formatting, error wording at render time | `frontend/src/i18n/*`, `LanguageSwitch`, `describeError` |
 | 006 Engine & tasks hardening (PR #32) | `006-engine-and-tasks-hardening` | Benford runs on monetary headers with entity/state tokens (`invoice_amount`, `amount_due`); numeral guard masks fiscal years, tier labels and standard horizons, scales spelled-out magnitudes, adds exact Benford shares, the batch clean count and the reconciled batch score; OIDC cert cache (max-age clamped 60–3600 s, one retry on rotation); named Cloud Tasks (`audit-job-{id}`, `batch-eval-{id}`, `AlreadyExists` = success) with `dispatch_deadline` 600 s; `cd.yml` deploys the API with `--timeout=600` | `statistical_engine`, `executive_report_service._prose_figures`, `batch_ground_truth_figures`, `task_dispatcher._CachedCertsRequest` |
 
-Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node v7, nginx 1.31…); #23 CI on PRs + push to `main` only, Dependabot limited to 2 PRs per ecosystem and pinned to the stack (no Python ≥ 3.13 image, Node image majors or TypeScript majors); #24 Dependabot also skips SQLAlchemy 2.1, React/react-dom/@types/react majors and jest-dom majors; #25 the Python group (FastAPI 0.165, ruff 0.17.6, …) plus the `format: binary` contract fix and the ruff lockstep test; #28 this file and `GEMINI.md` compacted, `agy`'s triage; Dependabot also skips `@types/node` majors (they follow the Node runtime: 22 in CI, 24 in the build image); `google-cloud-aiplatform` dropped (`agy`'s high item 1): the API image went from 1,055 MB to 832 MB, and `test_the_production_image_carries_no_vertex_ai_platform_sdk` keeps it out of `uv.lock` (PR #31). The 004 `plan.md` / `research.md` / `quickstart.md` still name it (for `agy`). #32 feature 006. API warm-up (`docs/superpowers/*/2026-12-09-api-warmup*`): `main.tsx` fires one unauthenticated `GET /api/v1/health` per page load (`services/warmUpApi.ts`, never rejects), so the scaled-to-zero API (cold start measured at 14.9 s) starts while the visitor reads the landing page; the e2e tour checks the request.
+Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node v7, nginx 1.31…); #23 CI on PRs + push to `main` only, Dependabot limited to 2 PRs per ecosystem and pinned to the stack (no Python ≥ 3.13 image, Node image majors or TypeScript majors); #24 Dependabot also skips SQLAlchemy 2.1, React/react-dom/@types/react majors and jest-dom majors; #25 the Python group (FastAPI 0.165, ruff 0.17.6, …) plus the `format: binary` contract fix and the ruff lockstep test; #28 this file and `GEMINI.md` compacted, `agy`'s triage; Dependabot also skips `@types/node` majors (they follow the Node runtime: 22 in CI, 24 in the build image); `google-cloud-aiplatform` dropped (`agy`'s high item 1): the API image went from 1,055 MB to 832 MB, and `test_the_production_image_carries_no_vertex_ai_platform_sdk` keeps it out of `uv.lock` (PR #31). The 004 `plan.md` / `research.md` / `quickstart.md` still name it (for `agy`). #32 feature 006. API warm-up (`docs/superpowers/*/2026-12-09-api-warmup*`): `main.tsx` fires one unauthenticated `GET /api/v1/health` per page load (`services/warmUpApi.ts`, never rejects), so the scaled-to-zero API (cold start measured at 14.9 s) starts while the visitor reads the landing page; the e2e tour checks the request. #34 (`agy`): Night Ledger redesign: themes, new faces, tabbed workspaces (module tabs; Risks / Benford / Findings tabs inside an audit), `AuthModal`, `SlideOver`, the `WorkspaceOutline` scroll-spy, and `i18n/localizeRules.ts` (pt-BR for rules-engine prose, flags and thresholds). Review fixes (`docs/superpowers/specs/2026-12-10-frontend-review-fixes-design.md`): model prose is never translated (`is_fallback`), the scroll-spy uses a reading line, `KeyFigure` wraps only at thousands separators, the READMEs lead with the demo GIF and verified numbers.
 
 **Production** (GCP project `quantis-cloud-jvf`; API `https://quantis-api-23zbepah7a-uc.a.run.app`, repository variable `API_BASE_URL`):
 - `quantis-api` runs code defaults for Vertex AI: `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens, with `VERTEX_AI_ENABLED` set to true. Gemini 4 models get `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -116,6 +116,7 @@ Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node 
 - Long work releases the DB connection first (commit), then runs in `worker_slot()` / `report_worker_slot()` + `asyncio.to_thread`. Keep that pattern.
 - Vertex SDK imports stay lazy; services never import `task_dispatcher` (dispatch belongs in endpoints).
 - Gemini 4 ignores `temperature`/`top_p`/`top_k`; determinism comes from reconciliation and the numeral guard.
+- pt-BR rules prose: `localizeRules.ts` matches the backend's English wording. `test_rules_prose_fixture.py` pins that wording in `frontend/tests/fixtures/rulesEngineProse.json`; after changing any rules-engine sentence, regenerate it (`UPDATE_RULES_PROSE_FIXTURE=1`) and teach `localizeRules.ts` the new text until `localizeRulesFixture.test.ts` passes.
 - Frontend: call authenticated APIs through `authorizedRequest` (renews once on 401). Tokens live in memory only. Outside `I18nProvider`, `useI18n()` is English; `ptBR.ts` is typed `Messages`, so a missing key fails `tsc`.
 
 ### Maintenance
@@ -129,6 +130,7 @@ Signed off: polish group 1 + pt-BR UI; the pt-BR audit terminology (achado, anom
 - **Feature 006 trade-offs accepted by `agy` (2026-12-08)**: AC-2.6 supersedes ruling T026c for the reconciled batch score only (it is in [rules' score, 100]; the model's confidence still backs nothing); a lowercase `m` after a standard horizon (`120m`) is minutes, any other bare `25m` is checked as `25`; fixed `audit-job-`/`batch-eval-` task-id prefixes; the OIDC retry runs on any `ValueError` after a cache hit; a figure right after `word-` (`FY2026-250,000`) is read by no pattern (older parser gap).
 - **Medium**: benign structured refs (`=SUM(Table1[Amount])`) not CRITICAL; Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) count as missing in type inference; `row_index` = physical sheet row; session-expired notice on a refused renewal; `Retry-After` < 60 s shown in seconds; refresh-token `family_id` (expand-only migration) to revoke the family on replay.
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
+- **For `agy` (2026-12-10)**: AI-written reports and batch assessments are shown in the model's language (English), also in the pt-BR UI, since only rules-engine prose is translated client-side. Writing in the visitor's locale would mean a locale in the prompt and contract (Principle IV).
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s (softened by the page-load warm-up); no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only and the 10-character date fallback for non-ISO timestamps.
 - Older `tasks.md` files still name `gemini-2.5-flash` (left as written, by the user's decision).
 
