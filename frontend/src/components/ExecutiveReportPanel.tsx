@@ -322,7 +322,7 @@ function ReportBody({
 
   return (
     <>
-      <div className="mt-4 grid gap-6 md:grid-cols-[minmax(0,1fr)_16rem] md:gap-8">
+      <div className="mt-4 grid gap-6 md:grid-cols-[minmax(0,1fr)_auto] md:gap-8">
         <div className="min-w-0">
           {useBullets ? (
             <ul className="max-w-[65ch] space-y-2 text-prose">
@@ -356,7 +356,7 @@ function ReportBody({
         <div
           role="group"
           aria-labelledby={exposureId}
-          className="self-start md:border-l md:border-rule md:pl-6"
+          className="self-start md:min-w-[16rem] md:border-l md:border-rule md:pl-6"
         >
           <p id={exposureId} className="text-label text-ink-3">
             {t.executiveReport.exposure}
@@ -372,7 +372,7 @@ function ReportBody({
                   report.exposure_currency,
                 )}
               />
-              <p className="mt-2 text-ui text-ink-2 [overflow-wrap:anywhere]">
+              <p className="mt-2 max-w-[16rem] text-ui text-ink-2 [overflow-wrap:anywhere]">
                 {t.executiveReport.exposureFromBefore}{" "}
                 <span className="font-medium text-ink">
                   <Breakable text={report.exposure_column} />

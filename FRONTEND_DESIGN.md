@@ -19,10 +19,10 @@
 
 ## 2. Direction: keep the ledger, adopt the discipline
 
-The current UI already has an identity, the **audit ledger**: green-grey paper (`ledger`), ink, ruled lines (`rule`), a blue fountain pen (`pen`), a yellow highlighter (`flag`), and a serif figure over a double rule for carried totals. The references are dark SaaS consoles. Copying them would make Quantis look like every other console. Instead, Quantis takes their *structure*: layered surfaces, hairlines, ink levels, dense tables and badge grammar. It keeps the ledger's *materials*.
+The current UI already has an identity, the **audit ledger**: green-grey paper (`ledger`), ink, ruled lines (`rule`), a blue fountain pen (`pen`), a yellow highlighter (`flag`), and a display figure over a double rule for carried totals. The references are dark SaaS consoles. Copying them would make Quantis look like every other console. Instead, Quantis takes their *structure*: layered surfaces, hairlines, ink levels, dense tables and badge grammar. It keeps the ledger's *materials*.
 
-- **Signature element (the one bold move):** the **carried total**, a serif figure over a 3px double rule. It is used only for the financial exposure and the batch risk score, once per view. Everything around it stays quiet.
-- Light is the default theme. Dark ("night ledger", §3.2) uses the same semantic tokens and is optional for phase 2.
+- **Signature element (the one bold move):** the **carried total**, a display figure in lining tabular numerals over a 3px double rule. It is used only for the financial exposure and the batch risk score, once per view. Everything around it stays quiet.
+- Themes: Light, Dark ("Night Ledger", §3.2) and System (the default, following the OS) are picked in the header (`ThemeSwitch`, `hooks/useTheme.ts`, stored only on an explicit choice). Both themes use the same semantic tokens.
 
 ## 3. Tokens (Tailwind v4 `@theme`)
 
@@ -57,7 +57,7 @@ Rules:
 
 ### 3.2 Typography
 
-The current faces have a defect. **Georgia sets old-style, proportional figures and has no `tnum`/`lnum` features**, so `font-display tabular-nums` on the risk score and the exposure does nothing (verify in the browser before you rely on it). That is why this spec replaces the faces.
+Every figure must set in lining, tabular numerals (`lnum tnum`), so the faces below were chosen for those features. (The first faces, Georgia and then the Source family, were replaced in the Night Ledger redesign, PR #34.)
 
 | Role | Face | Package (self-hosted, no CDN) | Features |
 | :--- | :--- | :--- | :--- |
@@ -65,7 +65,7 @@ The current faces have a defect. **Georgia sets old-style, proportional figures 
 | UI and body | **DM Sans** (variable, Google Fonts geometric) | `@fontsource-variable/dm-sans` | `tnum` in tables |
 | Identifiers only | **Roboto Mono** (variable) | `@fontsource-variable/roboto-mono` | none |
 
-Self-hosting keeps the app free of third-party requests (no CSP origin is decided yet, CLAUDE.md §8). The fallbacks stay `Georgia` and `ui-sans-serif, system-ui, "Segoe UI"`.
+Self-hosting keeps the app free of third-party requests (no CSP origin is decided yet, CLAUDE.md §8). The fallbacks are `ui-sans-serif, system-ui, "Segoe UI"` (and `ui-monospace, Consolas` for identifiers); `tests/designSystem.test.ts` checks that every installed `@fontsource` package is one `main.tsx` loads.
 
 **Scale** (the classical scale from *The Elements of Typographic Style*, in px, as size / line height):
 
@@ -75,11 +75,11 @@ Self-hosting keeps the app free of third-party requests (no CSP origin is decide
 | `label` | 13 / 18 | Sans 500, `ink-3` | Column headers, field labels, `dt`. |
 | `ui` | 14 / 20 | Sans 400 / 500 | **App default**: table cells, list rows, controls, badges. |
 | `body` | 16 / 26 | Sans 400 | Narratives and explanations (prose, `max-w-[65ch]`). |
-| `h3` | 18 / 24 | Serif 600 | Section titles inside a panel. |
-| `h2` | 21 / 28 | Serif 600 | Panel titles. |
-| `h1` | 24 / 32 | Serif 600 | View title (the file or batch name). |
-| `figure` | 36 / 40 | Serif 400, `lnum tnum` | Carried totals (exposure, risk score). |
-| `display` | 48 / 52 | Serif 600, tracking −0.01em | Login headline only. |
+| `h3` | 18 / 24 | Display 600 | Section titles inside a panel. |
+| `h2` | 21 / 28 | Display 600 | Panel titles. |
+| `h1` | 24 / 32 | Display 600 | View title (the file or batch name). |
+| `figure` | 36 / 40 | Display 400, `lnum tnum` | Carried totals (exposure, risk score). |
+| `display` | 48 / 52 | Display 600, tracking −0.01em | Login headline only. |
 
 - Labels are in sentence case. **Never uppercase tracked labels, never an eyebrow above a heading.** The section names in the refs ("Workspace", "Favorites") are sentence case too.
 - Only weights 400, 500 and 600. Do not use bold to rank text; use ink levels.
@@ -129,7 +129,7 @@ These rules apply to `AnomalyTable`, the flagged transactions in `BatchAnomalyPa
 │ Audits        │ Q3_2026_Accounts_Payable_Ledger.xlsx   [Export]    │  h1 + meta actions on the right
 │ ▸ Q3_2026_…   │ 362 rows, 8 columns  ✓ Complete  Sample             │  ink-2 meta line, glyph status
 │   FY2026_…    │ ┌─────────────┐                                      │
-│               │ │ 283,900.00  │  Exposure (USD)                      │  carried total (serif, double rule)
+│               │ │ 283,900.00  │  Exposure (USD)                      │  carried total (display face, double rule)
 │ Batches       │ │ ═══════════ │                                      │
 │   Q4_2026_…   │ └─────────────┘                                      │
 │               │ Critical 1  High 6  Medium 1  Low 6                  │  judgement chips with counts
@@ -154,14 +154,14 @@ These rules apply to `AnomalyTable`, the flagged transactions in `BatchAnomalyPa
 | :--- | :--- |
 | `src/index.css`, `src/main.tsx` | **Done (stage 2):** the §3 tokens, type scale and self-hosted fonts; existing names kept. |
 | `components/ui/{Badges,DataTable,Surface}.tsx` | **Done (stage 2):** `StatusMark`, `JudgementChip`, `ProvenanceTag`; `TableRegion`, `DataTable`, `HeaderCell`, `Cell`, `Row`; `Panel`, `Inset`, `Identifier`. |
-| `components/ui/{KeyFigure,MasterDetail}.tsx`, `controls.ts`, `layout.ts` | **Done (stage 3):** the carried total (`splitMinorUnits`), the workspace layout, `buttonClass` / `FIELD` / `LINK` / `RAIL_ITEM`, and `PAGE_WIDTH`; `RowHeaderCell` added to `DataTable.tsx`. Every component and page below is migrated. |
+| `components/ui/{KeyFigure,MasterDetail}.tsx`, `controls.ts`, `layout.ts` | **Done (stage 3):** the carried total (`splitMinorUnits`; a narrow column wraps it only after a thousands separator, never inside the cents), the workspace layout, `buttonClass` / `FIELD` / `LINK` / `RAIL_ITEM`, and `PAGE_WIDTH`; `RowHeaderCell` added to `DataTable.tsx`. Every component and page below is migrated. |
 | `components/auditLabels.tsx` | `SeverityBadge` → judgement chip with the rank glyph; add `StatusMark`; `SampleBadge` → provenance tag. |
 | `components/AnomalyTable.tsx` | §5 frame, header and density; `Muted` loses italics and uses `ink-3`. |
 | `components/BatchAnomalyPanel.tsx` | `RiskScale`: frame `rule-strong`, tier bands use the judgement tints, the marker stays an ink stroke (no glow), the figure moves to the `figure` step. The exposure becomes the carried total. |
 | `components/ExecutiveReportPanel.tsx` | Exposure as the carried total; patterns and actions as hairline-divided lists in a `surface` panel. |
 | `components/BenfordChart.tsx` | Flat bars (`ink-3`, or `error` where a digit deviates), expected value as an `ink` tick, no gradients; the digit table is compact. |
 | `pages/WorkspacePage.tsx` | The §6 shell (rail and main) replaces the single `max-w-5xl` column. |
-| `pages/LoginPage.tsx`, `RegisterPage.tsx` | Keep the serif `display` headline; the form sits in a `surface` panel with a 1px rule. |
+| `pages/LoginPage.tsx`, `RegisterPage.tsx` | Keep the `display` headline; the form sits in a `surface` panel with a 1px rule. |
 
 **Key figure treatment:** `283,900` in `ink` at the `figure` step, then `.00` at 0.6em in `ink-2` on the same baseline. The currency code goes in the label, and a `border-b-4 border-double border-ink` sits under the figure. This is a ledger convention, not Mercury's superscript cents.
 

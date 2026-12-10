@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import type { HTMLAttributes } from "react";
 
 import { cx } from "./cx";
@@ -10,6 +11,11 @@ export function splitMinorUnits(value: string): [string, string, string] {
   }
   const [, whole = value, minor = "", suffix = ""] = match;
   return [whole, minor, suffix];
+}
+
+/** The whole part cut after each thousands separator: "12.283.900" -> ["12.", "283.", "900"]. */
+function groupsOf(whole: string): string[] {
+  return whole.split(/(?<=\d[.,])(?=\d{3})/);
 }
 
 export interface KeyFigureProps extends HTMLAttributes<HTMLSpanElement> {
@@ -37,13 +43,19 @@ export function KeyFigure({
     <span
       {...rest}
       className={cx(
-        "inline-block font-display tabular-nums lining-nums [overflow-wrap:anywhere]",
+        "inline-block font-display tabular-nums lining-nums",
         size === "figure" ? "text-figure" : "text-h2",
         ruled && "border-b-4 border-double border-ink pb-0.5",
         className,
       )}
     >
-      {whole}
+      {/* A narrow column wraps the figure only after a thousands separator. */}
+      {groupsOf(whole).map((group, index) => (
+        <Fragment key={index}>
+          {index > 0 && <wbr />}
+          {group}
+        </Fragment>
+      ))}
       {minor !== "" && <span className="text-[0.6em] text-ink-2">{minor}</span>}
       {suffix}
     </span>

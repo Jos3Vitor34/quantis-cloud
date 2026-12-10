@@ -1,6 +1,6 @@
 # GEMINI.md — Quantis Cloud Architect Context & Operational Guide
 
-> Last synced: 2026-12-09 (Features 001–006, Polish Group 1, and pt-BR UI are merged and live in production; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` (PRs #1–#32) and each feature's `specs/00N-*/` folder.
+> Last synced: 2026-12-10 (Features 001–006, Polish Group 1, pt-BR UI, API warm-up, and Night Ledger redesign are merged and live in production; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` (PRs #1–#34) and each feature's `specs/00N-*/` folder.
 
 ## 1. Role & Boundaries (Constitution v1.1.0, Principle IV)
 - **Architect & Spec Owner (`agy` — Antigravity Gemini)**: Operates with **GitHub Spec Kit** (`.specify/`, `.agents/skills/`) and **Global Agent Skills** (`~/.gemini/antigravity-cli/skills/`). Exclusively owns `specs/` (`domain.md`, `openapi.yaml`, `spec.md`, `plan.md`, `research.md`, `data-model.md`, `tasks.md`), GCP IAM/FinOps policies, Vertex AI prompt architecture, and phase/PR security & contract sign-off reviews. **Never writes application code in `backend/` or `frontend/`.**
@@ -14,7 +14,7 @@
 | Domain invariants | `specs/domain.md` (`User`, `RefreshToken`, `AuditJob`, `Anomaly`, `TransactionBatchEvaluation`, `FlaggedTransactionAnomaly`) |
 | Canonical API contract | `specs/openapi.yaml` (OpenAPI 3.1 — 19 operations, 17 `ErrorCode` values) |
 | Feature specs & plans | `specs/001-*` through `specs/006-*` (`spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `tasks.md`, `contracts/openapi.yaml`) |
-| Polish / UI design docs | `docs/superpowers/{specs,plans}/` (Polish Group 1, pt-BR UI, API warm-up) |
+| Polish / UI design docs | `docs/superpowers/{specs,plans}/` (Polish Group 1, pt-BR UI, API warm-up, Night Ledger review fixes) |
 | Builder protocol | `CLAUDE.md` (runtime gotchas, test harness, local stack commands) |
 
 ## 3. Core Architecture & Constitutional Guardrails
@@ -39,36 +39,39 @@ Proactively invoke centralized **Global Skills** (`~/.gemini/antigravity-cli/ski
 | `code-review` | PR/`git diff` review categorized as `[BLOCKER]`, `[WARNING]`, `[NIT]` |
 | `speckit-*` & `spec-verifier` (`.agents/skills/`) | Feature lifecycle (`specify`, `clarify`, `plan`, `tasks`, `analyze`, `converge`, `checklist`) and executor sign-off |
 
-## 5. Current Project & Production State (2026-12-09)
-Features `001`–`006`, Polish Group 1, pt-BR UI, and PR #31 (`google-cloud-aiplatform` removal) are merged on `main` and verified in production; feature `006` merged in PR #32 (`5682e0f`) on 2026-12-08. In review: API warm-up on page load (`docs/superpowers/*/2026-12-09-api-warmup*`), user-directed polish.
+## 5. Current Project & Production State (2026-12-10)
+Features `001`–`006`, Polish Group 1, pt-BR UI, PR #31 (`google-cloud-aiplatform` removal), API warm-up on page load, and PR #34 (Night Ledger UI redesign) are merged on `main` and live in production; frontend review fixes and README updates are on `fix/frontend-review-and-readme`.
 
 | Scope | Status | Summary |
 | :--- | :--- | :--- |
 | `001-auth-and-demo-session` | Complete & Signed Off (53/53) | Register/login/demo/refresh/logout/me, 1 h demo TTL, Argon2id + IP rate limits |
 | `002-spreadsheet-audit-engine` | Complete & Signed Off (47/47) | CSV/XLSX validation, async statistical engine (Benford, IQR, Modified Z, injection), 2 demo samples |
 | `003-executive-reporting-engine` | Complete & Signed Off (39/39) | Vertex AI executive report + numeral guard/fallback, highlighted XLSX export, GCS + Cloud Tasks |
-| `004-automated-cloud-delivery-anomaly-detection` | Complete & Signed Off (33/33) | Keyless WIF `ci.yml`/`cd.yml`, `/health`, transaction batch anomaly detection + risk scoring, 2 sample batches |
+| `004-automated-cloud-delivery-anomaly-detection` | Complete & Signed Off (33/33) | Keyless WIF `ci.yml`/`cd.yml`, `/health`, transaction batch anomaly detection + risk scoring, 2 sample batches; docs synced post-PR #31 |
 | `005-operational-hardening-and-lifecycle` | Complete & Signed Off (20/20) | OIDC hourly maintenance sweep, CORS-free JSON signed-URL export, bounded sync batch slot, 002 hardening, migration-safety gate |
 | Polish Group 1, pt-BR UI & PR #31 | Complete & Signed Off (2026-12-08) | Right-to-left `X-Forwarded-For`, `AppError`, Dependabot/CI guardrails, CSP/OG tags, Playwright E2E, EN/pt-BR UI, unused `google-cloud-aiplatform` removed |
 | `006-engine-and-tasks-hardening` | Complete & Signed Off (`15/15`, PR #32) | Benford monetary column eligibility, numeral-guard precision, Cloud Tasks OIDC cert cache + `600s` deadline/timeout + deterministic task names |
+| API warm-up & Night Ledger UI (PR #34) | Merged & Live (2026-12-10) | Page-load `GET /api/v1/health` warm-up; Light/Dark/System themes, tabbed workspaces, `AuthModal`, `SlideOver`, `WorkspaceOutline`, `localizeRules.ts` (pt-BR rules prose) |
 
 **Production Snapshot (`quantis-cloud-jvf` / `us-central1`)**:
-- API `https://quantis-api-23zbepah7a-uc.a.run.app` running `gemini-4-hydrogen` (`GCP_LOCATION=global`, `VERTEX_AI_ENABLED=true`, 35 s timeout, 8,192 tokens), verified end-to-end without `google-cloud-aiplatform` (demo upload -> COMPLETED 12 findings, executive report 200 in 18 s, async batch `sync=false` -> COMPLETED `INTELLIGENT` 38.6 MODERATE).
+- API `https://quantis-api-23zbepah7a-uc.a.run.app` running `gemini-4-hydrogen` (`GCP_LOCATION=global`, `VERTEX_AI_ENABLED=true`, `google-genai` `1.75`, 35 s timeout, 8,192 tokens), verified end-to-end without `google-cloud-aiplatform` (demo upload -> COMPLETED 12 findings, executive report 200 in 18 s, async batch `sync=false` -> COMPLETED `INTELLIGENT` 38.6 MODERATE).
 - Cloud Scheduler `quantis-maintenance-sweep` (`0 * * * *`, OIDC as `quantis-api-runner@quantis-cloud-jvf.iam.gserviceaccount.com`) targets `POST /api/v1/internal/maintenance/sweep`.
-- **Ops checks closed (2026-12-09)**: repo variable `SITE_URL` set (`https://quantis-web-1025217367368.us-central1.run.app`, the README's live-demo URL; OG tags ship with the next CD run); spoofed `X-Forwarded-For` verified live: 10 × 200 then 429 `AUTH_DEMO_RATE_LIMITED` across 11 forged IPs from one client.
+- **Ops checks closed (2026-12-09)**: repo variable `SITE_URL` set (`https://quantis-web-1025217367368.us-central1.run.app`, the README's live-demo URL); spoofed `X-Forwarded-For` verified live: 10 × 200 then 429 `AUTH_DEMO_RATE_LIMITED` across 11 forged IPs from one client.
 
-## 6. Triaged Architect Decisions & Backlog (2026-12-08)
-- **Completed, Signed Off & Merged (`006-engine-and-tasks-hardening`, `T001`–`T015`, PR #32)**: Benford monetary column eligibility (`invoice_amount`, `amount_due`, `account_balance`), numeral-guard false-positive reduction (AC-2.6 supersedes T026c for `reconciled.batch_risk_score` only), and Cloud Tasks OIDC cert caching / `600s` `dispatch_deadline` + Cloud Run timeout / deterministic task names.
-- **Medium Priority (Follow-up Polish)**:
-  - Audit engine: stop flagging benign structured refs (`=SUM(Table1[Amount])`) as `CRITICAL`; handle Excel error literals (`#DIV/0!`) without forcing column to `CATEGORICAL`; align `row_index` with physical sheet row numbers.
-  - Session & UX: show seconds when `Retry-After < 60s`; show session-expired notice on redirect to `/`; add refresh-token `family_id` (expand-only migration) to revoke token family on replay.
+## 6. Triaged Architect Decisions & Backlog (2026-12-10)
+- **Open Architect Items (`agy`)**:
+  - **Visitor-locale AI prose (EN / pt-BR)**: Vertex AI executive reports and batch assessments are currently written in English even in the pt-BR UI (only deterministic rules-engine prose is localized client-side). Supporting localized AI output requires adding `locale` to `specs/openapi.yaml`, Vertex AI prompts, and numeral-guard handling (Principle IV).
+  - **`google-genai` 3.x upgrade (Dependabot #19 closed unmerged)**: `3.0.0` switches the SDK HTTP client to `httpx2`, whereas `_is_transient` (`executive_report_service.py`) only retries `httpx.TimeoutException`; client timeouts would skip retries and fall back immediately. Needs a Red test with an `httpx2` timeout, retry fix, and live `scripts/vertex_smoke_test.py` run before merging.
+- **Medium Priority (Follow-up Polish, no `tasks.md` yet)**:
+  - Audit engine: stop flagging benign structured refs (`=SUM(Table1[Amount])`) as `CRITICAL`; count Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) as missing in type inference; align `row_index` with physical sheet row numbers.
+  - Session & UX: show seconds when `Retry-After < 60s`; show session-expired notice when token refresh is refused; add refresh-token `family_id` (expand-only migration) to revoke token family on replay.
 - **Low Priority / Accepted Trade-offs**:
   - Keep Neon direct host at `max-instances=2` (migrate API runtime to Neon `-pooler` + `statement_cache_size=0` only if scaling beyond ~4 instances).
-  - Keep in-memory tokens (reload clears session by security design); accept demo cold start > 3 s under `min-instances=0` FinOps guardrail (softened by the SPA's one `GET /api/v1/health` per page load); skip `LOCAL_UPLOAD_DIR` ownership checks (dev-only); defer decimal-comma CSV parsing, batch non-ISO dates, and structured `OSError` storage wrapping.
+  - Keep in-memory tokens (reload clears session by security design); accept demo cold start > 3 s under `min-instances=0` FinOps guardrail (softened by the SPA's one `GET /api/v1/health` per page load); skip `LOCAL_UPLOAD_DIR` ownership checks (dev-only); defer decimal-comma CSV parsing (needs locale detector), batch non-ISO dates, and storage `OSError` -> `AppError` wrapping.
 
 ## 7. Operational Guidelines
 1. **Docs first (`.agents/rules`)**: Query Context7 MCP (`resolve-library-id` -> `query-docs`) before authoring specs or reviewing FastAPI, Pydantic v2, SQLAlchemy 2.0, React/TS/Tailwind, or GCP SDK patterns.
 2. **Verification gates** (checked during PR/phase sign-off):
    - Backend (`backend/`): `pytest -v` (~2,580 tests, coverage `>= 93%`), `ruff check .`, `ruff format --check .`, `mypy app tests`.
-   - Frontend (`frontend/`): `npm run lint`, `npx tsc --noEmit`, `npx vitest run` (~466 tests), `npm run test:e2e`.
+   - Frontend (`frontend/`): `npm run lint`, `npx tsc --noEmit`, `npx vitest run` (~545 tests), `npm run test:e2e`.
 3. **Keep this file concise**: Update §5–§6 when features or sign-offs land, and prune resolved items instead of appending phase logs.

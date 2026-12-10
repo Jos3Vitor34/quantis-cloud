@@ -8,7 +8,11 @@ import { cx } from "./ui/cx";
 import { Cell, DataTable, HeaderCell, Row, TableRegion } from "./ui/DataTable";
 import { Identifier } from "./ui/Surface";
 import { useI18n } from "../i18n/I18nProvider";
-import { localizeExpectedThreshold } from "../i18n/localizeRules";
+import {
+  ENGINE_BLANK,
+  localizeExpectedThreshold,
+  localizeObservedValue,
+} from "../i18n/localizeRules";
 import type { AnomalyResponse, AnomalySeverity, AnomalyType } from "../types/audit";
 
 export interface AnomalyFilters {
@@ -39,11 +43,15 @@ function Muted({ children }: { children: ReactNode }) {
 
 /** A value the engine neutralized with a leading apostrophe is a payload: set it as one. */
 function ObservedValue({ value }: { value: string }) {
-  const { t } = useI18n();
-  if (value === "") {
+  const { t, locale } = useI18n();
+  if (value === "" || value === ENGINE_BLANK) {
     return <Muted>{t.anomalyTable.blank}</Muted>;
   }
-  return value.startsWith("'") ? <Identifier>{value}</Identifier> : <>{value}</>;
+  return value.startsWith("'") ? (
+    <Identifier>{value}</Identifier>
+  ) : (
+    <>{localizeObservedValue(value, locale)}</>
+  );
 }
 
 /** Findings of one audit: filter by type and severity, page through the persisted rows. */

@@ -1,0 +1,483 @@
+{
+  "audits": [
+    {
+      "name": "Q3_2026_Accounts_Payable_Ledger.xlsx",
+      "executive_report": {
+        "job_id": "f1132daf-dc53-5ba1-b81f-2197d488c26d",
+        "executive_summary": "The deterministic audit of 362 data rows and 8 columns of Q3_2026_Accounts_Payable_Ledger.xlsx detected 14 anomalies (1 CRITICAL, 6 HIGH, 1 MEDIUM, 6 LOW) across 7 anomaly classes. Statistical outliers on amount_usd total a calculated financial exposure of 283,900.00 USD. Benford's Law first-digit testing flags a violation in amount_usd. The most severe finding is executable spreadsheet payloads detected (CRITICAL, 1 finding), which should be remediated first. This summary was produced by the deterministic fallback engine from the audit's statistical results.",
+        "total_calculated_financial_exposure": 283900.0,
+        "exposure_currency": "USD",
+        "exposure_column": "amount_usd",
+        "total_anomalies": 14,
+        "severity_breakdown": {
+          "CRITICAL": 1,
+          "HIGH": 6,
+          "MEDIUM": 1,
+          "LOW": 6
+        },
+        "key_patterns": [
+          {
+            "anomaly_type": "FORMULA_INJECTION",
+            "severity": "CRITICAL",
+            "affected_columns": [
+              "memo"
+            ],
+            "anomaly_count": 1,
+            "headline": "Executable spreadsheet payloads detected",
+            "narrative": "1 record hold formula or command payloads (memo) that spreadsheet software could execute when the file is opened, including external URI or DDE calls.",
+            "financial_risk_impact": "Opening or circulating the file can run commands or leak data to third parties."
+          },
+          {
+            "anomaly_type": "DUPLICATE_PARTIAL",
+            "severity": "HIGH",
+            "affected_columns": [
+              "invoice_id",
+              "vendor_code"
+            ],
+            "anomaly_count": 1,
+            "headline": "Re-billed records under the same keys",
+            "narrative": "1 record share their identifying keys (invoice_id, vendor_code) with an earlier record while other values differ, a common pattern of re-billing or altered resubmissions.",
+            "financial_risk_impact": "Altered resubmissions can bypass exact-match duplicate checks and be paid twice."
+          },
+          {
+            "anomaly_type": "BENFORD_VIOLATION",
+            "severity": "HIGH",
+            "affected_columns": [
+              "amount_usd"
+            ],
+            "anomaly_count": 1,
+            "headline": "First-digit distribution departs from Benford's Law",
+            "narrative": "1 column fail the Benford's Law first-digit test (amount_usd), which can indicate fabricated figures or amounts split to stay under approval thresholds.",
+            "financial_risk_impact": "Systematic manipulation can hide unauthorized spend below approval limits."
+          },
+          {
+            "anomaly_type": "OUTLIER_IQR",
+            "severity": "HIGH",
+            "affected_columns": [
+              "amount_usd"
+            ],
+            "anomaly_count": 2,
+            "headline": "Values outside Tukey's interquartile fences",
+            "narrative": "2 records fall outside the interquartile range fences (amount_usd), marking amounts or quantities far from the dataset's typical spread.",
+            "financial_risk_impact": "Extreme values may be keying errors, unauthorized spend, or misstatements."
+          },
+          {
+            "anomaly_type": "OUTLIER_MODIFIED_ZSCORE",
+            "severity": "HIGH",
+            "affected_columns": [
+              "amount_usd"
+            ],
+            "anomaly_count": 2,
+            "headline": "Extreme values by modified Z-score",
+            "narrative": "2 records exceed the modified Z-score threshold (amount_usd), a robust signal of values far from the median.",
+            "financial_risk_impact": "Extreme values may be keying errors, unauthorized spend, or misstatements."
+          },
+          {
+            "anomaly_type": "DUPLICATE_EXACT",
+            "severity": "MEDIUM",
+            "affected_columns": [],
+            "anomaly_count": 1,
+            "headline": "Exact duplicate records posted",
+            "narrative": "1 record repeat an earlier record in every column, the signature of double-posted entries or re-submitted invoices and claims.",
+            "financial_risk_impact": "Each duplicate can be paid or recognized twice, overstating expense or payables."
+          },
+          {
+            "anomaly_type": "MISSING_VALUE",
+            "severity": "LOW",
+            "affected_columns": [
+              "approver"
+            ],
+            "anomaly_count": 6,
+            "headline": "Missing values in recorded fields",
+            "narrative": "6 cells leave fields empty (approver), which weakens the audit trail for approvals, counterparties, or other control fields.",
+            "financial_risk_impact": "Incomplete records cannot be fully verified and may conceal unapproved items."
+          }
+        ],
+        "priority_remediation_actions": [
+          {
+            "priority": "IMMEDIATE",
+            "control_area": "Spreadsheet Formula Sanitization",
+            "action": "Quarantine the source file, neutralize every flagged cell as text, and block formula-prefixed values at the system export or upload boundary."
+          },
+          {
+            "priority": "IMMEDIATE",
+            "control_area": "Duplicate Payment Prevention",
+            "action": "Hold payment on the duplicated records, confirm each against source documents, and enforce a unique-record check before posting."
+          },
+          {
+            "priority": "IMMEDIATE",
+            "control_area": "Vendor Master Duplicate Prevention",
+            "action": "Investigate each key collision with the counterparty, reverse confirmed re-billings, and enforce key uniqueness in the vendor and invoice master data."
+          },
+          {
+            "priority": "SHORT_TERM",
+            "control_area": "Approval Threshold Monitoring",
+            "action": "Sample transactions just below each approval limit, verify them against supporting documents, and alert on repeated near-threshold amounts."
+          },
+          {
+            "priority": "SHORT_TERM",
+            "control_area": "Transaction Review Thresholds",
+            "action": "Review every flagged value with its approver, correct confirmed errors, and route values beyond the fences to secondary approval."
+          },
+          {
+            "priority": "MEDIUM_TERM",
+            "control_area": "Master Data Completeness Controls",
+            "action": "Complete the missing fields from source documents and make the affected fields mandatory at data entry."
+          }
+        ],
+        "model_name": "deterministic-fallback-v1",
+        "is_fallback": true,
+        "generated_at": "2026-10-05T12:00:00Z"
+      },
+      "expected_or_threshold": [
+        "A value",
+        "Plain value (no leading =, +, - or @)",
+        "Unique key (first seen at row 174)",
+        "Unique row",
+        "Within [-5291.86125, 10595.228749999998]",
+        "chi_square <= 15.507313 (alpha = 0.05, df = 8)",
+        "|modified_z_score| <= 3.5"
+      ],
+      "engine_observed_values": [
+        "(blank)",
+        "Same values as row 65 in every column"
+      ]
+    },
+    {
+      "name": "FY2026_Travel_Expense_Reimbursements.csv",
+      "executive_report": {
+        "job_id": "c344a802-0564-54bf-8225-090c4d9e39ba",
+        "executive_summary": "The deterministic audit of 422 data rows and 8 columns of FY2026_Travel_Expense_Reimbursements.csv detected 11 anomalies (1 CRITICAL, 5 HIGH, 1 MEDIUM, 4 LOW) across 6 anomaly classes. Statistical outliers on amount_usd total a calculated financial exposure of 8,795.00 USD. The most severe finding is executable spreadsheet payloads detected (CRITICAL, 1 finding), which should be remediated first. This summary was produced by the deterministic fallback engine from the audit's statistical results.",
+        "total_calculated_financial_exposure": 8795.0,
+        "exposure_currency": "USD",
+        "exposure_column": "amount_usd",
+        "total_anomalies": 11,
+        "severity_breakdown": {
+          "CRITICAL": 1,
+          "HIGH": 5,
+          "MEDIUM": 1,
+          "LOW": 4
+        },
+        "key_patterns": [
+          {
+            "anomaly_type": "FORMULA_INJECTION",
+            "severity": "CRITICAL",
+            "affected_columns": [
+              "description"
+            ],
+            "anomaly_count": 1,
+            "headline": "Executable spreadsheet payloads detected",
+            "narrative": "1 record hold formula or command payloads (description) that spreadsheet software could execute when the file is opened, including external URI or DDE calls.",
+            "financial_risk_impact": "Opening or circulating the file can run commands or leak data to third parties."
+          },
+          {
+            "anomaly_type": "DUPLICATE_PARTIAL",
+            "severity": "HIGH",
+            "affected_columns": [
+              "claim_id",
+              "employee_id"
+            ],
+            "anomaly_count": 1,
+            "headline": "Re-billed records under the same keys",
+            "narrative": "1 record share their identifying keys (claim_id, employee_id) with an earlier record while other values differ, a common pattern of re-billing or altered resubmissions.",
+            "financial_risk_impact": "Altered resubmissions can bypass exact-match duplicate checks and be paid twice."
+          },
+          {
+            "anomaly_type": "OUTLIER_IQR",
+            "severity": "HIGH",
+            "affected_columns": [
+              "amount_usd"
+            ],
+            "anomaly_count": 2,
+            "headline": "Values outside Tukey's interquartile fences",
+            "narrative": "2 records fall outside the interquartile range fences (amount_usd), marking amounts or quantities far from the dataset's typical spread.",
+            "financial_risk_impact": "Extreme values may be keying errors, unauthorized spend, or misstatements."
+          },
+          {
+            "anomaly_type": "OUTLIER_MODIFIED_ZSCORE",
+            "severity": "HIGH",
+            "affected_columns": [
+              "amount_usd"
+            ],
+            "anomaly_count": 2,
+            "headline": "Extreme values by modified Z-score",
+            "narrative": "2 records exceed the modified Z-score threshold (amount_usd), a robust signal of values far from the median.",
+            "financial_risk_impact": "Extreme values may be keying errors, unauthorized spend, or misstatements."
+          },
+          {
+            "anomaly_type": "DUPLICATE_EXACT",
+            "severity": "MEDIUM",
+            "affected_columns": [],
+            "anomaly_count": 1,
+            "headline": "Exact duplicate records posted",
+            "narrative": "1 record repeat an earlier record in every column, the signature of double-posted entries or re-submitted invoices and claims.",
+            "financial_risk_impact": "Each duplicate can be paid or recognized twice, overstating expense or payables."
+          },
+          {
+            "anomaly_type": "MISSING_VALUE",
+            "severity": "LOW",
+            "affected_columns": [
+              "merchant"
+            ],
+            "anomaly_count": 4,
+            "headline": "Missing values in recorded fields",
+            "narrative": "4 cells leave fields empty (merchant), which weakens the audit trail for approvals, counterparties, or other control fields.",
+            "financial_risk_impact": "Incomplete records cannot be fully verified and may conceal unapproved items."
+          }
+        ],
+        "priority_remediation_actions": [
+          {
+            "priority": "IMMEDIATE",
+            "control_area": "Spreadsheet Formula Sanitization",
+            "action": "Quarantine the source file, neutralize every flagged cell as text, and block formula-prefixed values at the system export or upload boundary."
+          },
+          {
+            "priority": "IMMEDIATE",
+            "control_area": "Duplicate Payment Prevention",
+            "action": "Hold payment on the duplicated records, confirm each against source documents, and enforce a unique-record check before posting."
+          },
+          {
+            "priority": "IMMEDIATE",
+            "control_area": "Vendor Master Duplicate Prevention",
+            "action": "Investigate each key collision with the counterparty, reverse confirmed re-billings, and enforce key uniqueness in the vendor and invoice master data."
+          },
+          {
+            "priority": "SHORT_TERM",
+            "control_area": "Transaction Review Thresholds",
+            "action": "Review every flagged value with its approver, correct confirmed errors, and route values beyond the fences to secondary approval."
+          },
+          {
+            "priority": "MEDIUM_TERM",
+            "control_area": "Master Data Completeness Controls",
+            "action": "Complete the missing fields from source documents and make the affected fields mandatory at data entry."
+          }
+        ],
+        "model_name": "deterministic-fallback-v1",
+        "is_fallback": true,
+        "generated_at": "2026-10-05T12:00:00Z"
+      },
+      "expected_or_threshold": [
+        "A value",
+        "Plain value (no leading =, +, - or @)",
+        "Unique key (first seen at row 249)",
+        "Unique row",
+        "Within [-170.02750000000003, 468.5725]",
+        "|modified_z_score| <= 3.5"
+      ],
+      "engine_observed_values": [
+        "(blank)",
+        "Same values as row 133 in every column"
+      ]
+    },
+    {
+      "name": "demo_ledger_anomalies.csv",
+      "executive_report": {
+        "job_id": "00000000-0000-0000-0000-000000000001",
+        "executive_summary": "The deterministic audit of 63 data rows and 7 columns of demo_ledger_anomalies.csv detected 12 anomalies (1 CRITICAL, 6 HIGH, 1 MEDIUM, 4 LOW) across 7 anomaly classes. Statistical outliers on amount total a calculated financial exposure of 284,250.00 USD. Benford's Law first-digit testing flags a violation in amount. The most severe finding is executable spreadsheet payloads detected (CRITICAL, 1 finding), which should be remediated first. This summary was produced by the deterministic fallback engine from the audit's statistical results.",
+        "total_calculated_financial_exposure": 284250.0,
+        "exposure_currency": "USD",
+        "exposure_column": "amount",
+        "total_anomalies": 12,
+        "severity_breakdown": {
+          "CRITICAL": 1,
+          "HIGH": 6,
+          "MEDIUM": 1,
+          "LOW": 4
+        },
+        "key_patterns": [
+          {
+            "anomaly_type": "FORMULA_INJECTION",
+            "severity": "CRITICAL",
+            "affected_columns": [
+              "description"
+            ],
+            "anomaly_count": 1,
+            "headline": "Executable spreadsheet payloads detected",
+            "narrative": "1 record hold formula or command payloads (description) that spreadsheet software could execute when the file is opened, including external URI or DDE calls.",
+            "financial_risk_impact": "Opening or circulating the file can run commands or leak data to third parties."
+          },
+          {
+            "anomaly_type": "DUPLICATE_PARTIAL",
+            "severity": "HIGH",
+            "affected_columns": [
+              "invoice_id",
+              "vendor_code"
+            ],
+            "anomaly_count": 1,
+            "headline": "Re-billed records under the same keys",
+            "narrative": "1 record share their identifying keys (invoice_id, vendor_code) with an earlier record while other values differ, a common pattern of re-billing or altered resubmissions.",
+            "financial_risk_impact": "Altered resubmissions can bypass exact-match duplicate checks and be paid twice."
+          },
+          {
+            "anomaly_type": "BENFORD_VIOLATION",
+            "severity": "HIGH",
+            "affected_columns": [
+              "amount"
+            ],
+            "anomaly_count": 1,
+            "headline": "First-digit distribution departs from Benford's Law",
+            "narrative": "1 column fail the Benford's Law first-digit test (amount), which can indicate fabricated figures or amounts split to stay under approval thresholds.",
+            "financial_risk_impact": "Systematic manipulation can hide unauthorized spend below approval limits."
+          },
+          {
+            "anomaly_type": "OUTLIER_IQR",
+            "severity": "HIGH",
+            "affected_columns": [
+              "amount"
+            ],
+            "anomaly_count": 2,
+            "headline": "Values outside Tukey's interquartile fences",
+            "narrative": "2 records fall outside the interquartile range fences (amount), marking amounts or quantities far from the dataset's typical spread.",
+            "financial_risk_impact": "Extreme values may be keying errors, unauthorized spend, or misstatements."
+          },
+          {
+            "anomaly_type": "OUTLIER_MODIFIED_ZSCORE",
+            "severity": "HIGH",
+            "affected_columns": [
+              "amount"
+            ],
+            "anomaly_count": 2,
+            "headline": "Extreme values by modified Z-score",
+            "narrative": "2 records exceed the modified Z-score threshold (amount), a robust signal of values far from the median.",
+            "financial_risk_impact": "Extreme values may be keying errors, unauthorized spend, or misstatements."
+          },
+          {
+            "anomaly_type": "DUPLICATE_EXACT",
+            "severity": "MEDIUM",
+            "affected_columns": [],
+            "anomaly_count": 1,
+            "headline": "Exact duplicate records posted",
+            "narrative": "1 record repeat an earlier record in every column, the signature of double-posted entries or re-submitted invoices and claims.",
+            "financial_risk_impact": "Each duplicate can be paid or recognized twice, overstating expense or payables."
+          },
+          {
+            "anomaly_type": "MISSING_VALUE",
+            "severity": "LOW",
+            "affected_columns": [
+              "cost_center",
+              "invoice_date"
+            ],
+            "anomaly_count": 4,
+            "headline": "Missing values in recorded fields",
+            "narrative": "4 cells leave fields empty (cost_center, invoice_date), which weakens the audit trail for approvals, counterparties, or other control fields.",
+            "financial_risk_impact": "Incomplete records cannot be fully verified and may conceal unapproved items."
+          }
+        ],
+        "priority_remediation_actions": [
+          {
+            "priority": "IMMEDIATE",
+            "control_area": "Spreadsheet Formula Sanitization",
+            "action": "Quarantine the source file, neutralize every flagged cell as text, and block formula-prefixed values at the system export or upload boundary."
+          },
+          {
+            "priority": "IMMEDIATE",
+            "control_area": "Duplicate Payment Prevention",
+            "action": "Hold payment on the duplicated records, confirm each against source documents, and enforce a unique-record check before posting."
+          },
+          {
+            "priority": "IMMEDIATE",
+            "control_area": "Vendor Master Duplicate Prevention",
+            "action": "Investigate each key collision with the counterparty, reverse confirmed re-billings, and enforce key uniqueness in the vendor and invoice master data."
+          },
+          {
+            "priority": "SHORT_TERM",
+            "control_area": "Approval Threshold Monitoring",
+            "action": "Sample transactions just below each approval limit, verify them against supporting documents, and alert on repeated near-threshold amounts."
+          },
+          {
+            "priority": "SHORT_TERM",
+            "control_area": "Transaction Review Thresholds",
+            "action": "Review every flagged value with its approver, correct confirmed errors, and route values beyond the fences to secondary approval."
+          },
+          {
+            "priority": "MEDIUM_TERM",
+            "control_area": "Master Data Completeness Controls",
+            "action": "Complete the missing fields from source documents and make the affected fields mandatory at data entry."
+          }
+        ],
+        "model_name": "deterministic-fallback-v1",
+        "is_fallback": true,
+        "generated_at": "2026-10-05T12:00:00Z"
+      },
+      "expected_or_threshold": [
+        "A value",
+        "Plain value (no leading =, +, - or @)",
+        "Unique key (first seen at row 13)",
+        "Unique row",
+        "Within [-2367.2, 9406.32]",
+        "chi_square <= 15.507313 (alpha = 0.05, df = 8)",
+        "|modified_z_score| <= 3.5"
+      ],
+      "engine_observed_values": [
+        "(blank)",
+        "Same values as row 6 in every column"
+      ]
+    }
+  ],
+  "batches": [
+    {
+      "name": "Q4_2026_Wire_Disbursements_Batch",
+      "summary_narrative": "5 of 60 transactions were flagged (1 CRITICAL, 3 HIGH, 1 MEDIUM), 202,556.80 USD of exposure (58.2% of the batch volume). The gravest finding is row 12 (suspicious description or injection, CRITICAL). Review the CRITICAL and HIGH entries before release.",
+      "anomalies": [
+        {
+          "explanation": "The description starts with a spreadsheet formula trigger (=, +, - or @) that could run when the ledger is opened in a spreadsheet; it is stored with a leading apostrophe. Verify where the entry came from.",
+          "audit_flags": [
+            "SUSPICIOUS_DESCRIPTION_OR_INJECTION",
+            "FORMULA_INJECTION_PREFIX",
+            "FORMULA_IN_DESCRIPTION"
+          ]
+        },
+        {
+          "explanation": "The description or counterparty uses high-risk wording (\"urgent wire\", \"bypass approval\") associated with control overrides. Confirm the approval trail.",
+          "audit_flags": [
+            "SUSPICIOUS_DESCRIPTION_OR_INJECTION",
+            "HIGH_RISK_KEYWORD_URGENT_WIRE",
+            "HIGH_RISK_KEYWORD_BYPASS_APPROVAL"
+          ]
+        },
+        {
+          "explanation": "The payment sits just below the 5,000 approval limit (85% to 99.9%), and the same counterparty received 2 such payments within 24 hours totalling 9,835.50, above the limit: a possible split to avoid approval. Review them together.",
+          "audit_flags": [
+            "THRESHOLD_SPLITTING",
+            "JUST_BELOW_5000_APPROVAL_LIMIT"
+          ]
+        },
+        {
+          "explanation": "The payment sits just below the 5,000 approval limit (85% to 99.9%), and the same counterparty received 2 such payments within 24 hours totalling 9,835.50, above the limit: a possible split to avoid approval. Review them together.",
+          "audit_flags": [
+            "THRESHOLD_SPLITTING",
+            "JUST_BELOW_5000_APPROVAL_LIMIT"
+          ]
+        },
+        {
+          "explanation": "The amount 186,425.90 is far from the batch median of 2,719.98 (modified z-score 189.12, beyond the 3.5 cut-off). It is above the batch's upper Tukey fence of 5,149.77 (Q3 + 1.5 x IQR). Confirm the payment's authorization and supporting invoice.",
+          "audit_flags": [
+            "AMOUNT_OUTLIER",
+            "MODIFIED_Z_SCORE_EXCEEDED",
+            "ABOVE_TUKEY_UPPER_FENCE"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "FY2026_Corporate_Card_Settlements",
+      "summary_narrative": "2 of 40 transactions were flagged (1 HIGH, 1 MEDIUM), 14,418.37 USD of exposure (8.1% of the batch volume). The gravest finding is row 16 (duplicate transaction, HIGH). Review the CRITICAL and HIGH entries before release.",
+      "anomalies": [
+        {
+          "explanation": "Same counterparty, amount (2,418.37) and date as row 15: a possible duplicate disbursement or double billing. Confirm that both payments are intended before they are released.",
+          "audit_flags": [
+            "DUPLICATE_TRANSACTION",
+            "DUPLICATE_OF_ROW_15"
+          ]
+        },
+        {
+          "explanation": "A round amount of 12,000.00 is more than twice the batch median of 5,182.90; round figures are typical of estimates and manual overrides. Match it to an invoice or a contract.",
+          "audit_flags": [
+            "ROUND_NUMBER_SPIKE",
+            "ROUND_AMOUNT_ABOVE_TWICE_MEDIAN"
+          ]
+        }
+      ]
+    }
+  ]
+}

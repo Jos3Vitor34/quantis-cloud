@@ -86,6 +86,20 @@ describe("ExecutiveReportPanel", () => {
     expect(exposure).toHaveTextContent(/outliers in the amount column/i);
   });
 
+  it("sizes the exposure column to its figure, so a wide pt-BR total never wraps on desktop", async () => {
+    await renderLoaded();
+
+    const exposure = screen.getByRole("group", { name: /financial exposure/i });
+    // A fixed 16rem column broke "US$ 283.900,00" over two lines at 1440px.
+    expect(exposure.parentElement).toHaveClass("md:grid-cols-[minmax(0,1fr)_auto]");
+    expect(exposure).toHaveClass("md:min-w-[16rem]");
+    const caption = within(exposure).getByText(
+      (_, element) =>
+        element?.tagName === "P" && /outliers in the amount column/i.test(element.textContent),
+    );
+    expect(caption).toHaveClass("max-w-[16rem]");
+  });
+
   it("formats other currencies by their code", async () => {
     await renderLoaded(
       executiveReport({
