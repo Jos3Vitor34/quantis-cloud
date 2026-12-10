@@ -1,5 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SECTION_IDS, WorkspaceOutline } from "../src/components/WorkspaceOutline";
 
@@ -55,11 +55,37 @@ describe("WorkspaceOutline scroll-spy", () => {
     expect(current()).toBe("Risk patterns");
   });
 
-  it("highlights the next section when the reading line falls in a gap, such as the tab bar", () => {
+  it("highlights a heading anchor nested inside a taller section once it passes the line", () => {
     render(<WorkspaceOutline variant="sidebar" activeModule="audits" />);
-    layOut({ executive: [-1200, 180], benford: [260, 1100] });
+    // On the Risks tab, patterns and remediation are 24px anchors inside the executive section.
+    layOut({ executive: [-748, 1518], patterns: [-10, 14], remediation: [911, 935] });
     scrollPage();
-    expect(current()).toBe("Benford chart");
+    expect(current()).toBe("Risk patterns");
+  });
+
+  it("keeps the switched tab's section lit while the page settles, then follows scrolling", () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(
+        <WorkspaceOutline variant="sidebar" activeModule="audits" activeTabKey="risks" />,
+      );
+      layOut({ executive: [-216, 473], benford: [497, 1158] });
+      rerender(<WorkspaceOutline variant="sidebar" activeModule="audits" activeTabKey="benford" />);
+      scrollPage(); // scroll anchoring after the tab's content swap
+      expect(current()).toBe("Benford chart");
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      layOut({ executive: [-700, -10], benford: [10, 670] });
+      scrollPage();
+      expect(current()).toBe("Benford chart");
+      layOut({ executive: [-216, 473], benford: [497, 1158] });
+      scrollPage();
+      expect(current()).toBe("Executive report");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("highlights the last section once the page is scrolled to the bottom", () => {
