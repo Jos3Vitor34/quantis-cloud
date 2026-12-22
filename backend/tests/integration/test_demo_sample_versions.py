@@ -63,7 +63,9 @@ async def insert_old_sample_batch(db_session: AsyncSession) -> uuid.UUID:
 
 async def count(db_session: AsyncSession, model: Any, *conditions: Any) -> int:
     db_session.expire_all()
-    return int(await db_session.scalar(select(func.count()).select_from(model).where(*conditions)))
+    total = await db_session.scalar(select(func.count()).select_from(model).where(*conditions))
+    assert total is not None  # COUNT(*) always returns a row
+    return int(total)
 
 
 async def test_seeding_replaces_sample_audits_of_an_older_seed_version(
