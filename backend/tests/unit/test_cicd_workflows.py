@@ -471,10 +471,15 @@ def test_cd_failed_smoke_check_leaves_traffic_on_the_previous_revision() -> None
     job_steps = steps(job)
     first_smoke = step_index(job, "curl ")
 
-    # No step from the smoke check onwards may run after a failure, so `update-traffic` is
-    # unreachable unless every smoke check passed.
+    # No step from the smoke check onwards may run after a failure, so traffic cannot shift unless
+    # every smoke check passed. The tag cleanup is the one exception, and it only removes tags.
     for step in job_steps[first_smoke:]:
-        assert "if" not in step, f"step {step.get('name')!r} is conditional"
+        if "if" in step:
+            updates = [c for c in step_commands(step) if "gcloud" in c]
+            assert updates, f"step {step.get('name')!r} is conditional"
+            for command in updates:
+                assert "--remove-tags=" in command, f"step {step.get('name')!r} is conditional"
+                assert "--to-" not in command, f"step {step.get('name')!r} shifts traffic"
     # And nothing before it sends traffic to the candidate.
     for step in job_steps[:first_smoke]:
         for command in step_commands(step):
@@ -482,6 +487,24 @@ def test_cd_failed_smoke_check_leaves_traffic_on_the_previous_revision() -> None
             assert "--to-latest" not in command
             if command.startswith("gcloud run deploy"):
                 assert "--no-traffic" in command.split()
+
+
+def test_cd_removes_the_candidate_tags_even_when_the_deployment_fails() -> None:
+    # A tag left behind keeps its revision public at a URL built from the commit's SHA: a run that
+    # failed on 2026-11-16 left old code on the production database reachable for five weeks.
+    job = deploy_job()
+    cleanup = steps(job)[step_index(job, "--remove-tags=")]
+
+    assert step_index(job, "--remove-tags=") == len(steps(job)) - 1
+    # `always()` covers a failure and a cancellation; without a tag name nothing was deployed.
+    assert cleanup["if"] == "always() && env.CANDIDATE_TAG != ''"
+    # The name is known before the first deploy, so a deploy that fails halfway is cleaned too.
+    assert step_index(job, "CANDIDATE_TAG=candidate-") < step_index(job, "gcloud run deploy")
+    # Both services are cleaned even if the first command fails, and a failure still fails the run.
+    script = cleanup["run"]
+    assert "for service in quantis-api quantis-web; do" in script
+    assert '--remove-tags="$CANDIDATE_TAG" || failed=1' in script
+    assert commands(script)[-1] == 'exit "$failed"'
 
 
 # --- Polish P3 / P6: dependency updates and the coverage floor ------------------------------
