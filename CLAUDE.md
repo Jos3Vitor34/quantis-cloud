@@ -124,7 +124,7 @@ Later PRs: #9–#22 Dependabot bumps (pandas 3.1, jsdom 31, checkout/setup-node 
 ### Maintenance
 - After backend dependency changes run `uv lock` in `backend/` and commit `uv.lock` (Docker uses `uv sync --frozen --no-dev`).
 - Keep the `ruff==` pin in `pyproject.toml` equal to the ruff rev in `.pre-commit-config.yaml` (`test_pre_commit_ruff_rev_is_the_ruff_pinned_for_ci`).
-- Workflows and Dependabot rules are pinned by `tests/unit/test_cicd_workflows.py`; every action must be on its first Node 24 major or later.
+- Workflows and Dependabot rules (monthly, at most 2 pull requests per ecosystem) are pinned by `tests/unit/test_cicd_workflows.py`; every action must be on its first Node 24 major or later.
 - The frontend CSP is rendered from `VITE_API_BASE_URL`'s origin at Docker build time.
 
 ### Backlog triaged by `agy` (2026-12-08; source: `GEMINI.md` §6)
