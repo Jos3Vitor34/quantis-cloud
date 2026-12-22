@@ -476,10 +476,14 @@ async def test_the_guard_response_carries_cors_headers_for_the_spa(
     assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
 
 
-async def test_other_routes_are_not_size_guarded(small_cap_client: httpx.AsyncClient) -> None:
+async def test_a_password_past_the_schema_limit_is_still_a_validation_error(
+    small_cap_client: httpx.AsyncClient,
+) -> None:
+    # Within the 16 KiB every other route may send; past it the guard answers 413
+    # (tests/unit/test_body_guard.py).
     response = await small_cap_client.post(
         LOGIN_PATH,
-        json={"email": "analyst@quantis.io", "password": "x" * (GUARD_LIMIT + 1)},
+        json={"email": "analyst@quantis.io", "password": "x" * 15_000},
     )
 
     assert response.status_code == 422
