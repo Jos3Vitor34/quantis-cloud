@@ -35,7 +35,7 @@ SHOWN_STATS = ("med", "p(95)", "p(99)", "max")
 
 Metrics = dict[str, Any]
 Summaries = Mapping[str, Metrics | None]
-Result = Literal["ok", "warning", "failed"]
+Result = Literal["ok", "shown", "warning", "failed"]
 
 
 class Phase(TypedDict):
@@ -54,9 +54,10 @@ class Measure(TypedDict):
     phase: str
     metric: str
     stat: str
-    target_ms: int
-    ceiling_ms: int
     minimum_samples: int
+    # Both or neither: a measure without them is shown and never judged.
+    target_ms: NotRequired[int]
+    ceiling_ms: NotRequired[int]
 
 
 class Limits(TypedDict):
@@ -137,10 +138,13 @@ def _judge_measure(measure: Measure, metrics: Metrics | None) -> tuple[Result, s
     if samples < measure["minimum_samples"]:
         needed = measure["minimum_samples"]
         return "failed", f"{name}: only {samples} samples, at least {needed} are needed"
-    taken = f"{name}: {measure['stat']} {_number(values[measure['stat']])} ms"
-    if values[measure["stat"]] > measure["ceiling_ms"]:
+    value = values[measure["stat"]]
+    taken = f"{name}: {measure['stat']} {_number(value)} ms"
+    if "target_ms" not in measure:
+        return "shown", taken
+    if value > measure["ceiling_ms"]:
         return "failed", f"{taken}, over the ceiling of {measure['ceiling_ms']:,} ms"
-    if values[measure["stat"]] > measure["target_ms"]:
+    if value > measure["target_ms"]:
         return "warning", f"{taken}, over the target of {measure['target_ms']:,} ms"
     return "ok", taken
 
@@ -173,8 +177,8 @@ def render(
             measure["phase"],
             *(_number(values.get(stat)) for stat in SHOWN_STATS),
             _number(values.get("count", 0)),
-            _number(measure["target_ms"]),
-            _number(measure["ceiling_ms"]),
+            _number(measure.get("target_ms")),
+            _number(measure.get("ceiling_ms")),
             _judge_measure(measure, metrics)[0],
         ]
         lines.append(f"| {' | '.join(cells)} |")

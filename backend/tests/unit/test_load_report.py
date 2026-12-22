@@ -29,7 +29,8 @@ def clean_run(limits: Limits) -> dict[str, Metrics | None]:
         }
         for measure in limits["measures"]:
             if measure["phase"] == name:
-                spread = dict.fromkeys(("med", "p(95)", "p(99)", "max"), measure["target_ms"])
+                typical = measure.get("target_ms", 100)
+                spread = dict.fromkeys(("med", "p(95)", "p(99)", "max"), typical)
                 metrics[measure["metric"]] = {
                     "type": "trend",
                     "values": {**spread, "count": measure["minimum_samples"]},
@@ -111,7 +112,7 @@ def test_the_problems_are_those_the_design_names() -> None:
 
 def test_an_accepted_job_nobody_followed_to_its_end_fails_the_run(limits: Limits) -> None:
     run = clean_run(limits)
-    edited(run, "steady", "jobs_accepted", count=42)
+    edited(run, "steady", "jobs_accepted", count=202)
 
     assert judge(limits, run, HEALTHY).failures == [
         "steady: 2 accepted jobs were never followed to their end"
@@ -127,20 +128,20 @@ def test_a_client_that_did_not_finish_fails_the_run(limits: Limits) -> None:
 
 def test_too_few_jobs_fail_the_run(limits: Limits) -> None:
     run = clean_run(limits)
-    edited(run, "steady", "jobs_accepted", count=39)
-    edited(run, "steady", "jobs_finished", count=39)
+    edited(run, "steady", "jobs_accepted", count=199)
+    edited(run, "steady", "jobs_finished", count=199)
 
     assert judge(limits, run, HEALTHY).failures == [
-        "steady: only 39 finished jobs, at least 40 are needed"
+        "steady: only 199 finished jobs, at least 200 are needed"
     ]
 
 
 def test_too_few_samples_fail_even_when_they_are_fast(limits: Limits) -> None:
     run = clean_run(limits)
-    edited(run, "steady", "poll_ms", count=99)
+    edited(run, "steady", "poll_ms", count=199)
 
     assert judge(limits, run, HEALTHY).failures == [
-        "Job status (steady): only 99 samples, at least 100 are needed"
+        "Job status (steady): only 199 samples, at least 200 are needed"
     ]
 
 
@@ -201,10 +202,31 @@ def test_the_report_shows_the_numbers_the_expected_429s_and_the_memory(limits: L
 
     text = render(limits, run, HEALTHY, judge(limits, run, HEALTHY))
 
-    assert "| Job status | steady | 12 | 250 | 301 | 478 | 100 | 200 | 1,000 | warning |" in text
+    assert "| Job status | steady | 12 | 250 | 301 | 478 | 200 | 200 | 1,000 | warning |" in text
     assert "Argon2id 61" in text
     assert "640 MiB" in text
     assert "Passed" in text
+
+
+def test_a_measure_without_a_ceiling_is_shown_and_never_judged(limits: Limits) -> None:
+    # Polling during the export stalls for seconds at times, and no spec sets a time for it.
+    run = clean_run(limits)
+    edited(run, "heavy", "poll_export_ms", **{"p(95)": 9_000, "max": 9_500})
+    slow = judge(limits, run, HEALTHY)
+    metrics = run["heavy"]
+    assert metrics is not None
+    text = render(limits, run, HEALTHY, slow)
+    del metrics["poll_export_ms"]
+    absent = judge(limits, run, HEALTHY)
+
+    assert (slow.failures, slow.warnings) == ([], [])
+    assert (
+        "| Job status during the 100,000-row export | heavy | 100 | 9,000 | 100 | 9,500 | 1 "
+        "| - | - | shown |" in text
+    )
+    assert absent.failures == [
+        "Job status during the 100,000-row export (heavy): only 0 samples, at least 1 are needed"
+    ]
 
 
 def test_the_report_of_a_failed_run_lists_every_failure(limits: Limits) -> None:
@@ -225,6 +247,7 @@ def test_the_ceilings_are_the_agreed_multiples_of_the_targets(limits: Limits) ->
     factors = {
         (measure["phase"], measure["metric"]): measure["ceiling_ms"] / measure["target_ms"]
         for measure in limits["measures"]
+        if "target_ms" in measure
     }
 
     assert factors == {

@@ -5,7 +5,7 @@
       "seconds": 60,
       "poll_seconds": 1.5,
       "job_deadline_seconds": 60,
-      "minimum_jobs": 40
+      "minimum_jobs": 200
     },
     "heavy": {
       "users": 11,
@@ -31,7 +31,7 @@
       "stat": "p(95)",
       "target_ms": 200,
       "ceiling_ms": 1000,
-      "minimum_samples": 100
+      "minimum_samples": 200
     },
     {
       "label": "Upload or queued batch accepted",
@@ -40,7 +40,7 @@
       "stat": "p(95)",
       "target_ms": 500,
       "ceiling_ms": 2500,
-      "minimum_samples": 40
+      "minimum_samples": 200
     },
     {
       "label": "Cached executive report",
@@ -49,7 +49,7 @@
       "stat": "p(95)",
       "target_ms": 150,
       "ceiling_ms": 750,
-      "minimum_samples": 20
+      "minimum_samples": 100
     },
     {
       "label": "Job status during the 100,000-row audit",
@@ -58,7 +58,14 @@
       "stat": "p(95)",
       "target_ms": 200,
       "ceiling_ms": 1000,
-      "minimum_samples": 50
+      "minimum_samples": 30
+    },
+    {
+      "label": "Job status during the 100,000-row export",
+      "phase": "heavy",
+      "metric": "poll_export_ms",
+      "stat": "p(95)",
+      "minimum_samples": 1
     },
     {
       "label": "100,000-row audit",

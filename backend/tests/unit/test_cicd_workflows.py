@@ -660,3 +660,34 @@ def test_ci_e2e_job_runs_playwright_against_the_built_web_image() -> None:
     waits = [c for c in lines if c.startswith("curl")]
     assert len(waits) == 2
     assert all("--fail" in c and "--retry" in c for c in waits)
+
+
+# --- The load job (docs/superpowers/specs/2026-12-22-load-and-integration-tests-design.md) ------
+
+
+def test_ci_load_job_runs_the_load_test_against_the_image_it_builds() -> None:
+    load = workflow("ci.yml")["jobs"]["load"]
+
+    assert load["timeout-minutes"] == 15
+    assert working_directory(load) == "backend"
+    lines = job_commands(load)
+    build = position(lines, "docker build --tag quantis-api-load .")
+    run = position(lines, "python3 -m scripts.load_test --image quantis-api-load")
+    assert build < run
+    # Every phase and the production memory: neither may be narrowed here.
+    assert lines[run].endswith("--image quantis-api-load")
+
+
+def test_ci_load_job_skips_only_on_an_explicit_no() -> None:
+    load = workflow("ci.yml")["jobs"]["load"]
+    checkout, decision, *rest = steps(load)
+
+    # The merge commit and both its parents, which `load_changes` compares.
+    assert checkout["with"]["fetch-depth"] == 2
+    assert step_commands(decision) == ["python3 -m scripts.load_changes"]
+    assert "if" not in decision
+    assert "if" not in load
+    assert len(rest) == 2
+    # An empty output (a step that wrote nothing) must run the test, so the check is for "false".
+    assert {step["if"] for step in rest} == {f"steps.{decision['id']}.outputs.run != 'false'"}
+    assert not any("continue-on-error" in part for part in (load, *steps(load)))
