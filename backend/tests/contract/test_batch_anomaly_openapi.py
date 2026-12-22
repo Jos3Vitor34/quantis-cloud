@@ -442,7 +442,7 @@ def test_spec_declares_the_three_batch_operations() -> None:
     read = SPEC["paths"][BATCH_PATH]["get"]
 
     assert create["operationId"] == "createTransactionBatchEvaluation"
-    assert set(create["responses"]) == {"201", "202", "401", "422", "429"}
+    assert set(create["responses"]) == {"201", "202", "401", "413", "422", "429"}
     assert listing["operationId"] == "listTransactionBatchEvaluations"
     assert set(listing["responses"]) == {"200", "401"}
     assert read["operationId"] == "getTransactionBatchEvaluation"

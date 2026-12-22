@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
-from app.api.v1.responses import rate_limited_response
+from app.api.v1.responses import body_too_large_response, rate_limited_response
 from app.core.database import get_db_session
 from app.core.rate_limit import (
     enforce_demo_rate_limit,
@@ -31,6 +31,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 VALIDATION_ERROR_RESPONSE: dict[int | str, dict[str, Any]] = {
     422: {"model": ErrorResponse, "description": "Request validation error."}
 }
+BODY_TOO_LARGE_RESPONSE = body_too_large_response("16 KB")
 
 
 @router.post(
@@ -42,6 +43,7 @@ VALIDATION_ERROR_RESPONSE: dict[int | str, dict[str, Any]] = {
     # Route dependencies run before the DB session and body validation (see rate_limit.py).
     dependencies=[Depends(enforce_register_rate_limit)],
     responses={
+        **BODY_TOO_LARGE_RESPONSE,
         **VALIDATION_ERROR_RESPONSE,
         409: {"model": ErrorResponse, "description": "Email address is already registered."},
         429: rate_limited_response(
@@ -63,6 +65,7 @@ async def register_user(
     response_model=TokenResponse,
     dependencies=[Depends(enforce_login_rate_limit)],
     responses={
+        **BODY_TOO_LARGE_RESPONSE,
         **VALIDATION_ERROR_RESPONSE,
         401: {"model": ErrorResponse, "description": "Invalid credentials."},
         429: rate_limited_response("Login rate limit exceeded, or password hashing is saturated."),
@@ -82,7 +85,10 @@ async def login_user(
     response_model=TokenResponse,
     # Declared as a decorator dependency so it runs before the DB session is opened.
     dependencies=[Depends(enforce_demo_rate_limit)],
-    responses={429: rate_limited_response("Demo rate limit exceeded.")},
+    responses={
+        **BODY_TOO_LARGE_RESPONSE,
+        429: rate_limited_response("Demo rate limit exceeded."),
+    },
 )
 async def create_demo_session(
     session: Annotated[AsyncSession, Depends(get_db_session)],
@@ -96,6 +102,7 @@ async def create_demo_session(
     summary="Rotate session credentials using a valid refresh token",
     response_model=TokenResponse,
     responses={
+        **BODY_TOO_LARGE_RESPONSE,
         **VALIDATION_ERROR_RESPONSE,
         401: {
             "model": ErrorResponse,
@@ -116,6 +123,7 @@ async def refresh_session(
     summary="Revoke an active refresh token to terminate the session",
     response_model=MessageResponse,
     responses={
+        **BODY_TOO_LARGE_RESPONSE,
         **VALIDATION_ERROR_RESPONSE,
         401: {"model": ErrorResponse, "description": "Refresh token is unrecognized."},
     },

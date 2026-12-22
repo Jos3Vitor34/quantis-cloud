@@ -209,6 +209,9 @@ _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
 CERTS_CACHE_DEFAULT_TTL_SECONDS = 300.0
 CERTS_CACHE_MIN_TTL_SECONDS = 60.0
 CERTS_CACHE_MAX_TTL_SECONDS = 3600.0
+# How often a refused token may force a fetch before the cached certificates expire (AC-3.2):
+# anyone can post a forged token, and each would cost a blocking request to Google.
+CERTS_REFETCH_COOLDOWN_SECONDS = 60.0
 _MAX_AGE = re.compile(r"(?:^|,)\s*max-age\s*=\s*(\d+)\s*(?:,|$)", re.IGNORECASE)
 
 
@@ -241,6 +244,7 @@ class _CachedCertsRequest:
         self._clock = clock
         self._lock = threading.Lock()
         self._entries: dict[str, tuple[float, Any]] = {}
+        self._invalidated_at: float | None = None
         self._local = threading.local()
 
     def __call__(self, url: str, method: str = "GET", **kwargs: Any) -> Any:
@@ -259,9 +263,18 @@ class _CachedCertsRequest:
                 self._entries[url] = (expires_at, response)
         return response
 
-    def invalidate(self) -> None:
+    def invalidate(self) -> bool:
+        """Forget the certificates, unless that already happened within the cooldown."""
         with self._lock:
+            now = self._clock()
+            if (
+                self._invalidated_at is not None
+                and now - self._invalidated_at < CERTS_REFETCH_COOLDOWN_SECONDS
+            ):
+                return False
+            self._invalidated_at = now
             self._entries.clear()
+            return True
 
     def reset_hit(self) -> None:
         self._local.hit = False
@@ -282,8 +295,8 @@ def _rejected(detail: str) -> AppError:
 def _verify(token: str, audience: str) -> dict[str, Any]:
     """Check the token against Google's public certificates (blocking network I/O on a miss).
 
-    A token refused on cached certificates is checked once more on a fresh fetch: Google may
-    have rotated its keys since the certificates were cached.
+    A token refused on cached certificates is checked once more on a fresh fetch, at most once
+    per cooldown: Google may have rotated its keys since the certificates were cached.
     """
     _CERTS_REQUEST.reset_hit()
     try:
@@ -291,9 +304,8 @@ def _verify(token: str, audience: str) -> dict[str, Any]:
             token, _CERTS_REQUEST, audience=audience
         )
     except ValueError:
-        if not _CERTS_REQUEST.last_call_was_a_hit:
+        if not _CERTS_REQUEST.last_call_was_a_hit or not _CERTS_REQUEST.invalidate():
             raise
-        _CERTS_REQUEST.invalidate()
         claims = id_token.verify_oauth2_token(  # type: ignore[no-untyped-call]
             token, _CERTS_REQUEST, audience=audience
         )
