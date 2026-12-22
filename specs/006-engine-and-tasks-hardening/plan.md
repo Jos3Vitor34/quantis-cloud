@@ -65,6 +65,7 @@ All prose parsing lives in `backend/app/services/executive_report_service.py` (`
    - In `_verify(token, audience)`:
      - Call `id_token.verify_oauth2_token(token, _CERTS_REQUEST, audience=audience)`.
      - If it raises `ValueError` and the cache had entries before/during verification, call `_CERTS_REQUEST.invalidate()` and retry `id_token.verify_oauth2_token` once.
+     - `invalidate()` clears the cache at most once per `CERTS_REFETCH_COOLDOWN_SECONDS = 60.0` (checked and recorded under the lock) and returns whether it did; when it did not, `_verify` re-raises without a network call (amended 2026-12-22, AC-3.2).
 3. **Cloud Tasks `dispatch_deadline` + deterministic task names + `AlreadyExists` (`backend/app/services/task_dispatcher.py`)**:
    - Pass `dispatch_deadline_seconds: int = 600` to `CloudTasksDispatcher.__init__` and `_cloud_tasks_dispatcher(...)` from `settings.CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS`.
    - Update `_create_task(job_id)` to pass `task_name=f"{self.queue_path}/tasks/audit-job-{job_id}"` and `_create_batch_task(batch_id)` to pass `task_name=f"{self.queue_path}/tasks/batch-eval-{batch_id}"`.
