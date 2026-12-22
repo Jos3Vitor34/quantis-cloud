@@ -16,7 +16,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import openpyxl
 import pytest
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -34,6 +33,7 @@ from app.services.statistical_engine import (
     leading_digit,
     rank_findings,
 )
+from app.services.workbook_guard import LedgerSheet, LedgerWorkbook
 
 SAMPLE_LEDGER = Path(__file__).resolve().parents[3] / "sample_data" / "demo_ledger_anomalies.csv"
 
@@ -1330,14 +1330,15 @@ def test_quoted_fields_after_the_sniffed_sample_keep_excel_quoting() -> None:
 
 
 def count_workbook_reads(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    """Record the `data_only` flag of every workbook the engine opens."""
+    """Record every sheet the engine reads: False for the formula view, True for the cached one."""
     reads: list[bool] = []
+    read = LedgerWorkbook.rows
 
-    def load_workbook(*args: Any, **kwargs: Any) -> Any:
-        reads.append(bool(kwargs.get("data_only", False)))
-        return openpyxl.load_workbook(*args, **kwargs)
+    def rows(self: LedgerWorkbook, sheet: LedgerSheet, *, cached: bool) -> Any:
+        reads.append(cached)
+        return read(self, sheet, cached=cached)
 
-    monkeypatch.setattr(statistical_engine, "load_workbook", load_workbook)
+    monkeypatch.setattr(LedgerWorkbook, "rows", rows)
     return reads
 
 
