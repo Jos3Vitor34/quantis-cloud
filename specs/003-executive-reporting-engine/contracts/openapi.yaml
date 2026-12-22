@@ -524,7 +524,8 @@ paths:
         cached report from PostgreSQL (`200 OK`) if already generated, or synthesizes,
         reconciles 1:1 against `metadata_summary`, caches, and returns it on first
         request. When `force=true`, bypasses cache and regenerates the report (rate-limited
-        to 10 requests per hour per client IP).
+        to 10 requests per hour per client IP), except that the AI-written report of a shared
+        sample audit is returned as saved.
       operationId: getExecutiveReport
       security:
         - BearerAuth: []
