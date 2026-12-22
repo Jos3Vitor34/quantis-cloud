@@ -1,7 +1,8 @@
 # Load and concurrency tests — design
 
 **Date**: 2026-12-22 · **Type**: user-directed (step 2 of the 2026-12-22 audit; no `tasks.md`)
-· **Status**: waiting for the user's approval
+· **Status**: reviewed by `agy` on 2026-12-22 (approved with adjustments, applied below); waiting
+for the user's approval of the four points under "After the review"
 
 ## Problem
 
@@ -64,7 +65,9 @@ with the API image, as `cd.yml` does. It removes only the containers, network an
 - Flags: `--memory=1g --memory-swap=1g --cpus=1`.
 - `/tmp` is a `tmpfs`, as on Cloud Run, so spooled uploads count towards the 1 GiB.
 - `LOCAL_UPLOAD_DIR` (`/tmp/uploads`) is a disk volume. In production those files live in Cloud
-  Storage; in memory they would pile up during the run and cause a false out-of-memory kill.
+  Storage; in memory they would pile up during the run and cause a false out-of-memory kill. It is
+  a new named volume on every run: Docker gives it the owner and mode of the image's own
+  `/tmp/uploads` (`quantis`, 0700), also under the `tmpfs`.
 - `ENV=local`, `VERTEX_AI_ENABLED=false`, a random JWT secret.
 - The six hourly or per-minute budgets per IP are raised, since all the traffic has one IP. Slots
   and timeouts keep their production values.
@@ -82,12 +85,16 @@ with the API image, as `cd.yml` does. It removes only the containers, network an
 
 | Phase | Traffic | A 429 is |
 | :--- | :--- | :--- |
-| Steady | 20 demo users for 60 s: upload, poll every 1.5 s like the web app, read the findings and the report, queue a batch | an error |
+| Steady | 20 demo users for 60 s: upload, poll every 1.5 s like the web app, read the findings, read the report twice, queue a batch | an error |
 | Heavy | a standard user audits and exports the 100,000-row workbook while 10 users keep polling | an error |
 | Saturation | 80 users sign in to the demo at once, then send large uploads and `sync=true` batches, or poll. 80 is Cloud Run's default concurrency per instance, which `cd.yml` keeps | expected, by the rule below |
 
 Sessions for the first two phases are opened one at a time before the clock starts, so they never
 wait for an Argon2id slot.
+
+The first read of a report generates it and the second comes from the cache, so the two carry
+different k6 tags and only the second counts towards the cached-report limit. The export request
+sets `timeout: "120s"`: k6 gives up after 60 s by default, before the 90 s ceiling.
 
 ## 2. Intended limits and real errors
 
@@ -116,7 +123,7 @@ In the saturation phase a 429 counts as **expected** only when the route, the `e
 | :--- | :--- | :--- | :--- | :--- |
 | Job status, p95 | steady, and during the 100k audit | 200 ms | 1 s | 002 SC-003 |
 | Upload or queued batch accepted, p95 | steady | 500 ms | 2.5 s | 004 SC-003 |
-| Cached executive report, p95 | steady | 150 ms | 750 ms | 003 SC-001 |
+| Cached executive report (second read), p95 | steady | 150 ms | 750 ms | 003 SC-001 |
 | 100,000-row audit (`completed_at − created_at`) | heavy | 45 s | 135 s | 002 SC-002 |
 | 100,000-row export | heavy | 30 s | 90 s | 003 SC-003 |
 
@@ -144,37 +151,73 @@ A new `load` job in `ci.yml`, beside the others, with `timeout-minutes: 15`.
   protection: a red check does not disable the merge button. What does stop is the deploy, because
   `cd.yml` runs only after a successful CI run on `main`. So the job runs on pull requests and on
   `main`.
-- **Minutes.** December had used about 1,080 of the plan's 2,000 Actions minutes by the 22nd. The
-  job's first step looks at the changed files and skips the rest, with a visible notice, unless
-  `backend/**`, `sample_data/**` or `ci.yml` changed. Goal: 6 minutes or less when it does run.
+- **Pull requests** skip the load run, with a visible notice, unless `backend/**`, `sample_data/**`
+  or `ci.yml` changed. The job checks out the merge commit with `fetch-depth: 2` and compares it
+  with its first parent, the base branch, so no event field is needed. If that comparison fails for
+  any reason, the load run happens.
+- **`main` always runs it.** A filter there would open a hole: when a backend push fails, or is
+  cancelled by the next push (`cancel-in-progress`; it happened twice on 2026-12-07), a later
+  docs-only push would skip the load run, pass CI and deploy that backend change untested.
+- **Minutes.** December had used about 1,080 of the plan's 2,000 Actions minutes by the 22nd. Goal:
+  6 minutes or less per run. On `main` that is about
+  150 minutes for a month like December (25 pushes by the 22nd).
 - The k6 tag is a constant in the runner that Dependabot does not see; it is moved by hand.
 
 ## 5. Concurrency tests (`backend/tests/integration/test_concurrency.py`)
 
 They run the real app on its real connection pool against `quantis_test`, with commits, and empty
 the tables afterwards. The `committed_db` fixture moves from `test_auth_sessions.py` to
-`conftest.py`.
+`conftest.py`, but it has no pool (`NullPool`), so it only prepares and inspects rows. The app and
+its workers use `get_engine()`, created and disposed of inside each test's event loop.
 
 1. The same audit job delivered to two workers at once runs once; its findings are stored once.
 2. The same for a queued batch.
 3. A sweep during a running audit leaves it alone.
-4. A sweep that has already failed an overdue job is not overruled by its late worker (see below).
+4. A sweep that has already failed an overdue job is not overruled by its late worker, whether the
+   worker finishes or fails. For audits and batches: the sweep's `error_message` and `completed_at`
+   stay, and no findings are stored (see below).
 5. A sweep that deletes a demo user during their audit: the worker ends cleanly and leaves neither
    rows nor files.
 6. Ten users upload different ledgers at once: each sees only their own job with their own
    findings, and a 404 for the others'.
-7. Forty requests at once on a pool of 15 connections all succeed.
+7. Forty requests at once on the app's pool all succeed. The test first asserts that the pool is
+   the real one, 5 connections plus 10 overflow.
+8. An audit whose result was committed keeps `COMPLETED` and its file when the worker then fails or
+   is cancelled (see below).
 
-### Open decision: the late worker
+### Decided: the first final state wins
 
-Reading the code shows a defect that case 4 would expose (not reproduced yet). The sweep marks an
-overdue job `FAILED` and deletes its file. If the worker is still alive, `_complete` updates the row
-by id alone: the job turns `COMPLETED`, but its source file is gone and the export comes out without
-the dataset grid. Batches are updated the same way. It is unlikely: a job must run for 30 minutes, a batch for 15.
+The sweep marks an overdue job `FAILED` and deletes its file. If the worker is still alive,
+`_complete` updates the row by id alone: the job turns `COMPLETED` without its source file, and the
+export comes out without the dataset grid. Batches are updated the same way. Reproduced for audits
+on 2026-12-22. It is unlikely: a job must run for 30 minutes, a batch for 15.
 
-Spec 005 does not say who wins. **Proposal**: the first final state stays. The worker writes its
-result only while the job is still `PROCESSING` (`RUNNING` for a batch); otherwise it drops the
-result, logs it and removes the file. No contract or schema change.
+`agy`'s ruling (2026-12-22): the first final state stays, with no contract or schema change.
+
+- `_complete` and `_fail` write only while the row is `PROCESSING` (`RUNNING` for a batch).
+- `_complete` runs its `UPDATE ... RETURNING id` first, which locks the row until the commit. With
+  no row back it stores no findings, logs it and returns `False`, and the worker removes the file.
+  This also covers case 5, where the row is gone.
+- `agy` records the rule in `specs/domain.md` §2.9 and in the 005 spec once the user agrees.
+
+### After the review: four points `agy` has not seen
+
+1. **The guard alone would lose a file.** If the worker fails or is cancelled just after the result
+   was committed, `_fail` now rightly changes nothing, but the worker still deletes the upload. That
+   leaves a `COMPLETED` job without its file, the state this fix removes (reproduced with a guarded
+   `_fail`; today the job turns `FAILED` instead). So the worker keeps the upload when the row is
+   `COMPLETED`, or when its state cannot be read; the sweep deletes the file of a job it recovers.
+   Batches need nothing: their payload is not used after the evaluation.
+2. **A third writer breaks the same rule.** When Cloud Tasks creates the task but its reply is lost,
+   `fail_undispatched_job` marks a job `FAILED` and deletes its file even if the worker has already
+   finished it (reproduced). `fail_undispatched_batch` is written the same way. Proposal: both write
+   only while the row is `PENDING` (`QUEUED`), and otherwise return the row as it is.
+3. **The upload volume stays at `/tmp/uploads`.** The review suggested `/var/lib/quantis-uploads` to
+   avoid a root-owned mount point. Tested with the API image as the `quantis` user: the nested
+   volume is writable, while a new volume at the other path is owned by root and fails with
+   `PermissionError` unless a root container prepares it first.
+4. **The changed-files filter applies to pull requests only**; `main` always runs the load job, for
+   the reason given in section 4.
 
 Any other defect the tests find: a Red test and its fix in this branch when the specs already settle
 the behaviour; otherwise it is reported first.
