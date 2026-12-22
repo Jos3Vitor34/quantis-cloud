@@ -88,6 +88,7 @@ from app.services.executive_report_service import (
 )
 from app.services.file_validator import is_formula_injection, neutralize_formula_value
 from app.services.storage_service import StorageProvider, batch_key, get_storage_provider
+from app.services.vertex_usage_service import vertex_permit
 
 logger = logging.getLogger(__name__)
 
@@ -1055,6 +1056,7 @@ def evaluate_batch(
     settings: Settings,
     *,
     advisor: VertexAIBatchAdvisor | None = None,
+    permit: Callable[[], bool] | None = None,
 ) -> BatchAssessment:
     """Stages A to C. Blocking (it may wait on Vertex AI): run it in a worker thread.
 
@@ -1063,7 +1065,7 @@ def evaluate_batch(
     baseline = build_deterministic_assessment(transactions, currency=currency)
     if not baseline.anomalies:
         return baseline
-    advisor = advisor if advisor is not None else VertexAIBatchAdvisor(settings)
+    advisor = advisor if advisor is not None else VertexAIBatchAdvisor(settings, permit=permit)
     if not advisor.enabled:
         return baseline
     try:
@@ -1448,6 +1450,7 @@ async def create_batch_evaluation(
                 request.currency,
                 request.transactions,
                 settings,
+                permit=vertex_permit(settings),
             )
         for name, value in _assessment_values(assessment).items():
             setattr(batch, name, value)
@@ -1609,6 +1612,7 @@ async def process_batch_evaluation(
                 claimed.currency,
                 payload.transactions,
                 settings,
+                permit=vertex_permit(settings),
             )
             await _complete(sessions, claimed.id, assessment)
         except asyncio.CancelledError:

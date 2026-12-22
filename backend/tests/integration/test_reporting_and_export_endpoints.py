@@ -745,7 +745,7 @@ def scripted_advisor(executive_summary: str) -> type:
     class ScriptedAdvisor:
         enabled = True
 
-        def __init__(self, settings: Any) -> None:
+        def __init__(self, settings: Any, **_options: Any) -> None:
             self.settings = settings
 
         def synthesize(self, prompt: str) -> executive_report_service.LLMExecutiveSynthesis:

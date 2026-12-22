@@ -76,23 +76,20 @@ def use_vertex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> UseVertex:
     """Turn Vertex AI on, with a daily limit and scripted answers."""
     monkeypatch.setenv("LOCAL_UPLOAD_DIR", str(tmp_path / "uploads"))
     monkeypatch.setenv("GCP_PROJECT_ID", "quantis-test")
-    real_report, real_batch = (
-        executive_report_service.VertexAIAdvisor,
-        batch_anomaly_service.VertexAIBatchAdvisor,
-    )
+    real_report: Any = executive_report_service.VertexAIAdvisor
+    real_batch: Any = batch_anomaly_service.VertexAIBatchAdvisor
 
     def start(*outcomes: Any, limit: int, enabled: bool = True) -> FakeVertex:
         vertex = FakeVertex(*outcomes)
         monkeypatch.setenv("VERTEX_AI_ENABLED", str(enabled).lower())
         monkeypatch.setenv("VERTEX_DAILY_ATTEMPT_LIMIT", str(limit))
         get_settings.cache_clear()
-        scripted = {"client_factory": lambda _: vertex, "sleep": lambda _: None}
-        monkeypatch.setattr(
-            executive_report_service, "VertexAIAdvisor", partial(real_report, **scripted)
-        )
-        monkeypatch.setattr(
-            batch_anomaly_service, "VertexAIBatchAdvisor", partial(real_batch, **scripted)
-        )
+        for module, name, real in (
+            (executive_report_service, "VertexAIAdvisor", real_report),
+            (batch_anomaly_service, "VertexAIBatchAdvisor", real_batch),
+        ):
+            scripted: Any = partial(real, client_factory=lambda _: vertex, sleep=lambda _: None)
+            monkeypatch.setattr(module, name, scripted)
         return vertex
 
     return start
