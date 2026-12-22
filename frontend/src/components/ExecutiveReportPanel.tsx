@@ -28,6 +28,11 @@ export interface ExecutiveReportPanelProps {
   jobId: string;
   /** Keep it stable (useCallback): a new function reloads the report. */
   loadReport: ExecutiveReportLoader;
+  /**
+   * A sample audit every demo visitor sees. The server keeps its report once the model has written
+   * it, so there is nothing to regenerate then.
+   */
+  shared?: boolean;
   /** When false, renders only the executive summary & exposure; details live in a sub-tab. */
   showDetails?: boolean;
   /** Optional sub-tabs bar rendered directly below the Executive Summary card, above details. */
@@ -89,6 +94,7 @@ function keepNewest(previous: Outcome | null, next: Outcome): Outcome {
 export function ExecutiveReportPanel({
   jobId,
   loadReport,
+  shared = false,
   showDetails = true,
   tabsBar,
 }: ExecutiveReportPanelProps) {
@@ -204,6 +210,7 @@ export function ExecutiveReportPanel({
         <ReportBody
           report={report}
           showDetails={tabsBar === undefined && showDetails}
+          canRegenerate={!shared || report.is_fallback}
           regenerating={regenerating}
           regenerationError={
             regeneration?.error == null ? null : describeError(regeneration.error.error, t)
@@ -234,6 +241,7 @@ export function ExecutiveReportPanel({
 interface ReportBodyProps {
   report: ExecutiveReportResponse;
   showDetails: boolean;
+  canRegenerate: boolean;
   regenerating: boolean;
   regenerationError: string | null;
   onRegenerate: () => void;
@@ -308,6 +316,7 @@ function ReportDetails({
 function ReportBody({
   report,
   showDetails,
+  canRegenerate,
   regenerating,
   regenerationError,
   onRegenerate,
@@ -407,11 +416,13 @@ function ReportBody({
             : t.executiveReport.modelCredit(report.model_name, generatedAt)}{" "}
           {t.executiveReport.computed}
         </p>
-        <div>
-          <Button variant="secondary" aria-disabled={regenerating} onClick={onRegenerate}>
-            {regenerating ? t.executiveReport.regenerating : t.executiveReport.regenerate}
-          </Button>
-        </div>
+        {canRegenerate && (
+          <div>
+            <Button variant="secondary" aria-disabled={regenerating} onClick={onRegenerate}>
+              {regenerating ? t.executiveReport.regenerating : t.executiveReport.regenerate}
+            </Button>
+          </div>
+        )}
       </div>
       {regenerationError !== null && (
         <p role="alert" className="mt-3 max-w-[65ch] font-medium text-error">
