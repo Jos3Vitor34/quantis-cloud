@@ -264,11 +264,29 @@ the behaviour; otherwise it is reported first.
 Each pass finished 841 jobs and met 138 to 153 expected 429s. Peak memory was 494 to 526 MiB.
 
 **Found: polling stalls during a large export.** While the workbook is being written, status polls
-of other users sometimes wait 1 to 2.6 s. Over repeated runs their p95 went from 102 to 1,659 ms,
-and three pollers saw it as well as ten, so fewer users would not settle it. A trace showed the
-worker thread holding Python's interpreter lock for up to 0.37 s at a time; the full cause is not
-known. No spec sets a time for polls during an export, so the report shows them without a limit. A
-limit there would turn red by chance.
+of other users sometimes wait 1 to 3.4 s. Over repeated runs their p95 went from 102 to 3,182 ms,
+and three pollers saw it as well as ten, so fewer users would not settle it. No spec sets a time for
+polls during an export, so the report shows them without a limit. A limit there would turn red by
+chance.
+
+**The cause: handing over the interpreter lock.** `_write_data` runs about 5 s of pure Python in the
+worker thread. Each time the event loop gives up the lock, for a socket call for example, it waits
+up to Python's switch interval (5 ms) to get it back, and one poll does so many times. Measured on
+2026-12-22 with the heavy phase, several runs side by side (p95 of the polls during the export, ms):
+
+| API container | As shipped | Garbage collector off | Switch interval 0.5 ms |
+| :--- | :--- | :--- | :--- |
+| Unchanged code | 136, 146, 292, 1,377, 1,481, 1,551, 3,182 | 80, 93, 166 | 21, 29, 74, 109 |
+| With a recorder that wakes the loop every 20 ms | 1,743, 2,517, 2,550 | 1,152, 1,853, 2,974 | 32, 50, 121 |
+
+- With the shorter interval no poll during the export took more than 189 ms, and the audit and the
+  export took as long as before.
+- `agy`'s review named the collector's full passes. They are real but smaller: 9 or 10 per export,
+  up to 183 ms each, nearly all while the source is read and none while the grid is written. With
+  the collector off, stalls of 1.8 to 3.5 s remain in all three runs with the recorder; the three
+  without it had none over 0.6 s, too few to tell, since unchanged code also has such runs. So
+  writing the grid row by row should remove those passes, but not the stalls (not tried).
+- `agy`'s decision (2026-12-22): the exporter stays as it is in this pull request.
 
 ## Left to the builder
 
