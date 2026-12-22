@@ -1424,10 +1424,10 @@ def test_blank_cells_far_right_are_not_audited_position_by_position(
     calls = 0
     real_xlsx_cell = statistical_engine._xlsx_cell
 
-    def counting_xlsx_cell(written: object, cached: object) -> object:
+    def counting_xlsx_cell(written: object, cached: object, texts: Any) -> object:
         nonlocal calls
         calls += 1
-        return real_xlsx_cell(written, cached)
+        return real_xlsx_cell(written, cached, texts)
 
     monkeypatch.setattr(statistical_engine, "_xlsx_cell", counting_xlsx_cell)
 

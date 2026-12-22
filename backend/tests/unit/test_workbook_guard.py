@@ -77,8 +77,10 @@ def workbook(
     return buffer.getvalue()
 
 
-def audit(content: bytes, **options: int) -> AuditOutcome:
-    return audit_spreadsheet(content, "XLSX", max_rows=100_000, is_demo=False, **options)
+def audit(content: bytes, *, max_columns: int = 100) -> AuditOutcome:
+    return audit_spreadsheet(
+        content, "XLSX", max_rows=100_000, is_demo=False, max_columns=max_columns
+    )
 
 
 def assert_refused(content: bytes) -> None:
@@ -121,6 +123,36 @@ def test_the_limits_the_audit_runs_with() -> None:
     assert workbook_guard.MAX_SHARED_FORMULA_LENGTH == 8_192  # Excel's own formula limit
     assert workbook_guard.MAX_SHARED_FORMULA_CHARACTERS == 1_048_576
     assert workbook_guard.MAX_SHEET_ROWS == 1_048_576  # Excel's own row limit
+
+
+def test_dates_are_recognised_by_the_format_of_their_style() -> None:
+    styles = (
+        '<numFmts><numFmt numFmtId="170" formatCode="yyyy\\-mm\\-dd"/>'
+        '<numFmt numFmtId="171" formatCode="0.000"/></numFmts>'
+        '<cellXfs><xf/><xf numFmtId="14"/><xf numFmtId="170"/><xf numFmtId="171"/></cellXfs>'
+    )
+    cells = "".join(f'<c s="{style}"><v>46000</v></c>' for style in range(4))
+    header = "".join(f'<c t="str"><v>h{style}</v></c>' for style in range(4))
+
+    columns = audit(
+        workbook(f"<row>{header}</row><row>{cells}</row>", styles=styles)
+    ).metadata_summary.columns
+
+    assert [column.inferred_type for column in columns] == [
+        "NUMERIC",
+        "DATETIME",
+        "DATETIME",
+        "NUMERIC",
+    ]
+
+
+def test_formatting_an_audit_does_not_use_cannot_make_a_workbook_unreadable() -> None:
+    # openpyxl refuses an empty <fill/>, which some exporters write.
+    styles = (
+        f'<fills><fill/></fills>{STYLES}<cellStyles><cellStyle name="n" xfId="9"/></cellStyles>'
+    )
+
+    assert audit(workbook(styles=styles)).row_count == 2
 
 
 # --- XML that stays in memory -------------------------------------------------------------------
