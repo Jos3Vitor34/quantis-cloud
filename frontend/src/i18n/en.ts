@@ -121,6 +121,9 @@ export const en = {
     introBefore: "Keep your audits across sessions. Prefer to look around first? The",
     demoLink: "1-click demo",
     introAfter: "needs no account.",
+    // The defaults of STANDARD_DATA_RETENTION_DAYS and MAX_*_PER_USER (backend config.py).
+    retention:
+      "We keep your 25 newest audits and 25 newest batches for 30 days. If our storage fills up, the oldest are deleted sooner.",
     create: "Create account",
     creating: "Creating account…",
     unknownField: "Check the details you entered and try again.",

@@ -1,8 +1,8 @@
 """Serverless lifecycle maintenance (Feature 005): recovery of stranded work and pruning.
 
 `run_maintenance_sweep` is called by `POST /api/v1/internal/maintenance/sweep`, which Cloud
-Scheduler invokes with an OIDC token. Every step selects by a strict age cutoff, so a sweep is
-idempotent: a second sweep in a row finds nothing left to do.
+Scheduler invokes with an OIDC token. Every step selects by a strict age cutoff or keeps a fixed
+number of the newest rows, so a sweep is idempotent: a second one in a row finds nothing to do.
 """
 
 import asyncio
@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
-from sqlalchemy import delete, or_, update
+from sqlalchemy import ColumnElement, Over, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
@@ -66,6 +66,21 @@ async def run_maintenance_sweep(
     deleted_demo_users = await _delete_expired_demo_users(
         session, cutoff=now - timedelta(hours=settings.DEMO_USER_RETENTION_HOURS)
     )
+    standard_cutoff = now - timedelta(days=settings.STANDARD_DATA_RETENTION_DAYS)
+    deleted_audit_jobs = await _prune_standard_accounts(
+        session,
+        AuditJob,
+        cutoff=standard_cutoff,
+        per_account=settings.MAX_AUDIT_JOBS_PER_USER,
+        total=settings.MAX_STANDARD_AUDIT_JOBS_TOTAL,
+    )
+    deleted_batches = await _prune_standard_accounts(
+        session,
+        TransactionBatchEvaluation,
+        cutoff=standard_cutoff,
+        per_account=settings.MAX_BATCH_EVALUATIONS_PER_USER,
+        total=settings.MAX_STANDARD_BATCH_EVALUATIONS_TOTAL,
+    )
     deleted_refresh_tokens = await _delete_stale_refresh_tokens(
         session, cutoff=now - timedelta(days=settings.REFRESH_TOKEN_RETENTION_DAYS)
     )
@@ -76,6 +91,8 @@ async def run_maintenance_sweep(
         "recovered_audit_jobs": recovered_audit_jobs,
         "recovered_batch_evaluations": recovered_batches,
         "deleted_demo_users": deleted_demo_users,
+        "deleted_audit_jobs": deleted_audit_jobs,
+        "deleted_batch_evaluations": deleted_batches,
         "deleted_refresh_tokens": deleted_refresh_tokens,
         "deleted_local_files": deleted_local_files,
     }
@@ -151,6 +168,50 @@ async def _delete_expired_demo_users(session: AsyncSession, *, cutoff: datetime)
     ).all()
     await session.commit()
     return len(deleted)
+
+
+async def _prune_standard_accounts(
+    session: AsyncSession,
+    model: type[AuditJob] | type[TransactionBatchEvaluation],
+    *,
+    cutoff: datetime,
+    per_account: int,
+    total: int,
+) -> int:
+    """Bound the finished work that standard accounts store (domain.md section 2.9, item 6).
+
+    Three rules, one statement each and in this order, so that a row an earlier rule deletes
+    takes no place in a later one: older than `cutoff`; beyond the newest `per_account` of its
+    account; beyond the newest `total` of all standard accounts. Findings go by ON DELETE
+    CASCADE. Stored files are left to the bucket's lifecycle and the local storage sweep.
+    """
+    prunable = (
+        model.is_sample.is_(False),
+        model.status.in_(("COMPLETED", "FAILED")),
+        model.user_id.in_(select(User.id).where(User.is_demo.is_(False))),
+    )
+    newest_first = (model.created_at.desc(), model.id.desc())
+
+    def beyond(newest: int, place: Over[int]) -> ColumnElement[bool]:
+        ranked = select(model.id, place.label("place")).where(*prunable).subquery()
+        return model.id.in_(select(ranked.c.id).where(ranked.c.place > newest))
+
+    place = func.row_number()
+    deleted = 0
+    for rule in (
+        model.created_at < cutoff,
+        beyond(per_account, place.over(partition_by=model.user_id, order_by=newest_first)),
+        beyond(total, place.over(order_by=newest_first)),
+    ):
+        rows = await session.execute(
+            delete(model)
+            .where(*prunable, rule)
+            .returning(model.id)
+            .execution_options(synchronize_session=False)
+        )
+        deleted += len(rows.all())
+        await session.commit()
+    return deleted
 
 
 async def _delete_stale_refresh_tokens(session: AsyncSession, *, cutoff: datetime) -> int:

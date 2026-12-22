@@ -1,3 +1,4 @@
+import re
 import secrets
 import tempfile
 from pathlib import Path
@@ -56,6 +57,11 @@ SETTINGS_ENV_VARS = (
     "DEMO_USER_RETENTION_HOURS",
     "REFRESH_TOKEN_RETENTION_DAYS",
     "LOCAL_STORAGE_RETENTION_HOURS",
+    "STANDARD_DATA_RETENTION_DAYS",
+    "MAX_AUDIT_JOBS_PER_USER",
+    "MAX_BATCH_EVALUATIONS_PER_USER",
+    "MAX_STANDARD_AUDIT_JOBS_TOTAL",
+    "MAX_STANDARD_BATCH_EVALUATIONS_TOTAL",
     "SYNC_BATCH_SLOT_TIMEOUT_SECONDS",
     "TRUSTED_PROXY_HOPS",
     "VERTEX_DAILY_ATTEMPT_LIMIT",
@@ -322,6 +328,11 @@ FEATURE_005_DEFAULTS: dict[str, object] = {
     "DEMO_USER_RETENTION_HOURS": 2,
     "REFRESH_TOKEN_RETENTION_DAYS": 7,
     "LOCAL_STORAGE_RETENTION_HOURS": 24,
+    "STANDARD_DATA_RETENTION_DAYS": 30,
+    "MAX_AUDIT_JOBS_PER_USER": 25,
+    "MAX_BATCH_EVALUATIONS_PER_USER": 25,
+    "MAX_STANDARD_AUDIT_JOBS_TOTAL": 200,
+    "MAX_STANDARD_BATCH_EVALUATIONS_TOTAL": 200,
     "SYNC_BATCH_SLOT_TIMEOUT_SECONDS": 15.0,
 }
 
@@ -375,6 +386,20 @@ def test_env_example_matches_the_feature_005_defaults() -> None:
     documented = {name: values.get(name) for name in FEATURE_005_DEFAULTS}
 
     assert documented == {name: str(value) for name, value in FEATURE_005_DEFAULTS.items()}
+
+
+@pytest.mark.parametrize("catalog", ["en.ts", "ptBR.ts"])
+def test_the_sign_up_copy_states_the_retention_defaults(catalog: str) -> None:
+    path = Path(__file__).resolve().parents[3] / "frontend" / "src" / "i18n" / catalog
+    copy = re.search(r'^ {4}retention:\s+"([^"]+)"', path.read_text(encoding="utf-8"), re.MULTILINE)
+
+    assert copy is not None
+    settings = make_settings()
+    assert [int(number) for number in re.findall(r"\d+", copy[1])] == [
+        settings.MAX_AUDIT_JOBS_PER_USER,
+        settings.MAX_BATCH_EVALUATIONS_PER_USER,
+        settings.STANDARD_DATA_RETENTION_DAYS,
+    ]
 
 
 # --- Polish P1: trusted proxy hops for the client IP -----------------------------------------

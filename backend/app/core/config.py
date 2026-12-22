@@ -98,6 +98,14 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_RETENTION_DAYS: int = Field(default=7, gt=0)
     # ENV=local: upload, export and batch files older than this are deleted (*.part after 1 h).
     LOCAL_STORAGE_RETENTION_HOURS: int = Field(default=24, gt=0)
+    # Finished audits and batches of standard accounts (domain.md section 2.9): deleted at this
+    # age, then beyond the newest of each account, then beyond the newest of all accounts. The
+    # sign-up copy in frontend/src/i18n states the first two bounds: change them together.
+    STANDARD_DATA_RETENTION_DAYS: int = Field(default=30, ge=1)
+    MAX_AUDIT_JOBS_PER_USER: int = Field(default=25, ge=1)
+    MAX_BATCH_EVALUATIONS_PER_USER: int = Field(default=25, ge=1)
+    MAX_STANDARD_AUDIT_JOBS_TOTAL: int = Field(default=200, ge=1)
+    MAX_STANDARD_BATCH_EVALUATIONS_TOTAL: int = Field(default=200, ge=1)
     # How long a sync=true batch may wait for a report worker slot before it gets a 429.
     SYNC_BATCH_SLOT_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0)
     # Proxies that append to X-Forwarded-For in front of the app (Cloud Run's front end: 1).
