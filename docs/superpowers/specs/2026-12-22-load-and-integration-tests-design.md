@@ -1,0 +1,195 @@
+# Load and concurrency tests — design
+
+**Date**: 2026-12-22 · **Type**: user-directed (step 2 of the 2026-12-22 audit; no `tasks.md`)
+· **Status**: waiting for the user's approval
+
+## Problem
+
+The specs promise response times and "no lost job", but no test checks either with several users at
+once. The existing integration tests share one database connection that is rolled back, so they
+cannot see two workers racing for a job or requests competing for the connection pool. Only the
+refresh and logout tests use several real connections.
+
+The goal is to show that one API instance of the production size (1 GiB, 1 CPU) serves several
+users at once without errors, lost work or running out of memory, and to keep it that way.
+
+**Not a goal**: certifying latency. A GitHub runner with a local PostgreSQL is not Cloud Run with
+Neon, so its timings are a trend, not a service level.
+
+**Would be a failure**: a check that turns red from runner noise, or one that stays green because
+nothing ran.
+
+## Decided with the user
+
+- k6 in a container, its image tag pinned (never `latest`).
+- Latency targets only warn. The build fails on a 5xx, a lost job, an out-of-memory kill, or a
+  generous ceiling: 5× the target for quick responses, 3× for the 100,000-row audit.
+- The API container runs with `--memory=1g --memory-swap=1g --cpus=1`, and `OOMKilled` is checked
+  at the end.
+- An intended 429 is told apart from an error.
+- The 100,000-row file is generated before k6 starts and mounted into its container.
+- Concurrency tests go into the existing `pytest` suite.
+- Local and CI only. Out of scope: Cloud Tasks, Cloud Storage, Vertex AI and timings on Cloud Run.
+
+Everything else below is the builder's proposal.
+
+## Approaches considered
+
+- **k6 in a container (chosen)**: percentiles, limits that fail the run and a JSON summary are
+  built in; nothing is installed on the host or added to the API's dependencies. The scenarios are
+  JavaScript, outside `mypy` and `ruff`.
+- **Locust**: scenarios in Python, but the limits are hand-written and Smart App Control may block
+  its compiled `gevent` on the Windows host.
+- **Own `httpx` script**: no new tool, but a load generator and percentile code to maintain.
+
+## 1. The load run
+
+One command, the same locally and in CI: `python scripts/load_test.py --image <api image>`, from
+`backend/`.
+
+| File | Role |
+| :--- | :--- |
+| `backend/scripts/load_test.py` | starts the containers, runs the phases, always cleans up |
+| `backend/scripts/load_fixtures.py` | writes the input files from a fixed seed |
+| `backend/scripts/load_report.py` | turns the k6 summaries and the container's state into the verdict |
+| `backend/load/{steady,heavy,saturation}.js`, `lib/client.js` | the k6 scenarios |
+| `backend/load/limits.json` | every target and ceiling, read by k6 and by the report |
+
+The runner uses its own Docker network, its own `postgres:16-alpine` (no published port, so the
+development and test databases are never touched) and `grafana/k6:2.4.0`. It applies the migrations
+with the API image, as `cd.yml` does. It removes only the containers, network and volume it created.
+
+**API container**
+
+- Flags: `--memory=1g --memory-swap=1g --cpus=1`.
+- `/tmp` is a `tmpfs`, as on Cloud Run, so spooled uploads count towards the 1 GiB.
+- `LOCAL_UPLOAD_DIR` (`/tmp/uploads`) is a disk volume. In production those files live in Cloud
+  Storage; in memory they would pile up during the run and cause a false out-of-memory kill.
+- `ENV=local`, `VERTEX_AI_ENABLED=false`, a random JWT secret.
+- The six hourly or per-minute budgets per IP are raised, since all the traffic has one IP. Slots
+  and timeouts keep their production values.
+
+**Input files** (not committed)
+
+- `ledger_100k.xlsx`: 100,000 rows and about 10 columns. XLSX is the heavier format.
+- `ledger_2mb.csv`: about 2 MiB in 5,000 rows, over the 1 MiB "large body" line and within the demo
+  tier.
+- `batch_1000.json`: 1,000 transactions, about 165 KB. `batch_large.json`: the same with long
+  descriptions, over the 256 KiB "large body" line of the batch route.
+- The small upload is the committed `sample_data/demo_ledger_anomalies.csv` (12 findings).
+
+**Phases**, one after the other against the same API container; about 3 minutes in total
+
+| Phase | Traffic | A 429 is |
+| :--- | :--- | :--- |
+| Steady | 20 demo users for 60 s: upload, poll every 1.5 s like the web app, read the findings and the report, queue a batch | an error |
+| Heavy | a standard user audits and exports the 100,000-row workbook while 10 users keep polling | an error |
+| Saturation | 80 users sign in to the demo at once, then send large uploads and `sync=true` batches, or poll. 80 is Cloud Run's default concurrency per instance, which `cd.yml` keeps | expected, by the rule below |
+
+Sessions for the first two phases are opened one at a time before the clock starts, so they never
+wait for an Argon2id slot.
+
+## 2. Intended limits and real errors
+
+In the saturation phase a 429 counts as **expected** only when the route, the `error_code` and
+`Retry-After: 5` all match a row:
+
+| Protection | Route | `error_code` |
+| :--- | :--- | :--- |
+| Argon2id, 2 slots, 2 s wait | `POST /auth/demo` | `AUTH_RATE_LIMITED` |
+| Large upload bodies, 3 slots | `POST /audits` | `AUDIT_RATE_LIMITED` |
+| Large batch bodies, 1 slot; `sync=true` batches, 2 slots, 15 s wait | `POST /batches` | `BATCH_EVALUATION_RATE_LIMITED` |
+
+- The client then waits `Retry-After` plus up to 1 s and tries again, at most 10 times. One that
+  never gets in is **starved**, and that fails the run.
+- Any other 429 fails the run. A spent per-IP budget shares two of these codes, but its
+  `Retry-After` is the rest of the window; for the demo route the code differs too
+  (`AUTH_DEMO_RATE_LIMITED`).
+- Expected 429s are counted per protection and shown in the report. None is required: whether a
+  slot fills up depends on timing, and the existing tests already prove each limit.
+
+## 3. Verdict
+
+**Targets and ceilings**
+
+| Measure | Phase | Target: warns | Ceiling: fails | Target from |
+| :--- | :--- | :--- | :--- | :--- |
+| Job status, p95 | steady, and during the 100k audit | 200 ms | 1 s | 002 SC-003 |
+| Upload or queued batch accepted, p95 | steady | 500 ms | 2.5 s | 004 SC-003 |
+| Cached executive report, p95 | steady | 150 ms | 750 ms | 003 SC-001 |
+| 100,000-row audit (`completed_at − created_at`) | heavy | 45 s | 135 s | 002 SC-002 |
+| 100,000-row export | heavy | 30 s | 90 s | 003 SC-003 |
+
+**Always fails the run**
+
+- a 5xx, a dropped connection, or any response the scenario did not expect;
+- a lost job: accepted, but not finished by its deadline, or gone. The spec's 99.9% becomes 100%
+  here, because a run has fewer than 1,000 jobs;
+- a job that ends `FAILED` or with the wrong number of findings, since every file is valid;
+- a starved client;
+- `OOMKilled`, or an API container that is no longer running;
+- too few samples, or a missing summary. k6 passes a latency limit that has no samples, so each
+  phase also has a minimum number of finished jobs and requests.
+
+The report shows p50, p95, p99 and maximum, the expected 429s and the peak container memory (shown,
+never judged: it includes reclaimable file cache). It goes to the terminal and, in CI, to
+`GITHUB_STEP_SUMMARY`, with one `::warning::` per missed target. Exit status: 0 passed, 1 a check
+failed, 2 the run could not start.
+
+## 4. CI
+
+A new `load` job in `ci.yml`, beside the others, with `timeout-minutes: 15`.
+
+- **What "blocks" means here.** The repository is private on GitHub Free, which has no branch
+  protection: a red check does not disable the merge button. What does stop is the deploy, because
+  `cd.yml` runs only after a successful CI run on `main`. So the job runs on pull requests and on
+  `main`.
+- **Minutes.** December had used about 1,080 of the plan's 2,000 Actions minutes by the 22nd. The
+  job's first step looks at the changed files and skips the rest, with a visible notice, unless
+  `backend/**`, `sample_data/**` or `ci.yml` changed. Goal: 6 minutes or less when it does run.
+- The k6 tag is a constant in the runner that Dependabot does not see; it is moved by hand.
+
+## 5. Concurrency tests (`backend/tests/integration/test_concurrency.py`)
+
+They run the real app on its real connection pool against `quantis_test`, with commits, and empty
+the tables afterwards. The `committed_db` fixture moves from `test_auth_sessions.py` to
+`conftest.py`.
+
+1. The same audit job delivered to two workers at once runs once; its findings are stored once.
+2. The same for a queued batch.
+3. A sweep during a running audit leaves it alone.
+4. A sweep that has already failed an overdue job is not overruled by its late worker (see below).
+5. A sweep that deletes a demo user during their audit: the worker ends cleanly and leaves neither
+   rows nor files.
+6. Ten users upload different ledgers at once: each sees only their own job with their own
+   findings, and a 404 for the others'.
+7. Forty requests at once on a pool of 15 connections all succeed.
+
+### Open decision: the late worker
+
+Reading the code shows a defect that case 4 would expose (not reproduced yet). The sweep marks an
+overdue job `FAILED` and deletes its file. If the worker is still alive, `_complete` updates the row
+by id alone: the job turns `COMPLETED`, but its source file is gone and the export comes out without
+the dataset grid. Batches are updated the same way. It is unlikely: a job must run for 30 minutes, a batch for 15.
+
+Spec 005 does not say who wins. **Proposal**: the first final state stays. The worker writes its
+result only while the job is still `PROCESSING` (`RUNNING` for a batch); otherwise it drops the
+result, logs it and removes the file. No contract or schema change.
+
+Any other defect the tests find: a Red test and its fix in this branch when the specs already settle
+the behaviour; otherwise it is reported first.
+
+## 6. How the checks are checked
+
+- Unit tests, without Docker: the verdict for each failure above, the container flags, the pinned
+  k6 tag, the fixtures (same seed, same content; within the tier limits) and the CI job.
+- Each blocking check is seen failing once for real, for example a run with less memory for
+  `OOMKilled`. The results are recorded here.
+- Three passes in a row, locally and in CI, before the pull request is ready. If a p95 sits above
+  half its ceiling, the number of users goes down; the ceiling does not go up.
+
+## Left to the builder
+
+The shape of the generated data, how the summaries leave the k6 container, per-job deadlines, the
+minimum sample counts (set from the first runs), and the short additions to `README.md` (both
+languages) and `CLAUDE.md`.
