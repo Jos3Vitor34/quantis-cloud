@@ -525,6 +525,14 @@ async def test_batch_operations_without_a_token_conform_to_error_response(
     assert response.json()["error_code"] == "AUTH_TOKEN_INVALID"
 
 
+async def test_an_oversized_batch_conforms_to_error_response(client: httpx.AsyncClient) -> None:
+    response = await client.post(BATCHES_PATH, content=b" " * (5 * 1024 * 1024 + 1))
+
+    assert response.status_code == 413
+    assert_batch_conforms(response, BATCHES_PATH, "post")
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
 async def test_the_batch_rate_limit_conforms_to_error_response_with_retry_after(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
