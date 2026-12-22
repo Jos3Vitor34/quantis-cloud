@@ -1171,13 +1171,13 @@ async def test_an_export_returns_a_signed_url_as_json_when_storage_signs(
     body = signed_url_body(response)
     assert body["download_url"] == (
         f"https://storage.googleapis.com/quantis-uploads/{key}"
-        "?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires=900&X-Goog-Signature=0f1e2d"
+        "?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires=60&X-Goog-Signature=0f1e2d"
     )
     assert body["filename"] == "ledger_audit_report.xlsx"
-    assert signing_storage.signed == [(key, "ledger_audit_report.xlsx", 900)]
+    assert signing_storage.signed == [(key, "ledger_audit_report.xlsx", 60)]
     expires_at = parse_expiry(body)
-    assert before + timedelta(seconds=899) <= expires_at
-    assert expires_at <= datetime.now(UTC) + timedelta(seconds=901)
+    assert before + timedelta(seconds=59) <= expires_at
+    assert expires_at <= datetime.now(UTC) + timedelta(seconds=61)
     # The workbook was built and cached under its export key before it was signed.
     assert (await stored_job(db_session, job_id)).export_storage_key == key
     assert load_workbook(signing_storage.path_for(key)).sheetnames == EXPORT_SHEETS
@@ -1240,6 +1240,37 @@ async def test_the_signed_url_lifetime_comes_from_the_settings(
 
     assert signing_storage.signed[0][2] == 120
     assert parse_expiry(signed_url_body(response)) <= datetime.now(UTC) + timedelta(seconds=121)
+
+
+async def test_exports_stop_at_the_hourly_budget_of_the_address(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each signed URL can be downloaded any number of times while it lasts, and storage bills the
+    # traffic. The budget bounds how many of them an address gets.
+    monkeypatch.setenv("AUDIT_EXPORT_RATE_LIMIT_PER_HOUR", "2")
+    get_settings.cache_clear()
+    transport = httpx.ASGITransport(app=build_app(db_session))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        token = await demo_token(client)
+        first, second = await sample_ids(client, token)
+        # A request without a valid session is refused before the budget: the page answers an
+        # expired access token by renewing it and asking again.
+        for _ in range(3):
+            assert (await client.get(export_path(first), headers=bearer("x"))).status_code == 401
+        assert (await client.get(export_path(first), headers=bearer(token))).status_code == 200
+        # A cached workbook counts too: the traffic is the same.
+        assert (await client.get(export_path(first), headers=bearer(token))).status_code == 200
+
+        refused = await client.get(export_path(second), headers=bearer(token))
+        report = await get_report(client, token, second)
+
+    assert refused.status_code == 429
+    assert refused.json() == {
+        "detail": "Too many Excel exports. Try again later.",
+        "error_code": "AUDIT_EXPORT_RATE_LIMITED",
+    }
+    assert 0 < int(refused.headers["Retry-After"]) <= 3600
+    assert report.status_code == 200  # reports have their own budget
 
 
 async def test_a_sample_export_is_signed_for_a_demo_user(

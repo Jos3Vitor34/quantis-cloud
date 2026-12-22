@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { ptBR } from "../src/i18n/ptBR";
 import { ApiError } from "../src/services/authApi";
 import { describeError } from "../src/services/describeError";
 
@@ -77,6 +78,22 @@ describe("describeError for feature 003 error codes", () => {
 
     expect(describeError(error)).toBe(
       "You have generated too many executive reports. Try again later.",
+    );
+  });
+
+  it("names the Excel export limit and the wait", () => {
+    const error = new ApiError(
+      429,
+      "Too many Excel exports. Try again later.",
+      "AUDIT_EXPORT_RATE_LIMITED",
+      1800,
+    );
+
+    expect(describeError(error)).toBe(
+      "You have downloaded too many Excel exports. Try again in about 30 minutes.",
+    );
+    expect(describeError(error, ptBR)).toBe(
+      "Você baixou muitas exportações para Excel. Tente novamente em cerca de 30 minutos.",
     );
   });
 
