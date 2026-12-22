@@ -1,7 +1,7 @@
 # Quantis Cloud — Canonical Domain Specification (`specs/domain.md`)
 
 **Status**: Active | **Single Source of Truth**: Domain Entities & Business Invariants  
-**Last Updated**: 2026-12-22 (PR #41 resource limits & review follow-up — Signed Off; Constitution v2.0.0; §2.9 terminal-state immutability ruling; §2.10 daily Vertex AI ceiling)
+**Last Updated**: 2026-12-22 (PRs #41–#42 resource limits & review follow-up — Signed Off; Constitution v2.0.0; §2.9 terminal-state immutability ruling; §2.10 daily Vertex AI ceiling, PR #46 — Signed Off)
 
 ---
 
