@@ -2,7 +2,7 @@
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-10-24
-**Feature**: [spec.md](file:///C:/Users/josev/Desktop/quantis-cloud/specs/001-auth-and-demo-session/spec.md)
+**Feature**: [spec.md](../spec.md)
 
 ## Content Quality
 

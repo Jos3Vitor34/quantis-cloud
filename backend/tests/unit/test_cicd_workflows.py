@@ -499,7 +499,7 @@ def test_cd_passes_the_optional_public_site_url_to_the_web_build() -> None:
     assert "SITE_URL is not set" not in workflow_text("cd.yml")
 
 
-def test_dependabot_updates_every_ecosystem_weekly_in_grouped_pull_requests() -> None:
+def test_dependabot_updates_every_ecosystem_monthly_in_grouped_pull_requests() -> None:
     config = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
 
     assert config["version"] == 2
@@ -513,7 +513,7 @@ def test_dependabot_updates_every_ecosystem_weekly_in_grouped_pull_requests() ->
     }
     for update in updates:
         name = f"{update['package-ecosystem']} {update['directory']}"
-        assert update["schedule"]["interval"] == "weekly", name
+        assert update["schedule"]["interval"] == "monthly", name
         assert update["open-pull-requests-limit"] == 2, name
         groups = update["groups"].values()
         assert any(sorted(g["update-types"]) == ["minor", "patch"] for g in groups), name
