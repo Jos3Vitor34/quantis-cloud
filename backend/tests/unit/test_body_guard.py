@@ -10,12 +10,13 @@ import pytest
 from fastapi import FastAPI
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.core.body_guard import BodyRule, LargeBodies, RequestBodyGuard
+from app.core.body_guard import BodyRule, LargeBodies, RequestBodyGuard, SizeLimit
 from app.core.exceptions import AppError, ErrorCode
 from app.core.security import create_access_token
 
 DEFAULT_LIMIT = 100
 UPLOAD_LIMIT = 1_000
+DEMO_LIMIT = 700
 LARGE_FROM = 400
 UPLOADS = "/uploads"
 
@@ -40,6 +41,7 @@ def guarded(app: ASGIApp, *, slots: int = 1) -> RequestBodyGuard:
                         status_code=429,
                         headers={"Retry-After": "5"},
                     ),
+                    demo=SizeLimit(DEMO_LIMIT, too_large("Too large for a demo.")),
                 ),
             )
         },
@@ -77,9 +79,9 @@ def client_for(app: ASGIApp) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
-def token(*, age: timedelta = timedelta(0)) -> str:
+def token(*, age: timedelta = timedelta(0), is_demo: bool = False) -> str:
     return create_access_token(
-        user_id=uuid.uuid4(), email="a@quantis.io", is_demo=False, now=datetime.now(UTC) - age
+        user_id=uuid.uuid4(), email="a@quantis.io", is_demo=is_demo, now=datetime.now(UTC) - age
     )
 
 
@@ -226,7 +228,7 @@ async def test_a_large_body_needs_a_valid_access_token(
 
 
 async def refused_upload(
-    size: int, *, declared: bool, signed_in: bool = True
+    size: int, *, declared: bool, signed_in: bool = True, is_demo: bool = False
 ) -> tuple[httpx.Response, int]:
     """Send `size` bytes while no slot is free: the answer, and how many bytes were read."""
     sent = 0
@@ -237,7 +239,7 @@ async def refused_upload(
             sent += len(piece)
             yield piece
 
-    headers = bearer(token()) if signed_in else {}
+    headers = bearer(token(is_demo=is_demo)) if signed_in else {}
     if declared:
         headers["Content-Length"] = str(size)
     async with client_for(guarded(Reader(), slots=0)) as client:
@@ -255,6 +257,40 @@ async def test_a_refused_body_within_the_limit_is_read_to_its_end_and_dropped(
     response, read = await refused_upload(UPLOAD_LIMIT, declared=declared, signed_in=signed_in)
 
     assert response.status_code == status
+    assert read == UPLOAD_LIMIT
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["declared", "streamed"])
+async def test_a_demo_session_has_its_own_limit(stream: bool) -> None:
+    reader = Reader()
+
+    async def upload(size: int, *, is_demo: bool) -> httpx.Response:
+        content = streamed(size) if stream else b"a" * size
+        return await client.post(UPLOADS, content=content, headers=bearer(token(is_demo=is_demo)))
+
+    async with client_for(guarded(reader)) as client:
+        demo_at_limit = await upload(DEMO_LIMIT, is_demo=True)
+        demo_past_limit = await upload(DEMO_LIMIT + 1, is_demo=True)
+        standard = await upload(DEMO_LIMIT + 1, is_demo=False)
+
+    assert demo_at_limit.status_code == standard.status_code == 200
+    assert demo_past_limit.status_code == 413
+    assert demo_past_limit.json() == {
+        "detail": "Too large for a demo.",
+        "error_code": "VALIDATION_ERROR",
+    }
+    assert reader.bodies == [DEMO_LIMIT, DEMO_LIMIT + 1]
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "streamed"])
+async def test_a_body_too_large_for_a_demo_is_dropped_without_waiting_for_a_slot(
+    declared: bool,
+) -> None:
+    # Read to its end like any other refusal within the route's limit, so the browser shows the
+    # answer. No slot is free here: a streamed body meets that first, a declared one does not.
+    response, read = await refused_upload(UPLOAD_LIMIT, declared=declared, is_demo=True)
+
+    assert response.status_code == (413 if declared else 429)
     assert read == UPLOAD_LIMIT
 
 
@@ -391,7 +427,8 @@ async def test_refusals_do_not_pile_up_state_on_the_configured_errors() -> None:
 
     rule = guard.rules["POST", UPLOADS]
     assert rule.large is not None
-    for error in (rule.too_large, rule.large.busy):
+    assert rule.large.demo is not None
+    for error in (rule.too_large, rule.large.busy, rule.large.demo.too_large):
         assert error.__traceback__ is None
         assert error.__context__ is None
 
@@ -443,6 +480,21 @@ async def test_the_api_caps_a_transaction_batch_at_5_mib(api: httpx.AsyncClient)
     assert response.json() == {
         "detail": "The transaction batch exceeds the maximum size of 5 MB.",
         "error_code": "VALIDATION_ERROR",
+    }
+
+
+async def test_the_api_caps_a_demo_upload_before_it_is_spooled(api: httpx.AsyncClient) -> None:
+    # Cloud Run's /tmp is memory, and anyone can open a demo session.
+    limit = 5 * MIB + 64 * KIB
+
+    response = await api.post(
+        AUDITS_PATH, content=b" " * (limit + 1), headers=bearer(token(is_demo=True))
+    )
+
+    assert response.status_code == 413
+    assert response.json() == {
+        "detail": "The file exceeds the maximum upload size of 5 MB.",
+        "error_code": "AUDIT_FILE_TOO_LARGE",
     }
 
 

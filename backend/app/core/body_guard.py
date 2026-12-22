@@ -28,12 +28,22 @@ Route = tuple[str, str]  # (method, path)
 
 
 @dataclass(frozen=True, slots=True)
+class SizeLimit:
+    max_bytes: int
+    too_large: AppError
+
+
+@dataclass(frozen=True, slots=True)
 class LargeBodies:
-    """Bodies over `from_bytes`: signed-in callers only, at most `slots` at a time."""
+    """Bodies over `from_bytes`: signed-in callers only, at most `slots` at a time.
+
+    `demo` is the lower limit of a demo session, which the access token tells apart.
+    """
 
     from_bytes: int
     slots: int
     busy: AppError
+    demo: SizeLimit | None = None
 
 
 @dataclass(frozen=True, slots=True)
