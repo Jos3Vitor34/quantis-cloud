@@ -17,6 +17,7 @@ from app.models.transaction_batch import (
     BatchRiskTier,
     TransactionAnomalyCategory,
 )
+from app.schemas.text import STORABLE
 
 MAX_BATCH_TRANSACTIONS = 1000
 BATCH_RISK_SCORE_MAX = 100.0
@@ -71,21 +72,21 @@ class HealthResponse(_StrictModel):
 
 
 class TransactionItemInput(_StrictModel):
-    transaction_id: Annotated[str, _trimmed(1, 128)]
-    timestamp: Annotated[str, _trimmed(4, 64)]
+    transaction_id: Annotated[str, _trimmed(1, 128), STORABLE]
+    timestamp: Annotated[str, _trimmed(4, 64), STORABLE]
     # Finite: NaN and the infinities would poison every batch total.
     amount: float = Field(allow_inf_nan=False)
-    counterparty: Annotated[str, _trimmed(1, 255)]
-    category: str | None = Field(
-        default=None, max_length=128, json_schema_extra=_without_null_default
-    )
-    description: str | None = Field(
-        default=None, max_length=500, json_schema_extra=_without_null_default
-    )
+    counterparty: Annotated[str, _trimmed(1, 255), STORABLE]
+    category: Annotated[
+        str | None, Field(max_length=128, json_schema_extra=_without_null_default), STORABLE
+    ] = None
+    description: Annotated[
+        str | None, Field(max_length=500, json_schema_extra=_without_null_default), STORABLE
+    ] = None
 
 
 class TransactionBatchCreateRequest(_StrictModel):
-    batch_name: Annotated[str, _trimmed(1, 255)]
+    batch_name: Annotated[str, _trimmed(1, 255), STORABLE]
     currency: str = Field(default="USD", min_length=3, max_length=8, pattern=r"^[A-Z]{3,8}$")
     sync: bool = True
     transactions: list[TransactionItemInput] = Field(

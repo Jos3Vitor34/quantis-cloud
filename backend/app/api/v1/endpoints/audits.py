@@ -33,6 +33,7 @@ from app.schemas.audit import (
     ExecutiveReportResponse,
 )
 from app.schemas.auth import ErrorResponse
+from app.schemas.text import STORABLE
 from app.services import audit_service, excel_exporter, executive_report_service
 from app.services.storage_service import StorageProvider
 from app.services.task_dispatcher import TaskDispatcher
@@ -80,7 +81,7 @@ async def create_audit_job(
     storage: Annotated[StorageProvider, Depends(get_upload_storage)],
     dispatcher: Annotated[TaskDispatcher, Depends(get_audit_task_dispatcher)],
     # Comma-separated; stored on the job for the partial-duplicate detector (US2).
-    key_columns: Annotated[str | None, Form(max_length=1000)] = None,
+    key_columns: Annotated[str | None, Form(max_length=1000), STORABLE] = None,
 ) -> AuditJob:
     job = await audit_service.create_audit_job(
         session,
