@@ -1,7 +1,7 @@
 # Quantis Cloud — Canonical Domain Specification (`specs/domain.md`)
 
 **Status**: Active | **Single Source of Truth**: Domain Entities & Business Invariants  
-**Last Updated**: 2026-12-22 (PR #41 resource limits & review follow-up — Signed Off; Constitution v2.0.0; §2.9 terminal-state immutability ruling)
+**Last Updated**: 2026-12-22 (PR #41 resource limits & review follow-up — Signed Off; Constitution v2.0.0; §2.9 terminal-state immutability ruling; §2.10 daily Vertex AI ceiling)
 
 ---
 
@@ -165,7 +165,10 @@ Represents the structured executive financial narrative synthesizing findings ac
    - `GET /api/v1/audits/{job_id}/executive-report?force=false` (default) MUST return the cached `AuditJob.executive_report` when present without invoking Vertex AI or consuming rate-limit quota.
    - Initial uncached generations and explicit `?force=true` regenerations MUST be guarded by a sliding-window IP rate limit of **10 requests/hour/IP** (`429 Too Many Requests`, `AUDIT_REPORT_RATE_LIMITED`, with `Retry-After` header).
 3. **Resilience & Deterministic Fallback**:
-   - Vertex AI calls (defaulting to `gemini-4-hydrogen` via `VERTEX_MODEL_NAME` in `GCP_LOCATION=global` with `thinking_level=LOW` and `max_output_tokens=8192`; older `flash` models keep `thinking_budget=0`, and Gemini 4 Hydrogen fixes `temperature` at `1.0` so Python reconciliation and the numeral guard enforce mathematical accuracy) enforce a `35.0s` per-attempt timeout and up to `3` attempts with exponential backoff on transient `429`/`503`/timeout errors; if `VERTEX_AI_ENABLED=false` or all retries fail, the deterministic fallback synthesizer MUST return a schema-valid `ExecutiveReport` with `is_fallback = true` and `model_name = "deterministic-fallback-v1"`.
+   - Vertex AI calls (defaulting to `gemini-4-hydrogen` via `VERTEX_MODEL_NAME` in `GCP_LOCATION=global` with `thinking_level=LOW` and `max_output_tokens=8192`; older `flash` models keep `thinking_budget=0`, and Gemini 4 Hydrogen fixes `temperature` at `1.0` so Python reconciliation and the numeral guard enforce mathematical accuracy) enforce a `35.0s` per-attempt timeout and up to `3` attempts with exponential backoff on transient `429`/`503`/timeout errors; if `VERTEX_AI_ENABLED=false` or all retries fail, the deterministic fallback synthesizer MUST return a schema-valid `ExecutiveReport` with `is_fallback = true` and `model_name = "deterministic-fallback-v1"`. Reaching the project's daily ceiling (§2.10) has the same outcome.
+4. **A Saved AI Report Outlives a Fallback (amended 2026-12-22)**:
+   - When an `AuditJob` already holds a valid cached `ExecutiveReport` with `is_fallback = false`, a generation that ends in the deterministic fallback for any reason (daily ceiling, Vertex AI outage or timeout, invalid response, numeral guard refusal) MUST NOT overwrite it or clear `export_storage_key`. The saved AI report MUST be kept and returned, including under `?force=true` and when a concurrent request saved it meanwhile. The per-IP generation is not refunded.
+   - The write of a fallback MUST therefore be conditional in the database (`is_fallback` absent or `true`). A cached fallback MAY be replaced by another fallback or by an AI report, and a cached payload that no longer validates MAY be replaced by either.
 
 ---
 
@@ -240,7 +243,7 @@ Represents an individual anomalous financial transaction entry identified within
    - All quantitative totals (`total_transactions`, `total_monetary_volume`, `total_anomalous_exposure`, `anomaly_count`) are computed deterministically in Python.
    - `batch_risk_score` MUST be strictly clamped to `[0.0, 100.0]` (`0.0` when `anomaly_count == 0`), and every `FlaggedTransactionAnomaly.confidence_score` MUST be strictly clamped to `[0.0, 1.0]`.
 2. **Vertex AI Resilience & Graceful Degradation**:
-   - Vertex AI calls (defaulting to `gemini-4-hydrogen` via `VERTEX_MODEL_NAME` in `GCP_LOCATION=global` with `thinking_level=LOW` and `max_output_tokens=8192`; older `flash` models keep `thinking_budget=0`) enforce a `35.0s` per-attempt timeout and up to `3` attempts with exponential backoff on transient `429`/`503`/`504`/timeout errors; if `VERTEX_AI_ENABLED=false` or all retries fail, the deterministic baseline assessment is persisted and returned with `evaluation_mode = 'DETERMINISTIC_FALLBACK'` and `is_fallback = true`.
+   - Vertex AI calls (defaulting to `gemini-4-hydrogen` via `VERTEX_MODEL_NAME` in `GCP_LOCATION=global` with `thinking_level=LOW` and `max_output_tokens=8192`; older `flash` models keep `thinking_budget=0`) enforce a `35.0s` per-attempt timeout and up to `3` attempts with exponential backoff on transient `429`/`503`/`504`/timeout errors; if `VERTEX_AI_ENABLED=false` or all retries fail, the deterministic baseline assessment is persisted and returned with `evaluation_mode = 'DETERMINISTIC_FALLBACK'` and `is_fallback = true`. Reaching the project's daily ceiling (§2.10) has the same outcome.
 3. **Tenant Isolation, Demo Sample Visibility & Rate Limiting**:
    - Standard users (`is_demo = false`) MAY only list or retrieve `TransactionBatchEvaluation` records where `user_id == current_user.id`.
    - Demo users (`is_demo = true`) MAY list and retrieve their own session's batch evaluations (`user_id == current_user.id`) AND the 2 preloaded sample batch evaluations (`is_sample == true`).
@@ -268,3 +271,22 @@ Serverless maintenance sweeps (`POST /api/v1/internal/maintenance/sweep`, OIDC-a
    - **Worker Transitions**: Worker completion (`_complete`) and failure (`_fail`) MUST execute conditional updates guarded on `status = 'PROCESSING'` (`AuditJob`) or `status = 'RUNNING'` (`TransactionBatchEvaluation`) with `RETURNING id`. On completion, the conditional `UPDATE ... RETURNING id` MUST execute before inserting child `Anomaly` or `FlaggedTransactionAnomaly` rows; if zero rows match (for example, the row was already recovered to `FAILED` by the maintenance sweep or deleted by expired demo-user pruning), zero child rows are persisted and the worker logs and exits cleanly.
    - **Dispatch-Failure Handlers**: `fail_undispatched_job` and `fail_undispatched_batch` (invoked when Cloud Tasks or background dispatch raises after the initial row commit, including lost-response races where Cloud Tasks created and delivered the task anyway) MUST execute conditional updates guarded on `status = 'PENDING'` (`AuditJob`) or `status = 'QUEUED'` (`TransactionBatchEvaluation`) with `RETURNING id`. If zero rows match (the worker has already claimed or completed the work, or maintenance already recovered it), the handler MUST NOT mutate the row or delete its stored upload/payload file and MUST return the persisted row as-is (with `anomalies` eagerly loaded for `TransactionBatchEvaluation`).
    - **Guarded Audit Upload Cleanup**: A worker or dispatch-failure handler MAY delete an `AuditJob`'s source upload file only when it won the transition to `FAILED`, when `_complete` lost the transition (row already `FAILED` or deleted), or when a post-failure state check confirms the row is `FAILED` or deleted. If a worker fails or is cancelled after `_complete` already committed (so `_fail` matches zero rows while the row is `COMPLETED`), or if the persisted status cannot be read, the worker MUST retain the source upload file so the `COMPLETED` job's highlighted Excel export never loses its dataset grid. For `TransactionBatchEvaluation`, the worker deletes `{batch_id}.batch.json` after evaluation (the payload is unused post-completion), while `fail_undispatched_batch` deletes it only when winning the `QUEUED -> FAILED` transition.
+
+---
+
+### 2.10 `VertexDailyUsage` (`vertex_daily_usage`)
+
+Counts the Vertex AI attempts of the whole project per UTC day, so that cost has a ceiling whatever the number of visitors, addresses or Cloud Run instances (Constitution Principle VI).
+
+| Field Name | Domain Type | DB Mapping (PostgreSQL) | Required | Default | Constraints & Description |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `usage_date` | `Date` | `DATE` | Yes | — | Primary Key. The UTC day, computed in Python. |
+| `attempts` | `Integer` | `INTEGER` | Yes | `0` | `>= 0`. Requests sent to the model that day, retries included. |
+| `created_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | First attempt of the day. |
+| `updated_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | Latest attempt of the day. |
+
+#### `VertexDailyUsage` Business Invariants
+1. **Global Daily Ceiling**: at most `VERTEX_DAILY_ATTEMPT_LIMIT` (default `30`, minimum `0`) attempts are sent to Vertex AI per UTC day, by executive reports and batch evaluations together. Every retry counts. `0` allows none and MUST NOT query the table.
+2. **Atomic Reservation**: each attempt is reserved before it is sent, by one conditional `INSERT ... ON CONFLICT DO UPDATE ... WHERE attempts < limit RETURNING attempts`, committed on its own short session before the request to the model starts.
+3. **Fail Closed**: when the reservation is refused, errors or takes longer than 5 seconds, the attempt MUST NOT be sent. The request still completes with its deterministic result and no error reaches the client.
+4. **No Spending Without a Call**: a disabled advisor (`VERTEX_AI_ENABLED = false`), a client that cannot be created, a clean batch and a cached report reserve nothing.
