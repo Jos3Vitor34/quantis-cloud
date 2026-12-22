@@ -53,12 +53,14 @@ One command, the same locally and in CI: `python -m scripts.load_test --image <a
 | `backend/scripts/load_test.py` | starts the containers, runs the phases, always cleans up |
 | `backend/scripts/load_fixtures.py` | writes the input files from a fixed seed |
 | `backend/scripts/load_report.py` | turns the k6 summaries and the container's state into the verdict |
+| `backend/scripts/load_changes.py` | tells the CI job whether a pull request needs the run |
 | `backend/load/{steady,heavy,saturation}.js`, `lib/client.js` | the k6 scenarios |
 | `backend/load/limits.json` | the phase settings k6 reads, and every target and ceiling the report judges by |
 
 The runner uses its own Docker network, its own `postgres:16-alpine` (no published port, so the
 development and test databases are never touched) and `grafana/k6:2.4.0`. It applies the migrations
-with the API image, as `cd.yml` does. It removes only the containers, network and volume it created.
+with the API image, as `cd.yml` does, and writes the input files inside that image too, so the host
+needs only Python and Docker. It removes only the containers, network and volumes it created.
 
 **API container**
 
@@ -121,7 +123,7 @@ In the saturation phase a 429 counts as **expected** only when the route, the `e
 
 | Measure | Phase | Target: warns | Ceiling: fails | Target from |
 | :--- | :--- | :--- | :--- | :--- |
-| Job status, p95 | steady, and during the 100k audit | 200 ms | 1 s | 002 SC-003 |
+| Job status, p95 | steady, and during the 100k audit (not its export, see section 6) | 200 ms | 1 s | 002 SC-003 |
 | Upload or queued batch accepted, p95 | steady | 500 ms | 2.5 s | 004 SC-003 |
 | Cached executive report (second read), p95 | steady | 150 ms | 750 ms | 003 SC-001 |
 | 100,000-row audit (`completed_at − created_at`) | heavy | 45 s | 135 s | 002 SC-002 |
@@ -230,6 +232,43 @@ the behaviour; otherwise it is reported first.
   `OOMKilled`. The results are recorded here.
 - Three passes in a row, locally and in CI, before the pull request is ready. If a p95 sits above
   half its ceiling, the number of users goes down; the ceiling does not go up.
+
+**Every blocking check, seen failing** (2026-12-22, one planted defect per run, exit status 1 each)
+
+| Planted | Reported |
+| :--- | :--- |
+| 200 MiB of memory | `OOMKilled` |
+| PostgreSQL stopped during the steady phase | 20 server errors |
+| API container killed during the steady phase | 20 dropped connections; container stopped (137); next phase skipped |
+| Production budgets of 10 uploads and 10 batches per hour | 20 unexpected responses: their 429 is not the short one |
+| Demo tier cut to 1,000 rows | 20 failed jobs |
+| 2 s to finish the 100,000-row audit | 1 lost job |
+| One finding too many expected | 20 jobs with the wrong number of findings |
+| No retry after an expected 429 | 71 starved clients |
+| A typo in a scenario | 20 errors in the scenario itself |
+| A wrong path in k6's `setup` | no summary |
+| 10 s of steady traffic instead of 60 | too few jobs and samples |
+| Ceilings of 1 ms | three measures over their ceiling |
+
+**Three complete passes**, side by side on a 24-core machine, all with exit status 0 (p95, in ms)
+
+| Measure | Target | Ceiling | Passes |
+| :--- | ---: | ---: | :--- |
+| Job status, steady | 200 | 1,000 | 14, 13, 18 |
+| Upload or queued batch accepted | 500 | 2,500 | 28, 17, 44 |
+| Cached executive report | 150 | 750 | 12, 10, 15 |
+| Job status during the 100,000-row audit | 200 | 1,000 | 120, 121, 153 |
+| 100,000-row audit | 45,000 | 135,000 | 10,054, 10,310, 10,032 |
+| 100,000-row export | 30,000 | 90,000 | 15,218, 15,320, 14,943 |
+
+Each pass finished 841 jobs and met 135 to 146 expected 429s. Peak memory was 494 to 526 MiB.
+
+**Found: polling stalls during a large export.** While the workbook is being written, status polls
+of other users sometimes wait 1 to 2.6 s. Over repeated runs their p95 went from 102 to 1,659 ms,
+and three pollers saw it as well as ten, so fewer users would not settle it. A trace showed the
+worker thread holding Python's interpreter lock for up to 0.37 s at a time; the full cause is not
+known. No spec sets a time for polls during an export, so the report shows them without a limit. A
+limit there would turn red by chance.
 
 ## Left to the builder
 

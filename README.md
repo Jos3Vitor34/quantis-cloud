@@ -40,7 +40,7 @@ Upload a ledger or a batch of payments. A deterministic Python engine finds the 
 
 ## By the numbers
 
-| 2,582 | 543 | ≥ 93% | 19 | 0 | < $10 |
+| 2,817 | 543 | ≥ 93% | 19 | 0 | < $10 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | backend tests (unit, contract, integration on real PostgreSQL) | frontend tests (Vitest + React Testing Library), plus a Playwright E2E tour | backend coverage gate in CI | API operations, each checked against an OpenAPI 3.1 contract | static cloud keys (GitHub OIDC + Workload Identity Federation) | monthly cloud budget (Cloud Run scales to zero) |
 
@@ -177,6 +177,7 @@ flowchart TD
 - **Secure sessions and tenant isolation.** Argon2id password hashing, 15-minute access JWTs, single-use rotating refresh tokens stored only as SHA-256 digests, per-IP rate limits that a spoofed `X-Forwarded-For` cannot reset, and `404` for any other tenant's data.
 - **Contract-first API.** [`specs/openapi.yaml`](specs/openapi.yaml) is the canonical OpenAPI 3.1 contract: tests check live responses against it and require the generated `/openapi.json` to match it (19 operations, one `ErrorResponse` envelope, 17 error codes).
 - **Bilingual by design, tested against real output.** The pt-BR translation of the rules engine's prose is tested against text the backend generates from the demo samples, so a wording change on the server fails the build instead of quietly showing English.
+- **Load-tested at production size.** CI runs k6 against one API container limited to 1 GiB and 1 CPU: 20 users at work, a 100,000-row audit and export, then 80 users at once. A server error, a lost job, an out-of-memory kill or a response far over its target fails the build; an intended 429 does not.
 - **Quality gates on every pull request:** `ruff`, strict `mypy` and `pytest` with a 93% coverage floor on the backend; `eslint --max-warnings 0`, strict `tsc`, Vitest and a Playwright end-to-end tour on the frontend; `gitleaks` in pre-commit.
 
 ### Tech stack
@@ -258,7 +259,13 @@ npm run build
 
 # End-to-end (from frontend/; requires API on 127.0.0.1:8000 and web on localhost:5173)
 npm run test:e2e
+
+# Load (from backend/; requires only Docker and Python 3.12; about 3 minutes)
+docker build -t quantis-api .
+python -m scripts.load_test --image quantis-api
 ```
+
+On a pull request, the load test runs only when `backend/`, `sample_data/` or `ci.yml` changed; on `main` it always runs.
 
 The backend test harness creates and drops its own `quantis_test` database per run, so avoid running two `pytest` processes concurrently. Install git hooks once per clone with `uvx pre-commit install`.
 
@@ -279,7 +286,7 @@ All routes live under `/api/v1` (**19 operations** in [`specs/openapi.yaml`](spe
 
 ```text
 .github/workflows/   ci.yml, cd.yml
-backend/             FastAPI app (app/), Alembic migrations, tests/{unit,contract,integration}, Dockerfile
+backend/             FastAPI app (app/), Alembic migrations, tests/{unit,contract,integration}, k6 scenarios (load/), Dockerfile
 frontend/            React SPA (src/), Vitest suites (tests/), Playwright E2E (e2e/), Dockerfile + nginx.conf.template
 specs/               openapi.yaml (canonical contract), domain.md, feature specs (001–006)
 sample_data/         demo_ledger_anomalies.csv, a reference ledger with known findings
