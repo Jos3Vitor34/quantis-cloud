@@ -223,15 +223,14 @@ def test_every_migration_after_0004_is_expand_only_or_annotated() -> None:
 
 
 def test_the_whole_gated_range_generates_offline_sql() -> None:
-    # The range the spec names: empty today (Feature 005 adds no migration), but it must render
-    # offline, inside the transaction Alembic wraps the DDL in.
+    # The range the spec names must render offline, inside the transaction Alembic wraps it in.
     statements = sql_statements(offline_upgrade_sql(f"{GATE_BASE_REVISION}:head"))
 
     assert statements[0] == "BEGIN"
     assert statements[-1] == "COMMIT"
 
 
-# A synthetic 0005 next to copies of the real migrations proves the gate end to end.
+# A synthetic 0005 next to copies of the real 0001 to 0004 proves the gate end to end.
 SYNTHETIC_MIGRATION = """\
 \"\"\"Synthetic migration for the safety gate tests.\"\"\"
 
@@ -259,7 +258,8 @@ def scripts_with_synthetic_migration(tmp_path: Path, body: str, annotation: str 
     (location / "versions").mkdir(parents=True)
     for name in ("env.py", "script.py.mako"):
         (location / name).write_bytes((ALEMBIC_DIR / name).read_bytes())
-    for migration in (ALEMBIC_DIR / "versions").glob("*.py"):
+    # Only up to the gate base, so the synthetic migration stays the one head.
+    for migration in (ALEMBIC_DIR / "versions").glob("000[1-4]_*.py"):
         (location / "versions" / migration.name).write_bytes(migration.read_bytes())
     (location / "versions" / "0005_synthetic.py").write_text(
         SYNTHETIC_MIGRATION.format(annotation=annotation, body=body), encoding="utf-8"
