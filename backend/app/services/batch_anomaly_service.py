@@ -1468,19 +1468,43 @@ async def create_batch_evaluation(
 async def fail_undispatched_batch(
     session: AsyncSession, batch: TransactionBatchEvaluation, storage: StorageProvider
 ) -> TransactionBatchEvaluation:
-    """The batch could not be handed to the worker: FAILED at once, and its payload removed."""
-    key = batch.storage_key
-    batch.status = "FAILED"
-    batch.error_message = DISPATCH_FAILURE_MESSAGE
-    batch.storage_key = None
-    batch.completed_at = utcnow()
+    """The batch could not be handed to the worker: FAILED at once, and its payload removed.
+
+    A batch that has left QUEUED belongs to its worker (the task was created, only its reply was
+    lost): it and its payload are left alone, and the stored row is returned with its findings.
+    """
+    won = await session.scalar(
+        update(TransactionBatchEvaluation)
+        .where(
+            TransactionBatchEvaluation.id == batch.id,
+            TransactionBatchEvaluation.status == "QUEUED",
+        )
+        .values(
+            status="FAILED",
+            error_message=DISPATCH_FAILURE_MESSAGE,
+            storage_key=None,
+            completed_at=utcnow(),
+        )
+        .returning(TransactionBatchEvaluation.id)
+        .execution_options(synchronize_session=False)
+    )
     await session.commit()
-    if key is not None:
+    if won is None:
+        logger.warning(
+            "Transaction batch %s had already started; its dispatch error is ignored", batch.id
+        )
+    else:
         try:
-            await storage.delete(key)
+            await storage.delete(batch_key(batch.id))
         except Exception:
             logger.exception("Could not delete the payload of undispatched batch %s", batch.id)
-    return batch
+    stored = await session.scalar(
+        select(TransactionBatchEvaluation)
+        .options(selectinload(TransactionBatchEvaluation.anomalies))
+        .where(TransactionBatchEvaluation.id == batch.id)
+        .execution_options(populate_existing=True)
+    )
+    return stored or batch
 
 
 async def list_batch_evaluations_for_user(

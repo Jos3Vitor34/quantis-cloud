@@ -61,16 +61,30 @@ async def fail_undispatched_job(
 
     Nothing would ever run it, so it is FAILED at once with a user-safe message instead of
     staying PENDING forever, and its upload is removed.
+
+    The dispatch can also fail after the task was created (a lost reply). A job that has left
+    PENDING therefore belongs to its worker: it and its upload are left alone, and the stored row
+    is returned as it is.
     """
-    job.status = "FAILED"
-    job.error_message = DISPATCH_FAILURE_MESSAGE
-    job.completed_at = utcnow()
+    won = await session.scalar(
+        update(AuditJob)
+        .where(AuditJob.id == job.id, AuditJob.status == "PENDING")
+        .values(status="FAILED", error_message=DISPATCH_FAILURE_MESSAGE, completed_at=utcnow())
+        .returning(AuditJob.id)
+        .execution_options(synchronize_session=False)
+    )
     await session.commit()
-    try:
-        await storage.delete(upload_key(job.id, cast(AuditFileFormat, job.file_format)))
-    except Exception:
-        logger.exception("Could not delete the upload of undispatched audit job %s", job.id)
-    return job
+    if won is None:
+        logger.warning("Audit job %s had already started; its dispatch error is ignored", job.id)
+    else:
+        try:
+            await storage.delete(upload_key(job.id, cast(AuditFileFormat, job.file_format)))
+        except Exception:
+            logger.exception("Could not delete the upload of undispatched audit job %s", job.id)
+    stored = await session.scalar(
+        select(AuditJob).where(AuditJob.id == job.id).execution_options(populate_existing=True)
+    )
+    return stored or job
 
 
 def parse_key_columns(raw: str | None) -> list[str] | None:
