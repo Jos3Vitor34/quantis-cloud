@@ -1,8 +1,8 @@
 # Load and concurrency tests — design
 
 **Date**: 2026-12-22 · **Type**: user-directed (step 2 of the 2026-12-22 audit; no `tasks.md`)
-· **Status**: reviewed by `agy` on 2026-12-22 (approved with adjustments, applied below); waiting
-for the user's approval of the four points under "After the review"
+· **Status**: approved on 2026-12-22, with `agy`'s adjustments and the four points under "After the
+review"
 
 ## Problem
 
@@ -45,7 +45,7 @@ Everything else below is the builder's proposal.
 
 ## 1. The load run
 
-One command, the same locally and in CI: `python scripts/load_test.py --image <api image>`, from
+One command, the same locally and in CI: `python -m scripts.load_test --image <api image>`, from
 `backend/`.
 
 | File | Role |
@@ -54,7 +54,7 @@ One command, the same locally and in CI: `python scripts/load_test.py --image <a
 | `backend/scripts/load_fixtures.py` | writes the input files from a fixed seed |
 | `backend/scripts/load_report.py` | turns the k6 summaries and the container's state into the verdict |
 | `backend/load/{steady,heavy,saturation}.js`, `lib/client.js` | the k6 scenarios |
-| `backend/load/limits.json` | every target and ceiling, read by k6 and by the report |
+| `backend/load/limits.json` | the phase settings k6 reads, and every target and ceiling the report judges by |
 
 The runner uses its own Docker network, its own `postgres:16-alpine` (no published port, so the
 development and test databases are never touched) and `grafana/k6:2.4.0`. It applies the migrations
@@ -93,7 +93,7 @@ Sessions for the first two phases are opened one at a time before the clock star
 wait for an Argon2id slot.
 
 The first read of a report generates it and the second comes from the cache, so the two carry
-different k6 tags and only the second counts towards the cached-report limit. The export request
+different k6 metrics and only the second counts towards the cached-report limit. The export request
 sets `timeout: "120s"`: k6 gives up after 60 s by default, before the 90 s ceiling.
 
 ## 2. Intended limits and real errors
@@ -198,9 +198,9 @@ on 2026-12-22. It is unlikely: a job must run for 30 minutes, a batch for 15.
 - `_complete` runs its `UPDATE ... RETURNING id` first, which locks the row until the commit. With
   no row back it stores no findings, logs it and returns `False`, and the worker removes the file.
   This also covers case 5, where the row is gone.
-- `agy` records the rule in `specs/domain.md` §2.9 and in the 005 spec once the user agrees.
+- The rule is in `specs/domain.md` §2.9 (item 5) and in the 005 spec (US1, scenario 8).
 
-### After the review: four points `agy` has not seen
+### After the review: four points, approved by `agy`
 
 1. **The guard alone would lose a file.** If the worker fails or is cancelled just after the result
    was committed, `_fail` now rightly changes nothing, but the worker still deletes the upload. That
