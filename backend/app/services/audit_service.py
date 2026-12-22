@@ -61,16 +61,30 @@ async def fail_undispatched_job(
 
     Nothing would ever run it, so it is FAILED at once with a user-safe message instead of
     staying PENDING forever, and its upload is removed.
+
+    The dispatch can also fail after the task was created (a lost reply). A job that has left
+    PENDING therefore belongs to its worker: it and its upload are left alone, and the stored row
+    is returned as it is.
     """
-    job.status = "FAILED"
-    job.error_message = DISPATCH_FAILURE_MESSAGE
-    job.completed_at = utcnow()
+    won = await session.scalar(
+        update(AuditJob)
+        .where(AuditJob.id == job.id, AuditJob.status == "PENDING")
+        .values(status="FAILED", error_message=DISPATCH_FAILURE_MESSAGE, completed_at=utcnow())
+        .returning(AuditJob.id)
+        .execution_options(synchronize_session=False)
+    )
     await session.commit()
-    try:
-        await storage.delete(upload_key(job.id, cast(AuditFileFormat, job.file_format)))
-    except Exception:
-        logger.exception("Could not delete the upload of undispatched audit job %s", job.id)
-    return job
+    if won is None:
+        logger.warning("Audit job %s had already started; its dispatch error is ignored", job.id)
+    else:
+        try:
+            await storage.delete(upload_key(job.id, cast(AuditFileFormat, job.file_format)))
+        except Exception:
+            logger.exception("Could not delete the upload of undispatched audit job %s", job.id)
+    stored = await session.scalar(
+        select(AuditJob).where(AuditJob.id == job.id).execution_options(populate_existing=True)
+    )
+    return stored or job
 
 
 def parse_key_columns(raw: str | None) -> list[str] | None:
@@ -271,7 +285,9 @@ async def process_audit_job(job_id: uuid.UUID, *, raise_on_claim_error: bool = F
     """Audit one PENDING job and record COMPLETED or FAILED.
 
     A COMPLETED job keeps its upload, which the feature 003 export reads again; a FAILED or
-    cancelled one has it removed.
+    cancelled one has it removed. The first terminal state wins (domain.md section 2.9): if the
+    maintenance sweep failed the job meanwhile, or its demo user was deleted, the result is
+    dropped.
 
     Idempotent: only a PENDING job is claimed, so a repeated or concurrent delivery of the same
     id does nothing. The worker slot is taken before the claim, so a queued job stays PENDING,
@@ -315,8 +331,7 @@ async def process_audit_job(job_id: uuid.UUID, *, raise_on_claim_error: bool = F
                 max_persisted_anomalies=settings.MAX_PERSISTED_ANOMALIES_PER_JOB,
             )
             del content
-            await _complete(sessions, job.id, outcome)
-            completed = True
+            completed = await _complete(sessions, job.id, outcome)
         except statistical_engine.SpreadsheetAuditError as exc:
             await _fail(sessions, job.id, str(exc))
         except FileNotFoundError:
@@ -329,7 +344,8 @@ async def process_audit_job(job_id: uuid.UUID, *, raise_on_claim_error: bool = F
             logger.exception("Audit job %s failed unexpectedly", job_id)
             await _fail(sessions, job.id, INTERNAL_FAILURE_MESSAGE)
         finally:
-            if not completed:
+            # An error can also arrive just after the result was committed, so the row decides.
+            if not completed and await _upload_is_unused(sessions, job.id):
                 try:
                     await storage.delete(job.upload_key)
                 except Exception:
@@ -372,11 +388,16 @@ async def _complete(
     sessions: async_sessionmaker[AsyncSession],
     job_id: uuid.UUID,
     outcome: statistical_engine.AuditOutcome,
-) -> None:
+) -> bool:
+    """PROCESSING -> COMPLETED with the findings; False if the job left PROCESSING meanwhile.
+
+    The conditional UPDATE comes first: it locks the row until the commit, so neither the sweep
+    nor a deletion can come between it and the findings.
+    """
     async with sessions() as session:
-        await session.execute(
+        won = await session.scalar(
             update(AuditJob)
-            .where(AuditJob.id == job_id)
+            .where(AuditJob.id == job_id, AuditJob.status == "PROCESSING")
             .values(
                 status="COMPLETED",
                 row_count=outcome.row_count,
@@ -386,7 +407,11 @@ async def _complete(
                 error_message=None,
                 completed_at=utcnow(),
             )
+            .returning(AuditJob.id)
         )
+        if won is None:
+            logger.warning("Audit job %s ended before its late result, which is dropped", job_id)
+            return False
         session.add_all(
             Anomaly(
                 audit_job_id=job_id,
@@ -401,17 +426,21 @@ async def _complete(
             for finding in outcome.anomalies
         )
         await session.commit()
+    return True
 
 
 async def _fail(
     sessions: async_sessionmaker[AsyncSession], job_id: uuid.UUID, message: str
 ) -> None:
-    """Record FAILED with a user-safe message, in a fresh session (nothing half-written)."""
+    """PROCESSING -> FAILED with a user-safe message, in a fresh session (nothing half-written).
+
+    A job that already reached a terminal state keeps it.
+    """
     try:
         async with sessions() as session:
-            await session.execute(
+            won = await session.scalar(
                 update(AuditJob)
-                .where(AuditJob.id == job_id)
+                .where(AuditJob.id == job_id, AuditJob.status == "PROCESSING")
                 .values(
                     status="FAILED",
                     error_message=message,
@@ -421,7 +450,23 @@ async def _fail(
                     anomaly_count=0,
                     metadata_summary=null(),
                 )
+                .returning(AuditJob.id)
             )
             await session.commit()
+        if won is None:
+            logger.warning("Audit job %s had already ended; its state is kept", job_id)
     except Exception:
         logger.exception("Could not mark audit job %s as failed", job_id)
+
+
+async def _upload_is_unused(sessions: async_sessionmaker[AsyncSession], job_id: uuid.UUID) -> bool:
+    """Whether the job is FAILED or gone. When in doubt the upload stays: a COMPLETED job needs
+    it for the export, and the sweep deletes the file of a job it recovers.
+    """
+    try:
+        async with sessions() as session:
+            job_status = await session.scalar(select(AuditJob.status).where(AuditJob.id == job_id))
+    except Exception:
+        logger.exception("Could not read the state of audit job %s; its upload is kept", job_id)
+        return False
+    return job_status in (None, "FAILED")

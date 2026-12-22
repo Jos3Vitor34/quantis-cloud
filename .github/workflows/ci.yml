@@ -176,3 +176,27 @@ jobs:
       - name: Show the API log
         if: failure()
         run: cat "$RUNNER_TEMP/api.log"
+
+  load:
+    name: Load (k6 against a 1 GiB API container)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge commit and its parents: enough to see what a pull request changes.
+          fetch-depth: 2
+      # Always yes on main, and whenever the change cannot be read.
+      - name: See whether this run needs the load test
+        id: changes
+        run: python3 -m scripts.load_changes
+      - name: Build the API image
+        if: steps.changes.outputs.run != 'false'
+        run: docker build --tag quantis-api-load .
+      - name: Run the load test
+        if: steps.changes.outputs.run != 'false'
+        run: python3 -m scripts.load_test --image quantis-api-load

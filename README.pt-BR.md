@@ -40,7 +40,7 @@ Envie um livro-razão ou um lote de pagamentos. Um motor determinístico em Pyth
 
 ## Em números
 
-| 2.582 | 543 | ≥ 93% | 19 | 0 | < US$ 10 |
+| 2.817 | 543 | ≥ 93% | 19 | 0 | < US$ 10 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | testes no backend (unitários, de contrato e de integração em PostgreSQL real) | testes no frontend (Vitest + React Testing Library), mais um tour E2E com Playwright | cobertura mínima do backend exigida no CI | operações da API, cada uma validada contra um contrato OpenAPI 3.1 | chaves estáticas de nuvem (GitHub OIDC + Workload Identity Federation) | orçamento mensal de nuvem (o Cloud Run escala a zero) |
 
@@ -177,6 +177,7 @@ flowchart TD
 - **Sessões seguras e isolamento entre tenants.** Hash de senhas com Argon2id, access JWTs de 15 minutos, refresh tokens de uso único com rotação e guardados só como digest SHA-256, limites por IP que um `X-Forwarded-For` falsificado não zera, e `404` para dados de outro tenant.
 - **API contract-first.** [`specs/openapi.yaml`](specs/openapi.yaml) é o contrato OpenAPI 3.1 canônico: os testes conferem as respostas reais contra ele e exigem que o `/openapi.json` gerado seja igual a ele (19 operações, um envelope `ErrorResponse`, 17 códigos de erro).
 - **Bilíngue por projeto, testado contra a saída real.** A tradução para pt-BR do texto do motor de regras é testada contra o texto que o backend gera a partir das amostras da demonstração; se o servidor mudar uma frase, o build falha em vez de mostrar inglês sem aviso.
+- **Testada sob carga no tamanho de produção.** O CI roda k6 contra um contêiner da API limitado a 1 GiB e 1 CPU: 20 usuários trabalhando, uma auditoria com exportação de 100.000 linhas e, por fim, 80 usuários ao mesmo tempo. Um erro do servidor, um job perdido, um encerramento por falta de memória ou uma resposta muito acima da meta reprova o build; um 429 intencional, não.
 - **Gates de qualidade em todo pull request:** `ruff`, `mypy` estrito e `pytest` com cobertura mínima de 93% no backend; `eslint --max-warnings 0`, `tsc` estrito, Vitest e um tour end-to-end com Playwright no frontend; `gitleaks` no pre-commit.
 
 ### Stack tecnológica
@@ -258,7 +259,13 @@ npm run build
 
 # Ponta a ponta (a partir de frontend/; requer API em 127.0.0.1:8000 e web em localhost:5173)
 npm run test:e2e
+
+# Carga (a partir de backend/; requer apenas Docker e Python 3.12; cerca de 3 minutos)
+docker build -t quantis-api .
+python -m scripts.load_test --image quantis-api
 ```
+
+Em um pull request, o teste de carga só roda quando `backend/`, `sample_data/` ou `ci.yml` mudam; na `main` ele sempre roda.
 
 O harness de testes do backend cria e remove seu próprio banco `quantis_test` a cada execução, portanto evite rodar dois processos `pytest` ao mesmo tempo. Instale os git hooks uma vez por clone com `uvx pre-commit install`.
 
@@ -279,7 +286,7 @@ Todas as rotas ficam sob `/api/v1` (**19 operações** em [`specs/openapi.yaml`]
 
 ```text
 .github/workflows/   ci.yml, cd.yml
-backend/             app FastAPI (app/), migrações Alembic, tests/{unit,contract,integration}, Dockerfile
+backend/             app FastAPI (app/), migrações Alembic, tests/{unit,contract,integration}, cenários k6 (load/), Dockerfile
 frontend/            SPA React (src/), suítes Vitest (tests/), E2E Playwright (e2e/), Dockerfile + nginx.conf.template
 specs/               openapi.yaml (contrato canônico), domain.md, especificações por feature (001–006)
 sample_data/         demo_ledger_anomalies.csv, um livro-razão de referência com achados conhecidos

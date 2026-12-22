@@ -10,16 +10,14 @@ tests need several real connections, so they commit and clean up after themselve
 import asyncio
 import hashlib
 import uuid
-from collections.abc import AsyncIterator, Awaitable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
 import pytest
-from sqlalchemy import delete, func, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.exceptions import AppError
@@ -297,38 +295,18 @@ async def test_a_demo_session_can_log_out(db_session: AsyncSession) -> None:
 # --- concurrent replay (single use under race) ------------------------------------------------
 
 
-@dataclass
-class CommittedDb:
-    """Real, independently committing connections to the test database."""
-
-    factory: async_sessionmaker[AsyncSession]
-    user_ids: list[uuid.UUID] = field(default_factory=list)
-
-    async def add_user_with_token(self, user: User) -> str:
-        # Issued on the real clock, which the races also use: a token issued at the fixed `NOW`
-        # expired 7 days later (2026-11-06 12:00 UTC), so every racer would see it as expired.
-        async with self.factory() as session:
-            token = await persist_session(session, user, issued_at=datetime.now(UTC))
-        self.user_ids.append(user.id)
-        return token
+CommittedDb = async_sessionmaker[AsyncSession]
 
 
-@pytest.fixture
-async def committed_db(test_database: str) -> AsyncIterator[CommittedDb]:
-    engine = create_async_engine(test_database, poolclass=NullPool)
-    db = CommittedDb(async_sessionmaker(engine, expire_on_commit=False))
-    try:
-        yield db
-    finally:
-        async with db.factory() as cleanup:
-            # refresh_tokens rows go with their user (ON DELETE CASCADE).
-            await cleanup.execute(delete(User).where(User.id.in_(db.user_ids)))
-            await cleanup.commit()
-        await engine.dispose()
+async def add_user_with_token(db: CommittedDb, user: User) -> str:
+    # Issued on the real clock, which the races also use: a token issued at the fixed `NOW`
+    # expired 7 days later (2026-11-06 12:00 UTC), so every racer would see it as expired.
+    async with db() as session:
+        return await persist_session(session, user, issued_at=datetime.now(UTC))
 
 
 async def tokens_of(db: CommittedDb, user: User) -> list[RefreshToken]:
-    async with db.factory() as session:
+    async with db() as session:
         rows = await session.scalars(select(RefreshToken).where(RefreshToken.user_id == user.id))
         return list(rows)
 
@@ -341,7 +319,7 @@ async def attempt(
     now: datetime,
 ) -> TokenResponse | AppError | None:
     """One request: its own session, as the endpoint dependency would give it."""
-    async with db.factory() as session:
+    async with db() as session:
         try:
             if operation == "refresh":
                 return await refresh(session, token, now=now)
@@ -356,7 +334,7 @@ async def test_concurrent_refreshes_of_one_token_succeed_exactly_once(
     racers: int, committed_db: CommittedDb
 ) -> None:
     user = standard_user()
-    token = await committed_db.add_user_with_token(user)
+    token = await add_user_with_token(committed_db, user)
     now = datetime.now(UTC)
 
     outcomes = await asyncio.gather(
@@ -377,7 +355,7 @@ async def test_simultaneous_logouts_of_one_token_all_succeed_and_revoke_it_once(
     racers: int, committed_db: CommittedDb
 ) -> None:
     user = standard_user()
-    token = await committed_db.add_user_with_token(user)
+    token = await add_user_with_token(committed_db, user)
     start = datetime.now(UTC)
     times = [start + timedelta(seconds=n) for n in range(racers)]
 
@@ -394,7 +372,7 @@ async def test_a_refresh_racing_a_logout_of_the_same_token_is_serialized(
     committed_db: CommittedDb,
 ) -> None:
     user = standard_user()
-    token = await committed_db.add_user_with_token(user)
+    token = await add_user_with_token(committed_db, user)
     now = datetime.now(UTC)
 
     refreshed, _ = await asyncio.gather(

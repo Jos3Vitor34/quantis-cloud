@@ -5,6 +5,9 @@ PostgreSQL 16 (`docker compose up -d postgres`), in a dedicated `quantis_test` d
 is created once per run. Each test gets its own NullPool engine (no cross-event-loop pooled
 connections) and an outer transaction that is always rolled back, so service code may call
 `commit()` freely without leaking rows between tests.
+
+Races need several real connections instead: `committed_db` opens sessions that really commit, and
+empties every table afterwards.
 """
 
 import asyncio
@@ -106,6 +109,23 @@ async def db_session(
             await session.close()
             await transaction.rollback()
     await engine.dispose()
+
+
+@pytest.fixture
+async def committed_db(test_database: str) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """Real, independently committing sessions on the test database, one connection each.
+
+    It has no pool, so it only suits preparing and inspecting rows, or racing service calls. For
+    the app's own pool see `live_app` in `test_concurrency.py`.
+    """
+    engine = create_async_engine(test_database, poolclass=NullPool)
+    try:
+        yield async_sessionmaker(engine, expire_on_commit=False)
+    finally:
+        async with engine.begin() as connection:
+            tables = ", ".join(table.name for table in Base.metadata.sorted_tables)
+            await connection.execute(text(f"TRUNCATE {tables}"))
+        await engine.dispose()
 
 
 @pytest.fixture

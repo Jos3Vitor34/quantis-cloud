@@ -1468,19 +1468,43 @@ async def create_batch_evaluation(
 async def fail_undispatched_batch(
     session: AsyncSession, batch: TransactionBatchEvaluation, storage: StorageProvider
 ) -> TransactionBatchEvaluation:
-    """The batch could not be handed to the worker: FAILED at once, and its payload removed."""
-    key = batch.storage_key
-    batch.status = "FAILED"
-    batch.error_message = DISPATCH_FAILURE_MESSAGE
-    batch.storage_key = None
-    batch.completed_at = utcnow()
+    """The batch could not be handed to the worker: FAILED at once, and its payload removed.
+
+    A batch that has left QUEUED belongs to its worker (the task was created, only its reply was
+    lost): it and its payload are left alone, and the stored row is returned with its findings.
+    """
+    won = await session.scalar(
+        update(TransactionBatchEvaluation)
+        .where(
+            TransactionBatchEvaluation.id == batch.id,
+            TransactionBatchEvaluation.status == "QUEUED",
+        )
+        .values(
+            status="FAILED",
+            error_message=DISPATCH_FAILURE_MESSAGE,
+            storage_key=None,
+            completed_at=utcnow(),
+        )
+        .returning(TransactionBatchEvaluation.id)
+        .execution_options(synchronize_session=False)
+    )
     await session.commit()
-    if key is not None:
+    if won is None:
+        logger.warning(
+            "Transaction batch %s had already started; its dispatch error is ignored", batch.id
+        )
+    else:
         try:
-            await storage.delete(key)
+            await storage.delete(batch_key(batch.id))
         except Exception:
             logger.exception("Could not delete the payload of undispatched batch %s", batch.id)
-    return batch
+    stored = await session.scalar(
+        select(TransactionBatchEvaluation)
+        .options(selectinload(TransactionBatchEvaluation.anomalies))
+        .where(TransactionBatchEvaluation.id == batch.id)
+        .execution_options(populate_existing=True)
+    )
+    return stored or batch
 
 
 async def list_batch_evaluations_for_user(
@@ -1541,7 +1565,8 @@ async def process_batch_evaluation(
     Idempotent: only a QUEUED batch is claimed, so a redelivery (or an unknown id) does nothing.
     The slot is taken before the claim, so a waiting batch stays QUEUED, and no connection is
     held during the evaluation. The payload is deleted once the batch is COMPLETED or FAILED. A
-    cancelled evaluation is marked FAILED and the cancellation re-raised.
+    cancelled evaluation is marked FAILED and the cancellation re-raised. The first terminal state
+    wins (domain.md section 2.9): a late result is dropped.
 
     A claim that fails (database unreachable) leaves the batch QUEUED; with
     `raise_on_claim_error` it is re-raised, so the Cloud Tasks route answers 5xx and the queue
@@ -1628,10 +1653,18 @@ async def _claim(
 async def _complete(
     sessions: async_sessionmaker[AsyncSession], batch_id: uuid.UUID, assessment: BatchAssessment
 ) -> None:
+    """RUNNING -> COMPLETED with the findings, or nothing if the batch left RUNNING meanwhile.
+
+    The conditional UPDATE comes first: it locks the row until the commit, so neither the sweep
+    nor a deletion can come between it and the findings.
+    """
     async with sessions() as session:
-        await session.execute(
+        won = await session.scalar(
             update(TransactionBatchEvaluation)
-            .where(TransactionBatchEvaluation.id == batch_id)
+            .where(
+                TransactionBatchEvaluation.id == batch_id,
+                TransactionBatchEvaluation.status == "RUNNING",
+            )
             .values(
                 status="COMPLETED",
                 **_assessment_values(assessment),
@@ -1640,7 +1673,13 @@ async def _complete(
                 completed_at=utcnow(),
                 updated_at=utcnow(),
             )
+            .returning(TransactionBatchEvaluation.id)
         )
+        if won is None:
+            logger.warning(
+                "Transaction batch %s ended before its late result, which is dropped", batch_id
+            )
+            return
         session.add_all(_findings(batch_id, assessment))
         await session.commit()
 
@@ -1648,12 +1687,18 @@ async def _complete(
 async def _fail(
     sessions: async_sessionmaker[AsyncSession], batch_id: uuid.UUID, message: str
 ) -> None:
-    """Record FAILED with a user-safe message, in a fresh session (nothing half-written)."""
+    """RUNNING -> FAILED with a user-safe message, in a fresh session (nothing half-written).
+
+    A batch that already reached a terminal state keeps it.
+    """
     try:
         async with sessions() as session:
-            await session.execute(
+            won = await session.scalar(
                 update(TransactionBatchEvaluation)
-                .where(TransactionBatchEvaluation.id == batch_id)
+                .where(
+                    TransactionBatchEvaluation.id == batch_id,
+                    TransactionBatchEvaluation.status == "RUNNING",
+                )
                 .values(
                     status="FAILED",
                     error_message=message,
@@ -1661,7 +1706,10 @@ async def _fail(
                     completed_at=utcnow(),
                     updated_at=utcnow(),
                 )
+                .returning(TransactionBatchEvaluation.id)
             )
             await session.commit()
+        if won is None:
+            logger.warning("Transaction batch %s had already ended; its state is kept", batch_id)
     except Exception:
         logger.exception("Could not mark transaction batch %s as failed", batch_id)
