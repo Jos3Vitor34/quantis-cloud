@@ -40,7 +40,7 @@ Envie um livro-razão ou um lote de pagamentos. Um motor determinístico em Pyth
 
 ## Em números
 
-| 2.817 | 543 | ≥ 93% | 19 | 0 | < US$ 10 |
+| 2.895 | 555 | ≥ 93% | 19 | 0 | < US$ 10 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | testes no backend (unitários, de contrato e de integração em PostgreSQL real) | testes no frontend (Vitest + React Testing Library), mais um tour E2E com Playwright | cobertura mínima do backend exigida no CI | operações da API, cada uma validada contra um contrato OpenAPI 3.1 | chaves estáticas de nuvem (GitHub OIDC + Workload Identity Federation) | orçamento mensal de nuvem (o Cloud Run escala a zero) |
 
@@ -175,7 +175,7 @@ flowchart TD
 - **Entrega sem chaves e sem indisponibilidade.** O GitHub Actions se autentica no Google Cloud por OIDC e Workload Identity Federation, então não existe chave de service account em lugar nenhum. Cada release roda migrações expand-only, publica uma revisão candidata com 0% do tráfego, faz um smoke check e só então move o tráfego.
 - **Jobs assíncronos que se recuperam sozinhos.** Auditorias e avaliações de lotes rodam no Cloud Tasks com tarefas nomeadas e idempotentes e callbacks verificados por OIDC; uma varredura horária do Cloud Scheduler recupera jobs travados, apaga contas de demonstração e refresh tokens expirados e limita o que as contas registradas guardam (30 dias, as 25 auditorias e os 25 lotes mais recentes de cada uma).
 - **Sessões seguras e isolamento entre tenants.** Hash de senhas com Argon2id, access JWTs de 15 minutos, refresh tokens de uso único com rotação e guardados só como digest SHA-256, limites por IP que um `X-Forwarded-For` falsificado não zera, e `404` para dados de outro tenant.
-- **API contract-first.** [`specs/openapi.yaml`](specs/openapi.yaml) é o contrato OpenAPI 3.1 canônico: os testes conferem as respostas reais contra ele e exigem que o `/openapi.json` gerado seja igual a ele (19 operações, um envelope `ErrorResponse`, 17 códigos de erro).
+- **API contract-first.** [`specs/openapi.yaml`](specs/openapi.yaml) é o contrato OpenAPI 3.1 canônico: os testes conferem as respostas reais contra ele e exigem que o `/openapi.json` gerado seja igual a ele (19 operações, um envelope `ErrorResponse`, 18 códigos de erro).
 - **Bilíngue por projeto, testado contra a saída real.** A tradução para pt-BR do texto do motor de regras é testada contra o texto que o backend gera a partir das amostras da demonstração; se o servidor mudar uma frase, o build falha em vez de mostrar inglês sem aviso.
 - **Testada sob carga no tamanho de produção.** O CI roda k6 contra um contêiner da API limitado a 1 GiB e 1 CPU: 20 usuários trabalhando, uma auditoria com exportação de 100.000 linhas e, por fim, 80 usuários ao mesmo tempo. Um erro do servidor, um job perdido, um encerramento por falta de memória ou uma resposta muito acima da meta reprova o build; um 429 intencional, não.
 - **Gates de qualidade em todo pull request:** `ruff`, `mypy` estrito e `pytest` com cobertura mínima de 93% no backend; `eslint --max-warnings 0`, `tsc` estrito, Vitest e um tour end-to-end com Playwright no frontend; `gitleaks` no pre-commit.

@@ -16,5 +16,6 @@ come on top.
 - [x] 3. The notice on the sign-up page and in the sign-up modal, in both languages; a backend test
       ties its numbers to the defaults.
 - [x] 4. Full suites, the forms at 390 px, and a sweep over a full database.
-- [ ] 5. After the deployment: the hourly sweep logs `deleted_audit_jobs` and
-      `deleted_batch_evaluations`.
+- [x] 5. After the deployment: the hourly sweep logs `deleted_audit_jobs` and
+      `deleted_batch_evaluations`. First sweep with the rule, 2026-12-22 23:00 UTC: both 0 (nothing
+      was past the bounds), and 2 expired demo users deleted.

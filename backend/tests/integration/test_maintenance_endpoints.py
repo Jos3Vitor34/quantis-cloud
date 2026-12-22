@@ -977,9 +977,19 @@ async def test_the_local_retention_comes_from_settings(
 
 
 async def test_a_second_sweep_in_a_row_finds_nothing_and_changes_nothing(
-    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    upload_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    for kind in (AUDITS, BATCHES):
+        limit(monkeypatch, **{kind.per_account: 1, kind.total: 1})
     standard = await add_user(db_session, is_demo=False, created_at=ago(days=30))
+    other = await add_user(db_session, is_demo=False, created_at=ago(days=30))
+    for kind in (AUDITS, BATCHES):
+        await kind.add(db_session, standard, created_at=ago(days=31))  # past the age
+        await kind.add(db_session, standard, created_at=ago(hours=2))  # past the account's cap
+        await kind.add(db_session, other, created_at=ago(hours=3))  # past the cap for everybody
     await add_job(
         db_session,
         user=standard,
@@ -1013,8 +1023,8 @@ async def test_a_second_sweep_in_a_row_finds_nothing_and_changes_nothing(
         "recovered_audit_jobs": 1,
         "recovered_batch_evaluations": 1,
         "deleted_demo_users": 1,
-        "deleted_audit_jobs": 0,
-        "deleted_batch_evaluations": 0,
+        "deleted_audit_jobs": 3,
+        "deleted_batch_evaluations": 3,
         "deleted_refresh_tokens": 1,
         "deleted_local_files": 1,
     }
