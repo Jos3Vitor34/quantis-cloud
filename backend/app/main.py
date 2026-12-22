@@ -20,6 +20,7 @@ from app.core.rate_limit import (
     DEMO_RATE_LIMIT_WINDOW_SECONDS,
     EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    REFRESH_RATE_LIMIT_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
 )
@@ -202,6 +203,10 @@ def create_app() -> FastAPI:
     app.state.login_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.LOGIN_RATE_LIMIT_PER_MINUTE,
         window_seconds=LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    app.state.refresh_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.REFRESH_RATE_LIMIT_PER_HOUR,
+        window_seconds=REFRESH_RATE_LIMIT_WINDOW_SECONDS,
     )
     app.state.audit_upload_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR,

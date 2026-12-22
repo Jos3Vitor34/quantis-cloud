@@ -12,6 +12,7 @@ from app.core.exceptions import AppError, ErrorCode
 DEMO_RATE_LIMIT_WINDOW_SECONDS = 3600
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600
 LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60
+REFRESH_RATE_LIMIT_WINDOW_SECONDS = 3600
 AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS = 3600
 EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS = 3600
 BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS = 3600
@@ -158,6 +159,20 @@ def enforce_login_rate_limit(request: Request) -> None:
         request.app.state.login_rate_limiter,
         error_code=ErrorCode.AUTH_RATE_LIMITED,
         detail="Too many sign-in attempts. Try again later.",
+    )
+
+
+def enforce_refresh_rate_limit(request: Request) -> None:
+    """Dependency for `POST /auth/refresh`: each renewal inserts a row that is kept for days.
+
+    `POST /auth/logout` has no limit on purpose. It inserts nothing, and the page signs out
+    whatever the server answers, so a refusal would leave a valid token behind unnoticed.
+    """
+    _enforce(
+        request,
+        request.app.state.refresh_rate_limiter,
+        error_code=ErrorCode.AUTH_RATE_LIMITED,
+        detail="Too many session renewals. Try again later.",
     )
 
 
