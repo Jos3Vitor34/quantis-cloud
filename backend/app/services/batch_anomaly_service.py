@@ -73,6 +73,7 @@ from app.services.executive_report_service import (
     TEMPERATURE,
     TOP_P,
     AdvisorUnavailableError,
+    DailyCeilingReachedError,
     ReportSlotTimeoutError,
     _finish_reason,
     _GenerativeClient,
@@ -647,7 +648,8 @@ class VertexAIBatchAdvisor:
     """Gemini enrichment with bounded exponential backoff (0.5 s, 1.0 s, ... + jitter).
 
     `VERTEX_MAX_RETRIES` attempts (3 by default) on 429/503/504 and client timeouts; any other
-    error, or an invalid reply, ends at once. Synchronous: it runs in a worker thread.
+    error, or an invalid reply, ends at once. Synchronous: it runs in a worker thread. `permit` is
+    asked before each attempt, retries included; without one, attempts are not limited (scripts).
     """
 
     def __init__(
@@ -657,8 +659,10 @@ class VertexAIBatchAdvisor:
         client_factory: Callable[[Settings], _GenerativeClient] = build_vertex_client,
         sleep: Callable[[float], object] = time.sleep,
         jitter: Callable[[], float] = default_jitter,
+        permit: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
+        self._permit = permit
         self._client_factory = client_factory
         self._sleep = sleep
         self._jitter = jitter
@@ -689,6 +693,8 @@ class VertexAIBatchAdvisor:
         )
         attempts = self._settings.VERTEX_MAX_RETRIES
         for attempt in range(1, attempts + 1):
+            if self._permit is not None and not self._permit():
+                raise DailyCeilingReachedError("No Vertex AI attempt may be made now.")
             try:
                 response = client.models.generate_content(
                     model=self.model_name, contents=prompt, config=config

@@ -267,6 +267,11 @@ class AdvisorUnavailableError(Exception):
     """Vertex AI gave no usable synthesis; the caller falls back to the deterministic report."""
 
 
+class DailyCeilingReachedError(AdvisorUnavailableError):
+    """No attempt may be made: the project's daily Vertex AI ceiling is reached, or the attempt
+    could not be counted (specs/domain.md section 2.10)."""
+
+
 class _GenerativeClient(Protocol):
     @property
     def models(self) -> Any: ...
@@ -315,7 +320,8 @@ def _finish_reason(response: types.GenerateContentResponse) -> str | None:
 class VertexAIAdvisor:
     """Gemini narrative synthesis with bounded exponential backoff (0.5 s, 1.0 s, ... + jitter).
 
-    Synchronous: it runs in a worker thread (see `get_or_generate_executive_report`).
+    Synchronous: it runs in a worker thread (see `get_or_generate_executive_report`). `permit` is
+    asked before each attempt, retries included; without one, attempts are not limited (scripts).
     """
 
     def __init__(
@@ -325,8 +331,10 @@ class VertexAIAdvisor:
         client_factory: Callable[[Settings], _GenerativeClient] = build_vertex_client,
         sleep: Callable[[float], object] = time.sleep,
         jitter: Callable[[], float] = default_jitter,
+        permit: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
+        self._permit = permit
         self._client_factory = client_factory
         self._sleep = sleep
         self._jitter = jitter
@@ -353,6 +361,8 @@ class VertexAIAdvisor:
         )
         attempts = self._settings.VERTEX_MAX_RETRIES
         for attempt in range(1, attempts + 1):
+            if self._permit is not None and not self._permit():
+                raise DailyCeilingReachedError("No Vertex AI attempt may be made now.")
             try:
                 response = client.models.generate_content(
                     model=self._settings.VERTEX_MODEL_NAME, contents=prompt, config=config
