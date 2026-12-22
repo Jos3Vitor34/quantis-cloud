@@ -19,6 +19,8 @@ COUNTERS = (
     "recovered_audit_jobs",
     "recovered_batch_evaluations",
     "deleted_demo_users",
+    "deleted_audit_jobs",
+    "deleted_batch_evaluations",
     "deleted_refresh_tokens",
     "deleted_local_files",
 )
@@ -69,6 +71,8 @@ def test_response_serializes_counts_and_a_utc_timestamp() -> None:
         "recovered_audit_jobs": 2,
         "recovered_batch_evaluations": 0,
         "deleted_demo_users": 0,
+        "deleted_audit_jobs": 0,
+        "deleted_batch_evaluations": 0,
         "deleted_refresh_tokens": 0,
         "deleted_local_files": 0,
         "executed_at": "2026-12-07T12:00:00Z",

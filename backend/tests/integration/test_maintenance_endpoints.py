@@ -5,6 +5,7 @@ import logging
 import os
 import secrets
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,8 @@ COUNTERS = (
     "recovered_audit_jobs",
     "recovered_batch_evaluations",
     "deleted_demo_users",
+    "deleted_audit_jobs",
+    "deleted_batch_evaluations",
     "deleted_refresh_tokens",
     "deleted_local_files",
 )
@@ -547,8 +550,10 @@ async def test_expired_demo_users_are_deleted_with_every_row_they_own(
     body = await sweep(client)
 
     assert body["deleted_demo_users"] == 1
-    # Cascaded rows are not refresh tokens pruned for age.
+    # Cascaded rows are neither tokens pruned for age nor standard accounts' rows.
     assert body["deleted_refresh_tokens"] == 0
+    assert body["deleted_audit_jobs"] == 0
+    assert body["deleted_batch_evaluations"] == 0
     assert await reload(db_session, User, expired.id) is None
     assert await reload(db_session, RefreshToken, token.id) is None
     assert await reload(db_session, AuditJob, job.id) is None
@@ -601,6 +606,288 @@ async def test_the_demo_retention_comes_from_settings(
 
     assert body["deleted_demo_users"] == 0
     assert await reload(db_session, User, demo.id) is not None
+
+
+# --- Standard accounts: age, then a cap per account, then a cap for all of them ----------------
+
+
+@dataclass(frozen=True)
+class Kind:
+    """The same three rules hold for audits and for batches, each with its own settings."""
+
+    model: type[AuditJob] | type[TransactionBatchEvaluation]
+    counter: str
+    per_account: str
+    total: str
+    in_flight: tuple[str, str]
+
+    async def add(
+        self,
+        session: AsyncSession,
+        user: User | None,
+        *,
+        created_at: datetime,
+        status: str = "COMPLETED",
+    ) -> uuid.UUID:
+        """A row created at `created_at` and touched just now, so that nothing recovers it."""
+        row_id = uuid.uuid4()
+        common: dict[str, Any] = {
+            "id": row_id,
+            "user_id": None if user is None else user.id,
+            "is_sample": user is None,
+            "status": status,
+            "created_at": created_at,
+            "updated_at": ago(),
+        }
+        if self.model is AuditJob:
+            session.add(
+                AuditJob(**common, filename="ledger.csv", file_format="CSV", file_size_bytes=64)
+            )
+        else:
+            session.add(
+                TransactionBatchEvaluation(**common, batch_name="Wires", total_transactions=3)
+            )
+        await session.flush()
+        return row_id
+
+    async def kept(self, session: AsyncSession) -> set[uuid.UUID]:
+        return set(await session.scalars(select(self.model.id)))
+
+
+AUDITS = Kind(
+    AuditJob,
+    "deleted_audit_jobs",
+    "MAX_AUDIT_JOBS_PER_USER",
+    "MAX_STANDARD_AUDIT_JOBS_TOTAL",
+    ("PENDING", "PROCESSING"),
+)
+BATCHES = Kind(
+    TransactionBatchEvaluation,
+    "deleted_batch_evaluations",
+    "MAX_BATCH_EVALUATIONS_PER_USER",
+    "MAX_STANDARD_BATCH_EVALUATIONS_TOTAL",
+    ("QUEUED", "RUNNING"),
+)
+each_kind = pytest.mark.parametrize("kind", [AUDITS, BATCHES], ids=["audits", "batches"])
+
+
+def limit(monkeypatch: pytest.MonkeyPatch, **settings: int) -> None:
+    for name, value in settings.items():
+        monkeypatch.setenv(name, str(value))
+    get_settings.cache_clear()
+
+
+def pruned(body: dict[str, Any]) -> dict[str, Any]:
+    return {kind.counter: body[kind.counter] for kind in (AUDITS, BATCHES)}
+
+
+def only(kind: Kind, deleted: int) -> dict[str, int]:
+    return {AUDITS.counter: 0, BATCHES.counter: 0, kind.counter: deleted}
+
+
+@each_kind
+async def test_finished_work_of_a_standard_account_is_deleted_after_30_days(
+    client: httpx.AsyncClient, db_session: AsyncSession, kind: Kind
+) -> None:
+    user = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    for status in ("COMPLETED", "FAILED"):
+        await kind.add(db_session, user, created_at=ago(days=30, minutes=1), status=status)
+    recent = await kind.add(db_session, user, created_at=ago(days=29, hours=23))
+    await db_session.commit()
+
+    body = await sweep(client)
+
+    assert pruned(body) == only(kind, 2)
+    assert await kind.kept(db_session) == {recent}
+    assert await reload(db_session, User, user.id) is not None
+
+
+async def test_the_findings_go_with_the_audit_or_batch_they_belong_to(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    user = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    job_id = await AUDITS.add(db_session, user, created_at=ago(days=31))
+    batch_id = await BATCHES.add(db_session, user, created_at=ago(days=31))
+    db_session.add(
+        Anomaly(
+            audit_job_id=job_id,
+            anomaly_type="MISSING_VALUE",
+            severity="LOW",
+            observed_value="",
+            expected_or_threshold="A value",
+        )
+    )
+    db_session.add(
+        FlaggedTransactionAnomaly(
+            batch_evaluation_id=batch_id,
+            transaction_id="TXN-001",
+            row_index=1,
+            amount=5000.0,
+            counterparty="Acme Corp",
+            transaction_timestamp="2026-11-07T09:00:00Z",
+            anomaly_category="ROUND_NUMBER_SPIKE",
+            severity="MEDIUM",
+            confidence_score=0.7,
+            explanation="A round amount well above the batch median.",
+        )
+    )
+    await db_session.commit()
+
+    body = await sweep(client)
+
+    assert pruned(body) == {AUDITS.counter: 1, BATCHES.counter: 1}
+    assert await count(db_session, Anomaly) == 0
+    assert await count(db_session, FlaggedTransactionAnomaly) == 0
+
+
+@each_kind
+async def test_the_standard_retention_comes_from_settings(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Kind,
+) -> None:
+    limit(monkeypatch, STANDARD_DATA_RETENTION_DAYS=7)
+    user = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    await kind.add(db_session, user, created_at=ago(days=8))
+    recent = await kind.add(db_session, user, created_at=ago(days=6))
+    await db_session.commit()
+
+    body = await sweep(client)
+
+    assert pruned(body) == only(kind, 1)
+    assert await kind.kept(db_session) == {recent}
+
+
+@each_kind
+async def test_each_standard_account_keeps_only_its_newest_work(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Kind,
+) -> None:
+    limit(monkeypatch, **{kind.per_account: 2})
+    busy = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    quiet = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    busy_rows = [await kind.add(db_session, busy, created_at=ago(hours=h)) for h in (1, 2, 3, 4)]
+    quiet_rows = [await kind.add(db_session, quiet, created_at=ago(days=d)) for d in (8, 9)]
+    await db_session.commit()
+
+    body = await sweep(client)
+
+    assert pruned(body) == only(kind, 2)
+    assert await kind.kept(db_session) == {*busy_rows[:2], *quiet_rows}
+
+
+@each_kind
+async def test_rows_created_at_the_same_instant_are_kept_by_id(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Kind,
+) -> None:
+    limit(monkeypatch, **{kind.per_account: 1})
+    user = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    same_instant = ago(hours=1)
+    rows = [await kind.add(db_session, user, created_at=same_instant) for _ in range(4)]
+    await db_session.commit()
+
+    await sweep(client)
+
+    assert await kind.kept(db_session) == {max(rows)}
+
+
+@each_kind
+async def test_all_standard_accounts_together_keep_only_the_newest_work(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Kind,
+) -> None:
+    limit(monkeypatch, **{kind.total: 3})
+    first = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    second = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    newest = await kind.add(db_session, first, created_at=ago(hours=1))
+    second_newest = await kind.add(db_session, second, created_at=ago(hours=2))
+    third_newest = await kind.add(db_session, first, created_at=ago(hours=3))
+    await kind.add(db_session, second, created_at=ago(hours=4))
+    await db_session.commit()
+
+    body = await sweep(client)
+
+    assert pruned(body) == only(kind, 1)
+    assert await kind.kept(db_session) == {newest, second_newest, third_newest}
+
+
+@each_kind
+async def test_what_an_earlier_rule_deletes_takes_no_place_in_a_later_one(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Kind,
+) -> None:
+    # Judged all at once, the flood's four rows would push the other account's one out of the
+    # total, although two of them go anyway.
+    limit(monkeypatch, **{kind.per_account: 2, kind.total: 3})
+    flood = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    other = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    flood_rows = [await kind.add(db_session, flood, created_at=ago(hours=h)) for h in (1, 2, 3, 4)]
+    other_row = await kind.add(db_session, other, created_at=ago(days=5))
+    await kind.add(db_session, other, created_at=ago(days=31))
+    await db_session.commit()
+
+    body = await sweep(client)
+
+    assert pruned(body) == only(kind, 3)
+    assert await kind.kept(db_session) == {*flood_rows[:2], other_row}
+
+
+@each_kind
+async def test_work_in_flight_is_neither_deleted_nor_counted(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Kind,
+) -> None:
+    limit(monkeypatch, **{kind.per_account: 1, kind.total: 1})
+    user = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    waiting, running = kind.in_flight
+    rows = {
+        await kind.add(db_session, user, created_at=ago(minutes=1), status=waiting),
+        await kind.add(db_session, user, created_at=ago(days=31), status=running),
+        await kind.add(db_session, user, created_at=ago(hours=1)),
+    }
+    await db_session.commit()
+
+    body = await sweep(client)
+
+    assert pruned(body) == only(kind, 0)
+    assert await kind.kept(db_session) == rows
+
+
+@each_kind
+async def test_samples_and_active_demo_users_are_outside_the_standard_bounds(
+    client: httpx.AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: Kind,
+) -> None:
+    limit(monkeypatch, **{kind.per_account: 1, kind.total: 1})
+    demo = await add_user(db_session, is_demo=True, created_at=ago(hours=1))
+    standard = await add_user(db_session, is_demo=False, created_at=ago(days=400))
+    rows = {
+        await kind.add(db_session, demo, created_at=ago(minutes=1)),
+        await kind.add(db_session, demo, created_at=ago(days=31)),
+        await kind.add(db_session, None, created_at=ago(minutes=1)),
+        await kind.add(db_session, None, created_at=ago(days=400)),
+        await kind.add(db_session, standard, created_at=ago(hours=5)),
+    }
+    await db_session.commit()
+
+    body = await sweep(client)
+
+    assert pruned(body) == only(kind, 0)
+    assert await kind.kept(db_session) == rows
 
 
 # --- Stale refresh tokens ----------------------------------------------------------------------
@@ -726,6 +1013,8 @@ async def test_a_second_sweep_in_a_row_finds_nothing_and_changes_nothing(
         "recovered_audit_jobs": 1,
         "recovered_batch_evaluations": 1,
         "deleted_demo_users": 1,
+        "deleted_audit_jobs": 0,
+        "deleted_batch_evaluations": 0,
         "deleted_refresh_tokens": 1,
         "deleted_local_files": 1,
     }
