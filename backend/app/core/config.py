@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     # --- Feature 003: executive reports, Excel exports, GCS and Cloud Tasks ---
     # Counts only uncached or force=true generations; cached reads are free.
     AUDIT_REPORT_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
+    # Every download counts, cached or not: storage bills the traffic either way.
+    AUDIT_EXPORT_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
     # Off: reports come from the deterministic fallback, with no Vertex AI call.
     VERTEX_AI_ENABLED: bool = False
     GCP_PROJECT_ID: str = ""
@@ -71,7 +73,9 @@ class Settings(BaseSettings):
     # Past it, reports and batches use the deterministic engine. 0 stops every call to the model.
     VERTEX_DAILY_ATTEMPT_LIMIT: int = Field(default=30, ge=0)
     GCS_UPLOAD_BUCKET: str = ""
-    GCS_SIGNED_URL_EXPIRE_SECONDS: int = Field(default=900, gt=0, le=3600)
+    # A signed URL can be downloaded any number of times until it expires. The page starts the
+    # download at once, and one that has started is not cut off.
+    GCS_SIGNED_URL_EXPIRE_SECONDS: int = Field(default=60, gt=0, le=3600)
     CLOUD_TASKS_QUEUE_PATH: str = ""
     CLOUD_TASKS_HANDLER_URL: str = ""
     CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL: str = ""

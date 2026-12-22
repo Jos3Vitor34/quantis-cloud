@@ -15,6 +15,7 @@ LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60
 REFRESH_RATE_LIMIT_WINDOW_SECONDS = 3600
 AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS = 3600
 EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS = 3600
+AUDIT_EXPORT_RATE_LIMIT_WINDOW_SECONDS = 3600
 BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS = 3600
 # Bounds memory against rotating (spoofed) client IPs: each key is a 64-char digest plus a deque.
 DEFAULT_MAX_KEYS = 10_000
@@ -203,6 +204,19 @@ def check_executive_report_rate_limit(request: Request) -> None:
 def refund_executive_report_rate_limit(request: Request) -> None:
     """Give the generation back when another request cached the report while this one waited."""
     request.app.state.executive_report_rate_limiter.refund(_client_key(request))
+
+
+def check_audit_export_rate_limit(request: Request) -> None:
+    """Called by `GET /audits/{job_id}/export` once the caller is authenticated, so the 401 that
+    makes the page renew its session costs nothing. Cached workbooks count too: what the budget
+    bounds is the traffic of the signed download URLs.
+    """
+    _enforce(
+        request,
+        request.app.state.audit_export_rate_limiter,
+        error_code=ErrorCode.AUDIT_EXPORT_RATE_LIMITED,
+        detail="Too many Excel exports. Try again later.",
+    )
 
 
 def enforce_batch_evaluation_rate_limit(request: Request) -> None:
