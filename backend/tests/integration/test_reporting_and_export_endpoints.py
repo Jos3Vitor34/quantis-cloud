@@ -796,6 +796,82 @@ async def test_model_prose_with_an_invented_figure_falls_back(
     assert (await stored_job(db_session, job_id)).executive_report == report
 
 
+def no_model_call(*_args: Any, **_kwargs: Any) -> Any:
+    raise AssertionError("the report must not be generated again")
+
+
+async def test_force_keeps_the_ai_report_of_a_shared_sample(
+    limited_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every demo visitor shares the samples: one of them must not spend the model's daily
+    # attempts, nor throw away the cached workbook, on a report that is already there.
+    token = await demo_token(limited_client)
+    first, second = await sample_ids(limited_client, token)
+    monkeypatch.setattr(
+        executive_report_service, "VertexAIAdvisor", scripted_advisor("The ledger needs a review.")
+    )
+    saved = await generated_report(limited_client, token, first)
+    assert saved["is_fallback"] is False
+    await exported(limited_client, token, first)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(executive_report_service, "generate_executive_report", no_model_call)
+        for _ in range(3):
+            assert await generated_report(limited_client, token, first, force=True) == saved
+
+    job = await stored_job(db_session, first)
+    assert job.executive_report == saved
+    assert job.export_storage_key == f"{first}.export.xlsx"
+    # Nothing was generated, so nothing was spent: one of the two generations is still left.
+    assert (await get_report(limited_client, token, second)).status_code == 200
+
+
+async def test_force_gives_a_shared_sample_its_first_ai_report(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await demo_token(client)
+    sample_id = (await sample_ids(client, token))[0]
+    assert (await generated_report(client, token, sample_id))["is_fallback"] is True
+    monkeypatch.setattr(
+        executive_report_service, "VertexAIAdvisor", scripted_advisor("The ledger needs a review.")
+    )
+
+    forced = await generated_report(client, token, sample_id, force=True)
+
+    assert (forced["is_fallback"], forced["executive_summary"]) == (
+        False,
+        "The ledger needs a review.",
+    )
+
+
+async def test_a_forced_sample_report_reuses_the_ai_report_saved_while_it_waited(
+    limited_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await demo_token(limited_client)
+    first, second = await sample_ids(limited_client, token)
+    fallback = await generated_report(limited_client, token, first)
+    by_ai = {**fallback, "is_fallback": False, "model_name": "gemini-4-hydrogen"}
+
+    @asynccontextmanager
+    async def slot_after_another_request() -> AsyncIterator[None]:
+        await db_session.execute(
+            update(AuditJob)
+            .where(AuditJob.id == uuid.UUID(first))
+            .values(executive_report=by_ai)
+            .execution_options(synchronize_session=False)
+        )
+        await db_session.commit()
+        yield
+
+    with monkeypatch.context() as patch:
+        patch.setattr(executive_report_service, "report_worker_slot", slot_after_another_request)
+        patch.setattr(executive_report_service, "generate_executive_report", no_model_call)
+        assert await generated_report(limited_client, token, first, force=True) == by_ai
+
+    # The generation it did not need was refunded.
+    assert (await get_report(limited_client, token, second)).status_code == 200
+
+
 async def test_a_report_is_generated_while_an_audit_holds_the_worker_slot(
     client: httpx.AsyncClient,
 ) -> None:
