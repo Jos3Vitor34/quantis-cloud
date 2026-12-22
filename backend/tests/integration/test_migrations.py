@@ -126,6 +126,7 @@ def _check_constraints(conn: Connection) -> dict[str, dict[str, str]]:
             "anomalies",
             "transaction_batch_evaluations",
             "flagged_transaction_anomalies",
+            "vertex_daily_usage",
         )
     }
 
@@ -155,6 +156,7 @@ def test_migration_check_constraints_match_the_models(
     assert len(migrated["anomalies"]) == 3
     assert len(migrated["transaction_batch_evaluations"]) == 9
     assert len(migrated["flagged_transaction_anomalies"]) == 4
+    assert set(migrated["vertex_daily_usage"]) == {"ck_vertex_daily_usage_attempts_non_negative"}
     assert migrated == from_models
 
 
@@ -219,7 +221,7 @@ def test_upgrade_creates_audit_jobs_and_anomalies(
 
 FEATURE_003_COLUMNS = {"executive_report", "executive_report_generated_at", "export_storage_key"}
 FEATURE_003_REVISION = "0003_exec_report_export"
-HEAD_REVISION = "0004_tx_batch_evaluations"
+HEAD_REVISION = "0005_vertex_daily_usage"
 
 
 def test_upgrade_adds_the_executive_report_and_export_columns(
@@ -339,7 +341,7 @@ def test_upgrade_creates_the_transaction_batch_tables(
 
     schema = _inspect_database(scratch_database_url, _batch_schema)
 
-    assert schema["version"] == HEAD_REVISION == "0004_tx_batch_evaluations"
+    assert schema["version"] == HEAD_REVISION
     assert schema["tables"] >= BATCH_TABLES
     assert schema["batch_pk"]["name"] == "pk_transaction_batch_evaluations"
     assert schema["flagged_pk"]["name"] == "pk_flagged_transaction_anomalies"
@@ -497,3 +499,32 @@ def test_downgrade_to_0003_drops_only_the_transaction_batch_tables(
     assert after == before
     assert after[2] == FEATURE_003_REVISION
     assert not BATCH_TABLES & after[0]
+
+
+# --- 0005 creates the daily count of Vertex AI attempts (specs/domain.md section 2.10) -----------
+
+
+def _usage_schema(conn: Connection) -> dict[str, Any]:
+    inspector: Inspector = inspect(conn)
+    return {
+        "columns": {c["name"]: c for c in inspector.get_columns("vertex_daily_usage")},
+        "pk": inspector.get_pk_constraint("vertex_daily_usage"),
+    }
+
+
+def test_upgrade_creates_the_daily_vertex_usage_table(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "head")
+
+    schema = _inspect_database(scratch_database_url, _usage_schema)
+    columns = schema["columns"]
+
+    assert set(columns) == {"usage_date", "attempts", "created_at", "updated_at"}
+    assert schema["pk"]["constrained_columns"] == ["usage_date"]
+    assert not any(column["nullable"] for column in columns.values())
+    assert columns["usage_date"]["type"].__class__.__name__ == "DATE"
+    assert columns["attempts"]["default"] == "0"
+    for name in ("created_at", "updated_at"):
+        assert columns[name]["type"].timezone is True
+        assert columns[name]["default"] == "now()"
