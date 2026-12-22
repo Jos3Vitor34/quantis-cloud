@@ -40,7 +40,7 @@ Upload a ledger or a batch of payments. A deterministic Python engine finds the 
 
 ## By the numbers
 
-| 2,817 | 543 | ≥ 93% | 19 | 0 | < $10 |
+| 2,895 | 555 | ≥ 93% | 19 | 0 | < $10 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
 | backend tests (unit, contract, integration on real PostgreSQL) | frontend tests (Vitest + React Testing Library), plus a Playwright E2E tour | backend coverage gate in CI | API operations, each checked against an OpenAPI 3.1 contract | static cloud keys (GitHub OIDC + Workload Identity Federation) | monthly cloud budget (Cloud Run scales to zero) |
 
@@ -175,7 +175,7 @@ flowchart TD
 - **Keyless, zero-downtime delivery.** GitHub Actions authenticates to Google Cloud through OIDC and Workload Identity Federation, so no service-account key exists anywhere. Each release runs expand-only database migrations, deploys a tagged candidate at 0% traffic, smoke-checks it, and only then shifts traffic.
 - **Asynchronous, self-healing jobs.** Audits and batch evaluations run on Cloud Tasks with named, idempotent tasks and OIDC-verified callbacks; an hourly Cloud Scheduler sweep recovers stalled jobs, purges expired demo accounts and refresh tokens, and bounds what registered accounts store (30 days, the 25 newest audits and batches of each).
 - **Secure sessions and tenant isolation.** Argon2id password hashing, 15-minute access JWTs, single-use rotating refresh tokens stored only as SHA-256 digests, per-IP rate limits that a spoofed `X-Forwarded-For` cannot reset, and `404` for any other tenant's data.
-- **Contract-first API.** [`specs/openapi.yaml`](specs/openapi.yaml) is the canonical OpenAPI 3.1 contract: tests check live responses against it and require the generated `/openapi.json` to match it (19 operations, one `ErrorResponse` envelope, 17 error codes).
+- **Contract-first API.** [`specs/openapi.yaml`](specs/openapi.yaml) is the canonical OpenAPI 3.1 contract: tests check live responses against it and require the generated `/openapi.json` to match it (19 operations, one `ErrorResponse` envelope, 18 error codes).
 - **Bilingual by design, tested against real output.** The pt-BR translation of the rules engine's prose is tested against text the backend generates from the demo samples, so a wording change on the server fails the build instead of quietly showing English.
 - **Load-tested at production size.** CI runs k6 against one API container limited to 1 GiB and 1 CPU: 20 users at work, a 100,000-row audit and export, then 80 users at once. A server error, a lost job, an out-of-memory kill or a response far over its target fails the build; an intended 429 does not.
 - **Quality gates on every pull request:** `ruff`, strict `mypy` and `pytest` with a 93% coverage floor on the backend; `eslint --max-warnings 0`, strict `tsc`, Vitest and a Playwright end-to-end tour on the frontend; `gitleaks` in pre-commit.
