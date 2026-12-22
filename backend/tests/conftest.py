@@ -103,6 +103,9 @@ async def db_session(
         monkeypatch.setattr(
             "app.services.batch_anomaly_service.get_sessionmaker", lambda: worker_sessions
         )
+        monkeypatch.setattr(
+            "app.services.vertex_usage_service.get_sessionmaker", lambda: worker_sessions
+        )
         try:
             yield session
         finally:

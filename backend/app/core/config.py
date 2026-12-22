@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     VERTEX_MODEL_NAME: str = "gemini-4-hydrogen"
     VERTEX_TIMEOUT_SECONDS: float = Field(default=35.0, gt=0)
     VERTEX_MAX_RETRIES: int = Field(default=3, ge=1, le=10)
+    # Attempts per UTC day for the whole project, retries included (specs/domain.md section 2.10).
+    # Past it, reports and batches use the deterministic engine. 0 stops every call to the model.
+    VERTEX_DAILY_ATTEMPT_LIMIT: int = Field(default=30, ge=0)
     GCS_UPLOAD_BUCKET: str = ""
     GCS_SIGNED_URL_EXPIRE_SECONDS: int = Field(default=900, gt=0, le=3600)
     CLOUD_TASKS_QUEUE_PATH: str = ""

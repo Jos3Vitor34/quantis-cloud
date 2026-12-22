@@ -56,6 +56,7 @@ SETTINGS_ENV_VARS = (
     "LOCAL_STORAGE_RETENTION_HOURS",
     "SYNC_BATCH_SLOT_TIMEOUT_SECONDS",
     "TRUSTED_PROXY_HOPS",
+    "VERTEX_DAILY_ATTEMPT_LIMIT",
 )
 
 
@@ -203,6 +204,18 @@ FEATURE_003_DEFAULTS: dict[str, object] = {
     "CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL": "",
     "CLOUD_TASKS_OIDC_AUDIENCE": "",
 }
+
+
+def test_the_daily_vertex_limit_is_30_and_may_be_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    # specs/domain.md section 2.10. Zero is a switch: the model is never called.
+    assert make_settings().VERTEX_DAILY_ATTEMPT_LIMIT == 30
+    assert env_example_values()["VERTEX_DAILY_ATTEMPT_LIMIT"] == "30"
+
+    monkeypatch.setenv("VERTEX_DAILY_ATTEMPT_LIMIT", "0")
+    assert make_settings().VERTEX_DAILY_ATTEMPT_LIMIT == 0
+
+    with pytest.raises(ValidationError, match="VERTEX_DAILY_ATTEMPT_LIMIT"):
+        make_settings(VERTEX_DAILY_ATTEMPT_LIMIT=-1)
 
 
 def test_feature_003_defaults_match_spec() -> None:

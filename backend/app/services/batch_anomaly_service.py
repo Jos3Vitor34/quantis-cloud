@@ -73,6 +73,7 @@ from app.services.executive_report_service import (
     TEMPERATURE,
     TOP_P,
     AdvisorUnavailableError,
+    DailyCeilingReachedError,
     ReportSlotTimeoutError,
     _finish_reason,
     _GenerativeClient,
@@ -87,6 +88,7 @@ from app.services.executive_report_service import (
 )
 from app.services.file_validator import is_formula_injection, neutralize_formula_value
 from app.services.storage_service import StorageProvider, batch_key, get_storage_provider
+from app.services.vertex_usage_service import vertex_permit
 
 logger = logging.getLogger(__name__)
 
@@ -647,7 +649,8 @@ class VertexAIBatchAdvisor:
     """Gemini enrichment with bounded exponential backoff (0.5 s, 1.0 s, ... + jitter).
 
     `VERTEX_MAX_RETRIES` attempts (3 by default) on 429/503/504 and client timeouts; any other
-    error, or an invalid reply, ends at once. Synchronous: it runs in a worker thread.
+    error, or an invalid reply, ends at once. Synchronous: it runs in a worker thread. `permit` is
+    asked before each attempt, retries included; without one, attempts are not limited (scripts).
     """
 
     def __init__(
@@ -657,8 +660,10 @@ class VertexAIBatchAdvisor:
         client_factory: Callable[[Settings], _GenerativeClient] = build_vertex_client,
         sleep: Callable[[float], object] = time.sleep,
         jitter: Callable[[], float] = default_jitter,
+        permit: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
+        self._permit = permit
         self._client_factory = client_factory
         self._sleep = sleep
         self._jitter = jitter
@@ -689,6 +694,8 @@ class VertexAIBatchAdvisor:
         )
         attempts = self._settings.VERTEX_MAX_RETRIES
         for attempt in range(1, attempts + 1):
+            if self._permit is not None and not self._permit():
+                raise DailyCeilingReachedError("No Vertex AI attempt may be made now.")
             try:
                 response = client.models.generate_content(
                     model=self.model_name, contents=prompt, config=config
@@ -1049,6 +1056,7 @@ def evaluate_batch(
     settings: Settings,
     *,
     advisor: VertexAIBatchAdvisor | None = None,
+    permit: Callable[[], bool] | None = None,
 ) -> BatchAssessment:
     """Stages A to C. Blocking (it may wait on Vertex AI): run it in a worker thread.
 
@@ -1057,7 +1065,7 @@ def evaluate_batch(
     baseline = build_deterministic_assessment(transactions, currency=currency)
     if not baseline.anomalies:
         return baseline
-    advisor = advisor if advisor is not None else VertexAIBatchAdvisor(settings)
+    advisor = advisor if advisor is not None else VertexAIBatchAdvisor(settings, permit=permit)
     if not advisor.enabled:
         return baseline
     try:
@@ -1442,6 +1450,7 @@ async def create_batch_evaluation(
                 request.currency,
                 request.transactions,
                 settings,
+                permit=vertex_permit(settings),
             )
         for name, value in _assessment_values(assessment).items():
             setattr(batch, name, value)
@@ -1603,6 +1612,7 @@ async def process_batch_evaluation(
                 claimed.currency,
                 payload.transactions,
                 settings,
+                permit=vertex_permit(settings),
             )
             await _complete(sessions, claimed.id, assessment)
         except asyncio.CancelledError:

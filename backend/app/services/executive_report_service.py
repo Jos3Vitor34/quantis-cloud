@@ -37,7 +37,7 @@ from fastapi import Request, status
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings, get_settings
@@ -72,6 +72,7 @@ from app.services.statistical_engine import (
 from app.services.statistical_engine import (
     MONETARY_TOKENS as MONETARY_TOKENS,
 )
+from app.services.vertex_usage_service import vertex_permit
 
 logger = logging.getLogger(__name__)
 
@@ -267,6 +268,11 @@ class AdvisorUnavailableError(Exception):
     """Vertex AI gave no usable synthesis; the caller falls back to the deterministic report."""
 
 
+class DailyCeilingReachedError(AdvisorUnavailableError):
+    """No attempt may be made: the project's daily Vertex AI ceiling is reached, or the attempt
+    could not be counted (specs/domain.md section 2.10)."""
+
+
 class _GenerativeClient(Protocol):
     @property
     def models(self) -> Any: ...
@@ -315,7 +321,8 @@ def _finish_reason(response: types.GenerateContentResponse) -> str | None:
 class VertexAIAdvisor:
     """Gemini narrative synthesis with bounded exponential backoff (0.5 s, 1.0 s, ... + jitter).
 
-    Synchronous: it runs in a worker thread (see `get_or_generate_executive_report`).
+    Synchronous: it runs in a worker thread (see `get_or_generate_executive_report`). `permit` is
+    asked before each attempt, retries included; without one, attempts are not limited (scripts).
     """
 
     def __init__(
@@ -325,8 +332,10 @@ class VertexAIAdvisor:
         client_factory: Callable[[Settings], _GenerativeClient] = build_vertex_client,
         sleep: Callable[[float], object] = time.sleep,
         jitter: Callable[[], float] = default_jitter,
+        permit: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
+        self._permit = permit
         self._client_factory = client_factory
         self._sleep = sleep
         self._jitter = jitter
@@ -353,6 +362,8 @@ class VertexAIAdvisor:
         )
         attempts = self._settings.VERTEX_MAX_RETRIES
         for attempt in range(1, attempts + 1):
+            if self._permit is not None and not self._permit():
+                raise DailyCeilingReachedError("No Vertex AI attempt may be made now.")
             try:
                 response = client.models.generate_content(
                     model=self._settings.VERTEX_MODEL_NAME, contents=prompt, config=config
@@ -1086,11 +1097,12 @@ def generate_executive_report(
     settings: Settings,
     *,
     advisor: VertexAIAdvisor | None = None,
+    permit: Callable[[], bool] | None = None,
     now: Callable[[], datetime] = _utcnow,
 ) -> ExecutiveReportResponse:
     """Vertex AI's reconciled synthesis, or the deterministic fallback. Blocking."""
     exposure = compute_financial_exposure(context.summary, context.findings)
-    advisor = advisor if advisor is not None else VertexAIAdvisor(settings)
+    advisor = advisor if advisor is not None else VertexAIAdvisor(settings, permit=permit)
     if advisor.enabled:
         try:
             synthesis = advisor.synthesize(build_advisor_prompt(context, exposure))
@@ -1246,9 +1258,23 @@ async def get_or_generate_executive_report(
             findings=[ReportFinding.from_anomaly(anomaly) for anomaly in anomalies],
         )
         await session.commit()
-        report = await asyncio.to_thread(generate_executive_report, context, get_settings())
+        settings = get_settings()
+        report = await asyncio.to_thread(
+            generate_executive_report, context, settings, permit=vertex_permit(settings)
+        )
+    return await _save_report(session, job_id, report)
 
-    await session.execute(
+
+async def _save_report(
+    session: AsyncSession, job_id: uuid.UUID, report: ExecutiveReportResponse
+) -> ExecutiveReportResponse:
+    """Cache `report` on the job, and return the report the job now has.
+
+    A fallback never replaces a valid AI report (specs/domain.md section 2.5): samples are shared,
+    so one visitor's regeneration during an outage would cost everybody the better report. The
+    database decides, since another request may have saved one while this fallback was written.
+    """
+    save = (
         update(AuditJob)
         .where(AuditJob.id == job_id)
         .values(
@@ -1257,6 +1283,24 @@ async def get_or_generate_executive_report(
             # The workbook's dashboard quotes the report, so a cached export is now stale.
             export_storage_key=None,
         )
+        .execution_options(synchronize_session=False)
     )
+    if report.is_fallback:
+        saved_is_fallback = func.jsonb_extract_path_text(AuditJob.executive_report, "is_fallback")
+        saved_id = await session.scalar(
+            save.where(func.coalesce(saved_is_fallback, "true") != "false").returning(AuditJob.id)
+        )
+        if saved_id is None:
+            current = await session.scalar(
+                select(AuditJob.executive_report).where(AuditJob.id == job_id).with_for_update()
+            )
+            if (kept := cached_report(current)) is not None:
+                await session.commit()
+                return kept
+            # An AI report of an older shape can no longer be served: keeping it would make every
+            # visit generate again.
+            await session.execute(save)
+    else:
+        await session.execute(save)
     await session.commit()
     return report

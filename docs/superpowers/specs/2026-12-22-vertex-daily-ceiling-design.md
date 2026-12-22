@@ -1,7 +1,7 @@
 # Daily ceiling on Vertex AI calls: design
 
-**Date**: 2026-12-22 · **Type**: user-directed (no `tasks.md`) · **Status**: proposed. Nothing is
-built yet: it needs the user's approval, and `agy`'s for the new table and the spec text.
+**Date**: 2026-12-22 · **Type**: user-directed (no `tasks.md`) · **Status**: approved by the
+user and by `agy` on 2026-12-22, with the four adjustments at the end.
 
 ## Problem
 
@@ -80,13 +80,13 @@ reaches the model, so it spends nothing.
 **If the database cannot answer**, the attempt is refused. A guard on spending must fail closed.
 
 **A saved AI report is kept.** Sample audits are shared by every demo visitor, and "regenerate"
-overwrites the saved report. Once the ceiling is reached, a forced regeneration returns the saved
-AI report instead of replacing it with the deterministic one for everybody.
+overwrites the saved report. A regeneration that falls back, for any reason, returns the saved AI
+report instead of replacing it with the deterministic one for everybody.
 
 **What the visitor sees.** Nothing new: the existing note that the AI advisor was not used. No
 change to the API contract, the frontend or the error codes.
 
-**What the operator sees.** One warning in the log for each refused attempt, with the day's limit.
+**What the operator sees.** One warning in the log for each refused attempt, with the day and its limit.
 
 ## Tests
 
@@ -98,10 +98,19 @@ change to the API contract, the frontend or the error codes.
 - A database error refuses the attempt, and the request still succeeds.
 - `VERTEX_AI_ENABLED=false` never touches the table.
 
-## For `agy`
+## `agy`'s adjustments
 
-- The table, and a new section for it in `specs/domain.md`.
-- One sentence in the resilience rules of `ExecutiveReport` (§2.5) and `TransactionBatchEvaluation`
-  (§2.7): the ceiling is one more reason to use the deterministic result.
-- Whether keeping the saved AI report should also apply when Vertex AI is down. Today a forced
-  regeneration during an outage replaces it. This design leaves that as it is.
+1. **A limit of zero.** The insert branch of the statement above ignores its `WHERE`, so a limit of
+   0 would still allow the first attempt of a day. Python refuses before the query. The setting
+   accepts 0, which makes it a switch that stops the model.
+2. **Table.** `attempts` defaults to 0 and is never negative. The table also has the usual
+   `created_at` and `updated_at`, which show when the day started and when it hit the ceiling.
+3. **Saved AI reports.** The open question is settled: they are kept on every kind of fallback, not
+   only at the ceiling. The write is conditional in the database, so a slower fallback cannot
+   replace an AI report another request saved meanwhile.
+4. **Order and failure.** The reservation commits before the model is called. It comes after the
+   "is it enabled" check and after the client is created, and outside the retry. The worker thread
+   waits at most 5 seconds for it. The ceiling and a failed reservation log different warnings.
+
+**Added by the builder**: a saved AI report that no longer fits the schema may be replaced by a
+fallback. With the condition alone, it would block the cache and every visit would generate again.
