@@ -225,6 +225,77 @@ async def test_a_large_body_needs_a_valid_access_token(
     assert reader.bodies == []
 
 
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "streamed"])
+@pytest.mark.parametrize(
+    ("size", "signed_in", "status", "read"),
+    [
+        (UPLOAD_LIMIT, False, 401, UPLOAD_LIMIT),
+        (UPLOAD_LIMIT, True, 429, UPLOAD_LIMIT),
+        (UPLOAD_LIMIT * 3, True, 413, UPLOAD_LIMIT + 50),
+    ],
+)
+async def test_a_refused_body_within_the_limit_is_read_to_its_end_and_dropped(
+    declared: bool, size: int, signed_in: bool, status: int, read: int
+) -> None:
+    # A browser still sending when the connection closes reports a network error: the SPA would
+    # neither renew an expired token (401) nor say when to retry (429).
+    sent = 0
+
+    async def body() -> AsyncIterator[bytes]:
+        nonlocal sent
+        async for piece in streamed(size):
+            sent += len(piece)
+            yield piece
+
+    headers = bearer(token()) if signed_in else {}
+    if declared:
+        headers["Content-Length"] = str(size)
+    async with client_for(guarded(Reader(), slots=0)) as client:
+        response = await client.post(UPLOADS, content=body(), headers=headers)
+
+    assert response.status_code == status
+    if status == 413:
+        assert sent <= read
+    else:
+        assert sent == read
+
+
+async def test_a_refused_body_that_goes_past_the_limit_is_not_read_further() -> None:
+    sent = 0
+
+    async def endless() -> AsyncIterator[bytes]:
+        nonlocal sent
+        while True:
+            sent += 50
+            yield b"a" * 50
+
+    async with client_for(guarded(Reader())) as client:
+        response = await client.post(UPLOADS, content=endless())
+
+    assert response.status_code == 401
+    assert sent <= UPLOAD_LIMIT + 50
+
+
+async def test_a_client_that_leaves_while_its_refused_body_is_dropped_ends_the_request() -> None:
+    messages: list[Message] = [
+        {"type": "http.request", "body": b"a" * (LARGE_FROM + 1), "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    statuses: list[int] = []
+
+    async def receive() -> Message:
+        return messages.pop(0)
+
+    async def send(message: Message) -> None:
+        statuses.append(message.get("status", 0))
+
+    scope = {"type": "http", "method": "POST", "path": UPLOADS, "headers": []}
+    await guarded(Reader())(scope, receive, send)
+
+    assert messages == []
+    assert statuses[:1] == [401]
+
+
 async def test_a_body_that_is_not_large_is_left_to_the_routes_own_checks() -> None:
     reader = Reader()
     async with client_for(guarded(reader)) as client:
