@@ -14,6 +14,8 @@ class MaintenanceSweepResponse(BaseModel):
     recovered_audit_jobs: Count
     recovered_batch_evaluations: Count
     deleted_demo_users: Count
+    deleted_audit_jobs: Count
+    deleted_batch_evaluations: Count
     deleted_refresh_tokens: Count
     deleted_local_files: Count
     executed_at: datetime
