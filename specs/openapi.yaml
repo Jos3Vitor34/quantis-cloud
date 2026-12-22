@@ -922,7 +922,9 @@ paths:
         (OIDC Bearer token verified against `CLOUD_TASKS_OIDC_AUDIENCE` and
         `CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL`). Recovers stranded `AuditJob` and
         `TransactionBatchEvaluation` records, prunes expired demo users (cascading
-        their rows) and stale `RefreshToken` records, and sweeps expired local
+        their rows), prunes terminal standard-account (`is_demo = false`) audit jobs
+        and batch evaluations by age (`30` days), per-account cap (`25`), and global
+        cap (`200`), prunes stale `RefreshToken` records, and sweeps expired local
         storage files in `ENV=local`.
       operationId: runMaintenanceSweep
       security:
@@ -2015,6 +2017,8 @@ components:
         - recovered_audit_jobs
         - recovered_batch_evaluations
         - deleted_demo_users
+        - deleted_audit_jobs
+        - deleted_batch_evaluations
         - deleted_refresh_tokens
         - deleted_local_files
         - executed_at
@@ -2032,6 +2036,14 @@ components:
           type: integer
           minimum: 0
           description: Number of expired demo users deleted (cascading their child records).
+        deleted_audit_jobs:
+          type: integer
+          minimum: 0
+          description: Number of terminal standard-account audit jobs pruned by age, per-account cap, or global cap (cascading their anomalies).
+        deleted_batch_evaluations:
+          type: integer
+          minimum: 0
+          description: Number of terminal standard-account transaction batch evaluations pruned by age, per-account cap, or global cap (cascading their flagged anomalies).
         deleted_refresh_tokens:
           type: integer
           minimum: 0

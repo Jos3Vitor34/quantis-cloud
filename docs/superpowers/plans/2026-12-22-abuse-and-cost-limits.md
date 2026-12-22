@@ -13,6 +13,6 @@ contract first where there is one, then a failing test, then the code.
 - [x] 5. nginx `server_tokens` and `Permissions-Policy`; `.gitignore`.
 - [x] 6. Full suites, the e2e tour on the built image, and both loops replayed against a live API:
       100 renewals gave 60 `200` and 40 `429`; 15 exports gave 10 and 5; signing out still worked.
-- [ ] 7. `agy` reviews the contract, `domain.md` and 003 amendments.
+- [x] 7. `agy` reviews the contract, `domain.md` and 003 amendments.
 - [x] 8. After the deployment: neither service has a `candidate-*` tag, `quantis-web` answers with
       `Permissions-Policy`, and an export downloads in production.
