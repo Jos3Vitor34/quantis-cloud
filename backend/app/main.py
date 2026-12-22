@@ -115,8 +115,9 @@ def _body_too_large(error_code: ErrorCode, detail: str) -> AppError:
 def _body_rules(settings: Settings) -> dict[tuple[str, str], BodyRule]:
     """The routes that take more than `MAX_BODY_BYTES`.
 
-    The slots keep the largest bodies an instance holds at once within its 1 GiB, next to one
-    running audit.
+    The slots keep the largest bodies an instance holds within its 1 GiB. Next to a dense audit
+    at the row and column caps (about 770 MiB) there is room for one 5 MB batch, whose JSON can
+    take 130 MiB as Python objects, or for a few 25 MB uploads.
     """
     return {
         ("POST", AUDIT_UPLOAD_PATH): BodyRule(
@@ -128,7 +129,7 @@ def _body_rules(settings: Settings) -> dict[tuple[str, str], BodyRule]:
             ),
             large=_large_bodies(
                 from_bytes=1 * _MB,
-                slots=4,
+                slots=3,
                 error_code=ErrorCode.AUDIT_RATE_LIMITED,
                 detail="Too many large uploads are in progress. Try again shortly.",
             ),
@@ -141,8 +142,9 @@ def _body_rules(settings: Settings) -> dict[tuple[str, str], BodyRule]:
                 f"{MAX_BATCH_BODY_BYTES // _MB} MB.",
             ),
             large=_large_bodies(
-                from_bytes=128 * _KB,
-                slots=3,
+                # An ordinary batch of 1,000 transactions takes about 165 KB.
+                from_bytes=256 * _KB,
+                slots=1,
                 error_code=ErrorCode.BATCH_EVALUATION_RATE_LIMITED,
                 detail="Too many large transaction batches are in progress. Try again shortly.",
             ),
