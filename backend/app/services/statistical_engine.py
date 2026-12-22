@@ -22,15 +22,12 @@ import operator
 import re
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Container, Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Any, get_args
-from xml.etree.ElementTree import iterparse
 
 import numpy as np
-from openpyxl import load_workbook
-from openpyxl.utils.cell import coordinate_to_tuple
 
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.models.audit_job import AuditFileFormat
@@ -49,6 +46,7 @@ from app.services.file_validator import (
     physical_row_cap,
     sanitize_headers,
 )
+from app.services.workbook_guard import LedgerWorkbook, WorkbookLimitError
 
 # --- Thresholds (research.md section 4) --------------------------------------------------------
 
@@ -210,6 +208,10 @@ MAX_LISTED_DUPLICATE_ROWS = 100
 
 UNREADABLE_MESSAGE = (
     "The spreadsheet could not be read. Check that it is a valid .csv or .xlsx file."
+)
+WORKBOOK_LIMIT_MESSAGE = (
+    "The workbook holds more text, formulas or formatting than can be audited. Save only the "
+    "ledger sheet as a new .xlsx or .csv file and upload that."
 )
 NO_DATA_ROWS_MESSAGE = "The spreadsheet has no data rows."
 NO_VISIBLE_SHEET_MESSAGE = "The workbook has no visible worksheet with data."
@@ -438,24 +440,48 @@ class _InertText(str):
     __slots__ = ()
 
 
-def _xlsx_text(text: str) -> str:
-    """XLSX text: `+`/`-`/`@` triggers and dangerous `=` text stay findings; other `=` is inert."""
-    if (
-        is_formula_injection(text)
-        and text.strip().startswith("=")
-        and not is_dangerous_xlsx_formula(text)
-    ):
-        return _InertText(text)
-    return text
+class _CellTexts:
+    """The text an XLSX table keeps besides its strings, equal text once.
+
+    A shared string shown by a million cells must not become a million copies, and what is kept
+    counts toward the workbook's text budget.
+    """
+
+    def __init__(self, workbook: LedgerWorkbook) -> None:
+        self._workbook = workbook
+        self._formulas: dict[str, str] = {}
+        self._inert: dict[str, _InertText] = {}
+
+    def formula(self, text: str) -> str:
+        if text not in self._formulas:
+            self._workbook.keep_text(text)
+            self._formulas[text] = text
+        return self._formulas[text]
+
+    def inert(self, text: str) -> _InertText:
+        if text not in self._inert:
+            self._workbook.keep_text(text)
+            self._inert[text] = _InertText(text)
+        return self._inert[text]
+
+    def plain(self, text: str) -> str:
+        """`+`/`-`/`@` triggers and dangerous `=` text stay findings; other `=` text is inert."""
+        if (
+            is_formula_injection(text)
+            and text.strip().startswith("=")
+            and not is_dangerous_xlsx_formula(text)
+        ):
+            return self.inert(text)
+        return text
 
 
-def _xlsx_cell(written: object, cached: object) -> object:
+def _xlsx_cell(written: object, cached: object, texts: _CellTexts) -> object:
     """One cell from the formula view (`data_only=False`) and the cached-value view.
 
     A formula cell reads as its formula text in the first view and as its saved result (None
     when the writer saved none) in the second; any other cell reads the same in both. A
     dangerous formula is kept as its text, so it becomes a FORMULA_INJECTION finding; a benign
-    one is audited as its cached result.
+    one is audited as its cached result, where "" is a missing value.
     """
     formula: str | None = None
     if isinstance(written, str):
@@ -464,13 +490,15 @@ def _xlsx_cell(written: object, cached: object) -> object:
     elif written is not None and not isinstance(written, int | float | datetime | date | time):
         formula = str(_plain_cell(written))  # array / data-table formula objects
     if formula is None:
-        return _xlsx_text(written) if isinstance(written, str) else written
+        return texts.plain(written) if isinstance(written, str) else written
     if is_dangerous_xlsx_formula(formula):
-        return formula
+        return texts.formula(formula)
     if cached is None:
-        return _InertText(formula)
+        return texts.inert(formula)
+    if cached == "":
+        return None
     plain = _plain_cell(cached)
-    return _xlsx_text(plain) if isinstance(plain, str) else plain
+    return texts.plain(plain) if isinstance(plain, str) else plain
 
 
 def _has_formula_elements(content: bytes) -> bool:
@@ -478,7 +506,7 @@ def _has_formula_elements(content: bytes) -> bool:
 
     The parts are streamed in 1 MiB chunks: a decompression, no XML parse. When the answer is
     no, the cached-value view is not read. A formula this scan missed is still read as its text
-    and classified by `_xlsx_text`, so a dangerous one is flagged either way.
+    and classified by `_CellTexts.plain`, so a dangerous one is flagged either way.
     """
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         for name in archive.namelist():
@@ -493,46 +521,8 @@ def _has_formula_elements(content: bytes) -> bool:
     return False
 
 
-def _local_name(tag: str) -> str:
-    return tag.rpartition("}")[2]
-
-
-def _empty_string_results(content: bytes, part: str) -> frozenset[tuple[int, int]]:
-    """(row, column) of the formula cells in one worksheet whose cached result is "".
-
-    Excel saves `=IF(A2>0,A2,"")` returning "" as `<c t="str"><f>...</f><v></v></c>`; openpyxl
-    reads that empty `<v>` as no cached value at all. A formula written without a result
-    (openpyxl writes `<v />` with no `t="str"`) is not matched. The part is streamed, and each
-    row is dropped from the tree once read, so memory stays flat.
-    """
-    found: set[tuple[int, int]] = set()
-    with zipfile.ZipFile(io.BytesIO(content)) as archive, archive.open(part) as stream:
-        parent = None
-        # openpyxl parses this same part with the same stdlib parser (defusedxml is not
-        # installed): ElementTree never resolves external entities, and expat >= 2.4 caps
-        # entity amplification. The upload check already capped the uncompressed size.
-        for event, element in iterparse(stream, events=("start", "end")):  # noqa: S314
-            name = _local_name(element.tag)
-            if event == "start":
-                if name == "sheetData":
-                    parent = element
-                continue
-            if name == "c" and element.get("t") == "str":
-                children = {_local_name(child.tag): child for child in element}
-                ref = element.get("r")
-                value = children.get("v")
-                if ref and "f" in children and value is not None and not value.text:
-                    try:
-                        found.add(coordinate_to_tuple(ref))
-                    except ValueError:
-                        continue  # not an A1 reference; the cell stays inert text
-            elif name == "row" and parent is not None:
-                parent.remove(element)
-    return frozenset(found)
-
-
 def _has_value_past(
-    written_row: Sequence[object], cached_row: Sequence[object], limit: int
+    written_row: Sequence[object], cached_row: Sequence[object], limit: int, texts: _CellTexts
 ) -> bool:
     """Whether a cell at 0-based position `limit` or later holds a non-blank value.
 
@@ -541,50 +531,37 @@ def _has_value_past(
     stored = itertools.compress(
         range(limit, len(written_row)), map(_IS_NOT_NONE, written_row[limit:])
     )
-    return any(not _is_blank(_xlsx_cell(written_row[i], cached_row[i])) for i in stored)
+    return any(not _is_blank(_xlsx_cell(written_row[i], cached_row[i], texts)) for i in stored)
 
 
 def _xlsx_rows(
     formulas: Iterable[Sequence[object]],
     cached: Iterable[Sequence[object]] | None,
+    texts: _CellTexts,
     *,
     max_columns: int,
-    empty_string_results: Callable[[], Container[tuple[int, int]]] | None = None,
 ) -> Iterator[list[object]]:
     """Merge the formula and cached-value views cell by cell (`cached=None`: no formulas).
 
-    Both views parse the same sheet XML, so rows and cells line up one to one. openpyxl pads a
-    row to its last stored cell, so one styled, value-less cell at XFD makes the row 16,384
-    cells wide. The cells past position `max_columns + 1` are dropped when they are all blank;
-    that one extra cell is enough for `_collect` to see a row over the column limit. A row with
-    a value further right is kept whole, and `_collect` fails the audit on it.
-
-    A benign formula without a cached value is inert text, unless `empty_string_results` (read
-    only when such a cell is met) says its cached result is "": then it is a missing value.
-    Rows are numbered from 1 as in the sheet, since openpyxl yields an empty row for each gap.
+    Both views parse the same sheet XML, so rows and cells line up one to one. A row reaches to
+    its last stored cell, so one styled, value-less cell at XFD makes the row 16,384 cells wide.
+    The cells past position `max_columns + 1` are dropped when they are all blank; that one
+    extra cell is enough for `_collect` to see a row over the column limit. A row with a value
+    further right is kept whole, and `_collect` fails the audit on it.
     """
     limit = max_columns + 1
     pairs: Iterable[tuple[Sequence[object], Sequence[object]]] = (
         ((row, row) for row in formulas) if cached is None else zip(formulas, cached, strict=True)
     )
-    for number, (written_row, cached_row) in enumerate(pairs, start=1):
+    for written_row, cached_row in pairs:
         if len(written_row) != len(cached_row):
             raise ValueError("the formula and cached-value views of a row differ in width")
-        if len(written_row) > limit and not _has_value_past(written_row, cached_row, limit):
+        if len(written_row) > limit and not _has_value_past(written_row, cached_row, limit, texts):
             written_row, cached_row = written_row[:limit], cached_row[:limit]
-        row = [
-            _xlsx_cell(written, value)
+        yield [
+            _xlsx_cell(written, value, texts)
             for written, value in zip(written_row, cached_row, strict=True)
         ]
-        if empty_string_results is not None:
-            for position, (cell, value) in enumerate(zip(row, cached_row, strict=True)):
-                if (
-                    value is None
-                    and type(cell) is _InertText
-                    and (number, position + 1) in empty_string_results()
-                ):
-                    row[position] = None
-        yield row
 
 
 def _load_xlsx(
@@ -592,63 +569,37 @@ def _load_xlsx(
 ) -> _Table:
     """The first visible worksheet that has a non-blank row.
 
-    The workbook is read in streaming mode with formulas (to find dangerous ones) and, when it
-    has any formula, a second time with the results Excel cached on save (to audit benign
-    formulas by value).
+    A sheet is read with its formulas (to find dangerous ones) and, when the workbook has any,
+    side by side with the results Excel cached on save (to audit benign formulas by value).
     """
-    workbooks = []
     try:
-        views = (False, True) if _has_formula_elements(content) else (False,)
-        for data_only in views:
-            workbooks.append(
-                load_workbook(io.BytesIO(content), read_only=True, data_only=data_only)
-            )
-    except Exception as exc:  # openpyxl raises many types (KeyError, XML and zip errors)
-        for workbook in workbooks:
-            workbook.close()
-        raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
-    formula_book = workbooks[0]
-    cached_sheets: Sequence[Any] = (
-        workbooks[1].worksheets if len(workbooks) == 2 else [None] * len(formula_book.worksheets)
-    )
-    try:
-        for sheet, cached_sheet in zip(formula_book.worksheets, cached_sheets, strict=True):
-            if sheet.sheet_state != "visible":
-                continue
-            # The declared <dimension> may be stale (rows past it would be dropped) or huge
-            # (every row would be padded to it); read the cells that actually exist instead.
-            sheet.reset_dimensions()
-            cached_rows = None
-            empty_string_results = None
-            if cached_sheet is not None:
-                cached_sheet.reset_dimensions()
-                cached_rows = cached_sheet.iter_rows(values_only=True)
-                empty_string_results = functools.cache(
-                    functools.partial(_empty_string_results, content, sheet._worksheet_path)
+        has_formulas = _has_formula_elements(content)
+        with LedgerWorkbook(content) as workbook:
+            texts = _CellTexts(workbook)
+            for sheet in workbook.sheets:
+                if not sheet.visible:
+                    continue
+                table = _collect(
+                    _xlsx_rows(
+                        workbook.rows(sheet, cached=False),
+                        workbook.rows(sheet, cached=True) if has_formulas else None,
+                        texts,
+                        max_columns=max_columns,
+                    ),
+                    sheet.title,
+                    max_rows=max_rows,
+                    max_columns=max_columns,
+                    max_physical_rows=max_physical_rows,
+                    is_demo=is_demo,
                 )
-            rows = _xlsx_rows(
-                sheet.iter_rows(values_only=True),
-                cached_rows,
-                max_columns=max_columns,
-                empty_string_results=empty_string_results,
-            )
-            table = _collect(
-                rows,
-                sheet.title,
-                max_rows=max_rows,
-                max_columns=max_columns,
-                max_physical_rows=max_physical_rows,
-                is_demo=is_demo,
-            )
-            if table is not None:
-                return table
+                if table is not None:
+                    return table
     except SpreadsheetAuditError:
         raise
-    except Exception as exc:
+    except WorkbookLimitError as exc:
+        raise SpreadsheetAuditError(WORKBOOK_LIMIT_MESSAGE) from exc
+    except Exception as exc:  # openpyxl raises many types (KeyError, XML and zip errors)
         raise SpreadsheetAuditError(UNREADABLE_MESSAGE) from exc
-    finally:
-        for workbook in workbooks:
-            workbook.close()
     raise SpreadsheetAuditError(NO_VISIBLE_SHEET_MESSAGE)
 
 
@@ -708,10 +659,15 @@ def _is_formula(cell: object) -> bool:
     return isinstance(cell, str) and not isinstance(cell, _InertText) and is_formula_injection(cell)
 
 
-def _normalized(cell: object) -> object:
-    """Comparison key for duplicates and unique counts (text is compared trimmed)."""
+def _normalized(cell: object, trimmed: dict[str, str]) -> object:
+    """Comparison key for duplicates and unique counts (text is compared trimmed).
+
+    `trimmed` holds one copy per distinct text that trimming changed: a long padded string can
+    be shown by every row of an XLSX file.
+    """
     if isinstance(cell, str):
-        return cell.strip()
+        text = cell.strip()
+        return text if text is cell else trimmed.setdefault(text, text)
     if isinstance(cell, bool):
         return ("bool", cell)  # keep TRUE apart from 1
     if isinstance(cell, int | float):
@@ -780,18 +736,22 @@ def _infer_type(values: list[object], non_null_count: int) -> ColumnInferredType
     return "CATEGORICAL"
 
 
-def _build_column(table: _Table, index: int, name: str) -> _Column:
+def _build_column(
+    table: _Table, normalized_rows: list[tuple[object, ...]], index: int, name: str
+) -> _Column:
     """Formula-first: formula cells are excluded before typing and numeric coercion."""
     values: list[object] = []
     value_rows: list[int] = []
     unique: set[object] = set()
     missing = formulas = 0
-    for row_index, row in enumerate(table.rows, start=1):
+    for row_index, (row, normalized) in enumerate(
+        zip(table.rows, normalized_rows, strict=True), start=1
+    ):
         cell = row[index]
         if _is_missing(cell):
             missing += 1
             continue
-        unique.add(_normalized(cell))
+        unique.add(normalized[index])
         if _is_formula(cell):
             formulas += 1
         else:
@@ -1269,7 +1229,11 @@ def audit_spreadsheet(
     )
     headers = sanitize_headers(table.raw_headers)
     row_count = len(table.rows)
-    columns = [_build_column(table, index, name) for index, name in enumerate(headers)]
+    trimmed: dict[str, str] = {}
+    normalized_rows = [tuple(_normalized(cell, trimmed) for cell in row) for row in table.rows]
+    columns = [
+        _build_column(table, normalized_rows, index, name) for index, name in enumerate(headers)
+    ]
     numeric = [column for column in columns if column.inferred_type == "NUMERIC"]
 
     benford_analyses: list[BenfordColumnAnalysis] = []
@@ -1280,7 +1244,6 @@ def audit_spreadsheet(
         if violation is not None:
             benford_findings.append(violation)
 
-    normalized_rows = [tuple(_normalized(cell) for cell in row) for row in table.rows]
     keys = _resolve_key_columns(key_columns, columns)
     if not 1 <= len(keys) < len(columns):
         keys = []

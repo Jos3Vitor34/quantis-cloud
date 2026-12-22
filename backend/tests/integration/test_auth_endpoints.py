@@ -442,6 +442,18 @@ async def test_every_login_issues_a_fresh_refresh_token(
     assert await count_rows(db_session, RefreshToken) == 2
 
 
+@pytest.mark.parametrize("path", [LOGIN_PATH, REGISTER_PATH])
+async def test_a_nul_character_in_the_email_is_a_422(client: httpx.AsyncClient, path: str) -> None:
+    # PostgreSQL cannot compare it, so the login lookup used to surface as a 500.
+    response = await client.post(path, json={"email": "a\x00b@quantis.io", "password": PASSWORD})
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "body.email: Invalid value.",
+        "error_code": "VALIDATION_ERROR",
+    }
+
+
 async def test_login_failures_are_indistinguishable(client: httpx.AsyncClient) -> None:
     await register(client)
     demo = (await client.post(DEMO_PATH)).json()["user"]

@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field
 
 from app.core.exceptions import ErrorCode
+from app.schemas.text import STORABLE
 from app.schemas.user import UserResponse
 
 # ErrorCode lives in app.core.exceptions; re-exported so existing schema imports keep working.
@@ -35,6 +36,7 @@ LoginEmail = Annotated[
     # `pattern` but leaves it out of the generated JSON schema, which has to match openapi.yaml.
     Field(max_length=EMAIL_MAX_LENGTH, pattern=LENIENT_EMAIL_PATTERN),
     BeforeValidator(_normalize_email),
+    STORABLE,
 ]
 
 

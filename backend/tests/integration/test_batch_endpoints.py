@@ -816,3 +816,33 @@ async def test_a_sync_batch_waits_up_to_the_configured_timeout(
     await releaser
 
     assert response.status_code == 201, response.text
+
+
+# --- Values PostgreSQL cannot store -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["batch_name", "transaction_id", "timestamp", "counterparty", "category", "description"],
+)
+async def test_a_nul_character_in_a_batch_is_a_validation_error(
+    client: httpx.AsyncClient, db_session: AsyncSession, field: str
+) -> None:
+    # It used to surface as a 500, for a transaction only once it was flagged and stored.
+    headers = await demo_headers(client)
+    value = "2026-10\x00-20"
+    if field == "batch_name":
+        body, location = batch_request(batch_name=value), "body.batch_name"
+    else:
+        body = batch_request(transactions=[transaction(1, 1000.0, **{field: value})])
+        location = f"body.transactions.0.{field}"
+
+    response = await client.post(BATCHES_PATH, headers=headers, json=body)
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": f"{location}: Invalid value.",
+        "error_code": "VALIDATION_ERROR",
+    }
+    stored = select(func.count()).select_from(TransactionBatchEvaluation)
+    assert await db_session.scalar(stored) == 0

@@ -10,7 +10,7 @@ import asyncio
 import logging
 import uuid
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import cast
@@ -222,16 +222,18 @@ async def get_audit_report_for_user(
     if severity is not None:
         filters.append(Anomaly.severity == severity)
 
-    total = await session.scalar(select(func.count()).select_from(Anomaly).where(*filters))
-    page = await session.scalars(
-        select(Anomaly).where(*filters).order_by(*REPORT_ORDER).limit(limit).offset(offset)
-    )
+    total = await session.scalar(select(func.count()).select_from(Anomaly).where(*filters)) or 0
+    page: Sequence[Anomaly] = []
+    # Past the last finding the page is empty; an offset beyond BIGINT would be a query error.
+    if offset < total:
+        query = select(Anomaly).where(*filters).order_by(*REPORT_ORDER)
+        page = (await session.scalars(query.limit(limit).offset(offset))).all()
     summary = job.metadata_summary
     return AuditReportResponse(
         job=AuditJobResponse.model_validate(job),
         metadata_summary=None if summary is None else AuditMetadataSummary.model_validate(summary),
         anomalies=[AnomalyResponse.model_validate(anomaly) for anomaly in page],
-        total_anomalies=total or 0,
+        total_anomalies=total,
         limit=limit,
         offset=offset,
     )

@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.models.anomaly import AnomalySeverity
 from app.models.transaction_batch import (
@@ -17,8 +17,11 @@ from app.models.transaction_batch import (
     BatchRiskTier,
     TransactionAnomalyCategory,
 )
+from app.schemas.text import STORABLE
 
 MAX_BATCH_TRANSACTIONS = 1000
+# Keys one request object may have; the largest one defines six.
+MAX_REQUEST_OBJECT_KEYS = 50
 BATCH_RISK_SCORE_MAX = 100.0
 CONFIDENCE_SCORE_MAX = 1.0
 
@@ -70,22 +73,32 @@ class HealthResponse(_StrictModel):
     version: str = "0.1.0"
 
 
-class TransactionItemInput(_StrictModel):
-    transaction_id: Annotated[str, _trimmed(1, 128)]
-    timestamp: Annotated[str, _trimmed(4, 64)]
+class _RequestModel(_StrictModel):
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_a_flood_of_keys(cls, data: Any) -> Any:
+        # Pydantic reports every unknown key, at about 1 KB each.
+        if isinstance(data, dict) and len(data) > MAX_REQUEST_OBJECT_KEYS:
+            raise ValueError("too many keys")
+        return data
+
+
+class TransactionItemInput(_RequestModel):
+    transaction_id: Annotated[str, _trimmed(1, 128), STORABLE]
+    timestamp: Annotated[str, _trimmed(4, 64), STORABLE]
     # Finite: NaN and the infinities would poison every batch total.
     amount: float = Field(allow_inf_nan=False)
-    counterparty: Annotated[str, _trimmed(1, 255)]
-    category: str | None = Field(
-        default=None, max_length=128, json_schema_extra=_without_null_default
-    )
-    description: str | None = Field(
-        default=None, max_length=500, json_schema_extra=_without_null_default
-    )
+    counterparty: Annotated[str, _trimmed(1, 255), STORABLE]
+    category: Annotated[
+        str | None, Field(max_length=128, json_schema_extra=_without_null_default), STORABLE
+    ] = None
+    description: Annotated[
+        str | None, Field(max_length=500, json_schema_extra=_without_null_default), STORABLE
+    ] = None
 
 
-class TransactionBatchCreateRequest(_StrictModel):
-    batch_name: Annotated[str, _trimmed(1, 255)]
+class TransactionBatchCreateRequest(_RequestModel):
+    batch_name: Annotated[str, _trimmed(1, 255), STORABLE]
     currency: str = Field(default="USD", min_length=3, max_length=8, pattern=r"^[A-Z]{3,8}$")
     sync: bool = True
     transactions: list[TransactionItemInput] = Field(
