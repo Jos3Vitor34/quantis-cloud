@@ -7,9 +7,10 @@ otherwise:
 
 - a body past its route's `max_bytes` is refused with that route's 413;
 - on the routes that accept them, a *large* body is read only for a caller with a valid access
-  token, and only while one of a few slots is free.
+  token, up to a lower limit for a demo session, and only while one of a few slots is free.
 
-The exact per-tier upload check (5 MB demo / 25 MB standard) still happens in `file_validator`.
+The limits leave room for the multipart overhead; the exact per-tier upload check (5 MB demo /
+25 MB standard) still happens in `file_validator`.
 """
 
 from collections import Counter
@@ -22,18 +23,28 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.exceptions import AppError
-from app.core.security import authenticate_access_token
+from app.core.security import AccessTokenClaims, authenticate_access_token
 
 Route = tuple[str, str]  # (method, path)
 
 
 @dataclass(frozen=True, slots=True)
+class SizeLimit:
+    max_bytes: int
+    too_large: AppError
+
+
+@dataclass(frozen=True, slots=True)
 class LargeBodies:
-    """Bodies over `from_bytes`: signed-in callers only, at most `slots` at a time."""
+    """Bodies over `from_bytes`: signed-in callers only, at most `slots` at a time.
+
+    `demo` is the lower limit of a demo session, which the access token tells apart.
+    """
 
     from_bytes: int
     slots: int
     busy: AppError
+    demo: SizeLimit | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +78,7 @@ class RequestBodyGuard:
         complete = False
         holds_slot = False
         answering = False
+        caller: AccessTokenClaims | None = None
         refusal: AppError | None = None
 
         def refusal_for(size: int) -> AppError | None:
@@ -74,20 +86,26 @@ class RequestBodyGuard:
 
             Returned, not raised: raising a rule's shared error would grow its traceback.
             """
-            nonlocal holds_slot
+            nonlocal caller, holds_slot
             if size > rule.max_bytes:
                 return rule.too_large
-            if rule.large is None or holds_slot or size <= rule.large.from_bytes:
+            large = rule.large
+            if large is None or size <= large.from_bytes:
                 return None
-            scheme, token = get_authorization_scheme_param(headers.get("authorization"))
-            try:
-                authenticate_access_token(token if scheme.lower() == "bearer" else None)
-            except AppError as error:
-                return error
-            if self._large_in_flight[route] >= rule.large.slots:
-                return rule.large.busy
-            self._large_in_flight[route] += 1
-            holds_slot = True
+            if caller is None:
+                scheme, token = get_authorization_scheme_param(headers.get("authorization"))
+                bearer = token if scheme.lower() == "bearer" else None
+                try:
+                    caller = authenticate_access_token(bearer)
+                except AppError as error:
+                    return error
+            if caller.is_demo and large.demo is not None and size > large.demo.max_bytes:
+                return large.demo.too_large
+            if not holds_slot:
+                if self._large_in_flight[route] >= large.slots:
+                    return large.busy
+                self._large_in_flight[route] += 1
+                holds_slot = True
             return None
 
         async def guarded_receive() -> Message:

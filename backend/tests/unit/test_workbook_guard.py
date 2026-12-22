@@ -13,6 +13,7 @@ import pytest
 
 from app.services import workbook_guard
 from app.services.statistical_engine import (
+    UNREADABLE_MESSAGE,
     WORKBOOK_LIMIT_MESSAGE,
     AuditOutcome,
     SpreadsheetAuditError,
@@ -83,10 +84,10 @@ def audit(content: bytes, *, max_columns: int = 100) -> AuditOutcome:
     )
 
 
-def assert_refused(content: bytes) -> None:
+def assert_refused(content: bytes, message: str = WORKBOOK_LIMIT_MESSAGE) -> None:
     with pytest.raises(SpreadsheetAuditError) as caught:
         audit(content)
-    assert str(caught.value) == WORKBOOK_LIMIT_MESSAGE
+    assert str(caught.value) == message
 
 
 @pytest.fixture
@@ -188,6 +189,48 @@ def test_xml_kept_by_different_parts_adds_up(limit: Callable[[str, int], None]) 
     assert audit(workbook(styles=styles)).row_count == 2
     assert audit(workbook(after="<x/>" * 600)).row_count == 2
     assert_refused(workbook(styles=styles, after="<x/>" * 600))
+
+
+def test_xml_held_by_both_views_of_a_sheet_adds_up(limit: Callable[[str, int], None]) -> None:
+    # With formulas the sheet is read twice side by side, so what precedes the rows is held twice.
+    limit("MAX_KEPT_NODES", 1_000)
+    formula = f"{ROWS}<row><c><f>1+1</f><v>2</v></c></row>"
+
+    assert audit(workbook(before="<x/>" * 600)).row_count == 2
+    assert audit(workbook(formula, before="<x/>" * 400)).row_count == 3
+    assert_refused(workbook(formula, before="<x/>" * 600))
+
+
+def test_xml_after_the_rows_is_held_by_one_view_at_a_time(
+    limit: Callable[[str, int], None],
+) -> None:
+    # Merged cells, hyperlinks and validations live there: formulas must not halve their limit.
+    # Both views see the 16 KiB chunk that ends the rows, at most 4,096 of these nodes.
+    limit("MAX_KEPT_NODES", 30_000)
+    formula = f"{ROWS}<row><c><f>1+1</f><v>2</v></c></row>"
+
+    assert audit(workbook(formula, after="<x/>" * 25_000)).row_count == 3
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        lambda xml: workbook(after=xml),
+        lambda xml: workbook(strings=f"{STRINGS}<si/>{xml}"),
+        lambda xml: workbook(styles=f"{STYLES}{xml}"),
+    ],
+    ids=["sheet", "shared-strings", "styles"],
+)
+def test_xml_the_parser_puts_off_to_the_end_of_the_part_is_limited(
+    limit: Callable[[str, int], None], part: Callable[[str], bytes]
+) -> None:
+    # After a long token expat waits for more input before it parses on, and only the end of the
+    # document makes it catch up. ElementTree builds all of that at once.
+    limit("MAX_KEPT_NODES", 1_000)
+    long_token = f'<x a="{"a" * 200_000}"/>'
+
+    assert audit(part(f"{long_token}{'<x/>' * 900}")).row_count == 2
+    assert_refused(part(f"{long_token}{'<x/>' * 5_000}"))
 
 
 def test_rows_do_not_count_as_kept_xml(limit: Callable[[str, int], None]) -> None:
@@ -379,6 +422,48 @@ def test_the_text_shared_formulas_expand_to_is_limited(limit: Callable[[str, int
 
     assert audit(workbook(ROWS + shared_formula(0, "1" * 99, 80))).row_count == 83
     assert_refused(workbook(ROWS + shared_formula(0, "1" * 99, 120)))
+
+
+# --- Cells and rows out of order ----------------------------------------------------------------
+
+HEADER = '<row r="1"><c r="A1" t="str"><v>vendor</v></c><c r="B1" t="str"><v>amount</v></c></row>'
+DANGEROUS = '<f>HYPERLINK("http://evil.test")</f><v>1</v>'
+
+
+def test_cells_written_out_of_order_are_all_audited() -> None:
+    row = f'<row r="2"><c r="B2">{DANGEROUS}</c><c r="A2" t="str"><v>Acme</v></c></row>'
+
+    outcome = audit(workbook(HEADER + row))
+
+    assert (outcome.row_count, outcome.column_count) == (1, 2)
+    assert [
+        (finding.anomaly_type, finding.row_index, finding.column_name)
+        for finding in outcome.anomalies
+    ] == [("FORMULA_INJECTION", 1, "amount")]
+
+
+def test_a_blank_repeat_of_a_cell_does_not_hide_its_value() -> None:
+    row = f'<row r="2"><c r="A2" t="str"><v>Acme</v></c><c r="B2">{DANGEROUS}</c><c r="B2"/></row>'
+
+    assert [finding.anomaly_type for finding in audit(workbook(HEADER + row)).anomalies] == [
+        "FORMULA_INJECTION"
+    ]
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        f'<row r="2"><c r="A2">{DANGEROUS}</c><c r="A2"><v>10</v></c></row>',
+        f'<row r="2"><c r="A2"><v>10</v></c><c r="A2">{DANGEROUS}</c></row>',
+        f'<row r="3"><c r="A3"><v>10</v></c></row><row r="2"><c r="A2">{DANGEROUS}</c></row>',
+        f'<row r="2"><c r="A2"><v>10</v></c></row><row r="2"><c r="B2">{DANGEROUS}</c></row>',
+        f'<row r="0"><c>{DANGEROUS}</c></row>',
+    ],
+    ids=["cell-hidden-by-a-later-one", "cell-repeated", "row-backwards", "row-repeated", "row-0"],
+)
+def test_a_value_with_no_place_of_its_own_makes_the_workbook_unreadable(rows: str) -> None:
+    # Leaving the value out would hide it, a dangerous formula included, from the audit.
+    assert_refused(workbook(HEADER + rows), UNREADABLE_MESSAGE)
 
 
 # --- Rows and sheets ----------------------------------------------------------------------------

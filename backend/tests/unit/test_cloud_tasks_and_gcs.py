@@ -1137,6 +1137,24 @@ def test_concurrent_fetches_of_a_cached_response_reach_google_once() -> None:
     assert len(transport.calls) == 1
 
 
+def test_simultaneous_invalidations_clear_the_cache_once() -> None:
+    request, _, _ = cached_certs(certs())
+    start = threading.Barrier(16)
+    cleared: list[bool] = []
+
+    def invalidate() -> None:
+        start.wait()
+        cleared.append(request.invalidate())
+
+    workers = [threading.Thread(target=invalidate) for _ in range(16)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+
+    assert sorted(cleared) == [False] * 15 + [True]
+
+
 class KeyIdVerifier:
     """`verify_oauth2_token` reduced to its certificate check: the token names its key id."""
 
@@ -1153,19 +1171,19 @@ class KeyIdVerifier:
 
 def install_certs(
     monkeypatch: pytest.MonkeyPatch, *responses: FakeCertsResponse
-) -> tuple[FakeCertsTransport, KeyIdVerifier]:
-    request, transport, _ = cached_certs(*responses)
+) -> tuple[FakeCertsTransport, KeyIdVerifier, FakeClock]:
+    request, transport, clock = cached_certs(*responses)
     monkeypatch.setattr(task_dispatcher, "_CERTS_REQUEST", request)
     verifier = KeyIdVerifier()
     monkeypatch.setattr(id_token, "verify_oauth2_token", verifier)
-    return transport, verifier
+    return transport, verifier, clock
 
 
 @pytest.mark.usefixtures("oidc_settings")
 async def test_verifications_within_max_age_fetch_the_certificates_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    transport, verifier = install_certs(monkeypatch, certs({"k1": "cert-1"}))
+    transport, verifier, _ = install_certs(monkeypatch, certs({"k1": "cert-1"}))
 
     for _ in range(3):
         await verify_cloud_tasks_oidc_token(bearer("k1"))
@@ -1177,7 +1195,7 @@ async def test_verifications_within_max_age_fetch_the_certificates_once(
 async def test_a_rotated_key_refetches_the_certificates_once_and_is_accepted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    transport, verifier = install_certs(
+    transport, verifier, _ = install_certs(
         monkeypatch, certs({"k1": "cert-1"}), certs({"k1": "cert-1", "k2": "cert-2"})
     )
     await verify_cloud_tasks_oidc_token(bearer("k1"))
@@ -1193,7 +1211,7 @@ async def test_a_rotated_key_refetches_the_certificates_once_and_is_accepted(
 async def test_a_token_refused_on_fresh_certificates_too_is_rejected_after_one_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    transport, verifier = install_certs(monkeypatch, certs({"k1": "cert-1"}))
+    transport, verifier, _ = install_certs(monkeypatch, certs({"k1": "cert-1"}))
     await verify_cloud_tasks_oidc_token(bearer("k1"))
 
     with pytest.raises(AppError) as excinfo:
@@ -1207,13 +1225,58 @@ async def test_a_token_refused_on_fresh_certificates_too_is_rejected_after_one_r
 async def test_a_token_refused_on_freshly_fetched_certificates_is_not_retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    transport, verifier = install_certs(monkeypatch, certs({"k1": "cert-1"}))
+    transport, verifier, _ = install_certs(monkeypatch, certs({"k1": "cert-1"}))
 
     with pytest.raises(AppError) as excinfo:
         await verify_cloud_tasks_oidc_token(bearer("forged"))
 
     assert_rejected(excinfo)
     assert (verifier.calls, len(transport.calls)) == (1, 1)
+
+
+@pytest.mark.usefixtures("oidc_settings")
+async def test_a_flood_of_forged_tokens_forces_one_certificate_fetch_per_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Anyone can post a well-formed token; each must not cost a blocking request to Google.
+    transport, _, clock = install_certs(monkeypatch, certs({"k1": "cert-1"}))
+    await verify_cloud_tasks_oidc_token(bearer("k1"))
+
+    async def fetches_after_a_flood() -> int:
+        for _ in range(20):
+            with pytest.raises(AppError) as excinfo:
+                await verify_cloud_tasks_oidc_token(bearer("forged"))
+            assert_rejected(excinfo)
+        return len(transport.calls)
+
+    assert await fetches_after_a_flood() == 2
+    clock.now += 59.9
+    assert await fetches_after_a_flood() == 2
+    clock.now += 0.1
+    assert await fetches_after_a_flood() == 3
+
+    await verify_cloud_tasks_oidc_token(bearer("k1"))
+    assert len(transport.calls) == 3
+
+
+@pytest.mark.usefixtures("oidc_settings")
+async def test_a_key_rotated_during_the_cooldown_is_accepted_once_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old, both = certs({"k1": "cert-1"}), certs({"k1": "cert-1", "k2": "cert-2"})
+    transport, _, clock = install_certs(monkeypatch, old, old, both)
+    await verify_cloud_tasks_oidc_token(bearer("k1"))
+    with pytest.raises(AppError):
+        await verify_cloud_tasks_oidc_token(bearer("forged"))
+
+    with pytest.raises(AppError) as excinfo:
+        await verify_cloud_tasks_oidc_token(bearer("k2"))
+    clock.now += 60
+    claims = await verify_cloud_tasks_oidc_token(bearer("k2"))
+
+    assert_rejected(excinfo)
+    assert claims["email"] == INVOKER_EMAIL
+    assert len(transport.calls) == 3
 
 
 # --- Feature 006 (US3): deterministic task names, dispatch deadline, idempotent AlreadyExists ---

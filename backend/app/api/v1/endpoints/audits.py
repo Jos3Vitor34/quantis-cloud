@@ -70,7 +70,9 @@ MAX_REPORT_PAGE_SIZE = 1000
             "description": "Invalid file, magic-byte mismatch, empty file, decompression bomb, "
             "or request validation error.",
         },
-        429: rate_limited_response("Upload rate limit exceeded."),
+        429: rate_limited_response(
+            "Upload rate limit exceeded, or too many large uploads in progress."
+        ),
     },
 )
 async def create_audit_job(

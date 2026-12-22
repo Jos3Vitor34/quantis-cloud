@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_batch_task_dispatcher, get_current_user, get_upload_storage
-from app.api.v1.responses import rate_limited_response
+from app.api.v1.responses import body_too_large_response, rate_limited_response
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.rate_limit import enforce_batch_evaluation_rate_limit
@@ -53,13 +53,15 @@ UNAUTHORIZED_RESPONSE: dict[int | str, dict[str, Any]] = {
             "(`sync=false`).",
         },
         **UNAUTHORIZED_RESPONSE,
+        **body_too_large_response("5 MB"),
         422: {
             "model": ErrorResponse,
             "description": "Request validation error (empty batch, >1,000 transactions, or "
             "malformed transaction fields).",
         },
         429: rate_limited_response(
-            "Batch evaluation rate limit exceeded (maximum 10 submissions per hour per client IP)."
+            "Batch evaluation rate limit exceeded (maximum 10 submissions per hour per client IP), "
+            "or another large batch in progress."
         ),
     },
 )

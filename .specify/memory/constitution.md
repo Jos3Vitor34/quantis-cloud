@@ -1,5 +1,16 @@
 <!--
 Sync Impact Report
+- Version change: 1.1.0 -> 2.0.0 (2026-12-22; MAJOR: replaces a security rule, see Versioning Policy)
+- Modified principles:
+  - V. Security by Design: *Direct-to-Storage* (uploads through Signed `PUT` URLs) replaced by
+    *Bounded Ingestion* (uploads through the API within limits checked before parsing).
+- Rationale: uploads have gone through the API since feature 002. Every body is now bounded before
+  it is parsed, and magic bytes and ZIP expansion are checked before anything is stored, which a
+  direct `PUT` could only check afterwards. The memory peak is the audit itself, not the upload.
+- Migration plan: none. The code (`core/body_guard.py`, `file_validator`) and feature 002's
+  contract already work this way.
+
+Previous amendment
 - Version change: 1.0.0 -> 1.1.0
 - Modified principles:
   - II. Contract-First Spec-Driven Development (SDD): Replaced unimplemented `WebhookLog` example with implemented `RefreshToken`, `TransactionBatchEvaluation`, and `FlaggedTransactionAnomaly`.
@@ -66,7 +77,12 @@ Every component MUST enforce defense-in-depth security controls:
   `passlib[argon2]`). Sessions MUST use short-lived JWT access tokens (15–30 minutes) paired with
   revocable hashed refresh tokens.
 - **Spreadsheet Upload Hardening**:
-  - *Direct-to-Storage*: Raw spreadsheet files MUST bypass API memory via GCS Signed URLs v4 (`PUT`).
+  - *Bounded Ingestion*: Raw spreadsheet files are uploaded through the API. Every request body MUST
+    be bounded before it is parsed (size limit per account tier, a valid access token and a few
+    slots for large bodies), and magic bytes, file format and ZIP expansion MUST be validated before
+    any byte reaches storage. Production exports MUST be downloaded via GCS Signed URLs v4 (`GET`).
+    If the upload limit ever exceeds 32 MiB, Cloud Run's HTTP/1.1 request limit, uploads MUST move
+    to GCS Signed URLs v4 (`PUT`).
   - *Magic Bytes*: Binary headers MUST be verified before ingestion rather than trusting file
     extensions.
   - *Formula Injection*: Cells starting with `=`, `+`, `-`, or `@` MUST be neutralized prior to
@@ -157,4 +173,4 @@ This Constitution defines the immutable architectural, security, and operational
 - **Runtime Guidance**: Operational terminal rules for Claude Code are maintained in
   `CLAUDE.md` and MUST remain subordinate to this Constitution.
 
-**Version**: 1.1.0 | **Ratified**: 2026-10-24 | **Last Amended**: 2026-12-07
+**Version**: 2.0.0 | **Ratified**: 2026-10-24 | **Last Amended**: 2026-12-22

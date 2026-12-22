@@ -16,6 +16,9 @@ updates:
       # The backend stack is SQLAlchemy 2.0.
       - dependency-name: "sqlalchemy"
         versions: [">=2.1"]
+      # `services/workbook_guard.py` overrides private parts of openpyxl's worksheet reader.
+      - dependency-name: "openpyxl"
+        versions: [">=3.2"]
 
   - package-ecosystem: "npm"
     directory: "/frontend"

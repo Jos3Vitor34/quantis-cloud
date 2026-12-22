@@ -13,6 +13,16 @@ RETRY_AFTER_HEADER: dict[str, Any] = {
 }
 
 
+def body_too_large_response(limit: str) -> dict[int | str, dict[str, Any]]:
+    """The 413 of `core/body_guard.py`, which answers before the route runs."""
+    return {
+        413: {
+            "model": ErrorResponse,
+            "description": f"Request body exceeds the maximum size of {limit}.",
+        }
+    }
+
+
 def rate_limited_response(description: str) -> dict[str, Any]:
     """A 429 `ErrorResponse` entry for a route's `responses=` mapping."""
     return {"model": ErrorResponse, "description": description, "headers": RETRY_AFTER_HEADER}

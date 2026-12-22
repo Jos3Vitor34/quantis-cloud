@@ -446,6 +446,17 @@ async def test_logout_with_an_unknown_token_conforms_to_error_response(
 # --- T048 / feature 002 T006: the generated /openapi.json must match the auth slice -------------
 
 
+@pytest.mark.parametrize("path", [REGISTER_PATH, LOGIN_PATH, DEMO_PATH, REFRESH_PATH, LOGOUT_PATH])
+async def test_an_oversized_body_conforms_to_error_response(
+    path: str, client: httpx.AsyncClient
+) -> None:
+    response = await client.post(path, content=b" " * (16 * 1024 + 1))
+
+    assert response.status_code == 413
+    assert_conforms(response, path, "post")
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+
+
 def auth_operations(spec: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     return {key: op for key, op in operations(spec).items() if key[0].startswith(AUTH_PATH_PREFIX)}
 

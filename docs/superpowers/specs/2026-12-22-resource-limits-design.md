@@ -32,6 +32,8 @@ late to save memory. `RequestBodyGuard` replaces `UploadBodySizeGuard` and cover
   requests never meet either rule: a 1,000-line batch is about 165 KB.
 - A body refused with a 401 or 429 is read to its end and dropped, so a client that is still
   sending gets the answer (and can renew its token) instead of a network error.
+- A demo session's upload is dropped past the demo cap (5 MB + 64 KiB): its access token already
+  tells it apart, and Cloud Run's `/tmp`, where uploads are spooled, is memory.
 - Slots are per instance and are given back when the request ends, however it ends.
 - A batch object with more than 50 keys is one validation error: reported one by one, unknown keys
   cost about 1 KB each.
@@ -46,7 +48,7 @@ second expat parser that sees the same bytes first and stops at these limits:
 
 | Limit | Value | Why |
 | :--- | :--- | :--- |
-| XML nodes (elements + attributes) kept outside rows | 400,000 | about 600 B each at worst |
+| XML nodes (elements + attributes) kept outside rows, by all the parts open at once | 400,000 | about 600 B each at worst |
 | nodes in one row or one shared string | 200,000 | a full 16,384-column row needs about 100,000 |
 | bytes in one row or string, or outside them in a part | 16 MiB | |
 | distinct element and attribute names in a part | 5,000 | the parser keeps every name |
@@ -59,6 +61,10 @@ second expat parser that sees the same bytes first and stops at these limits:
 - Cells that show the same text share one copy of it: a long string starting with `=` or a space
   used to be copied for every cell that showed it.
 - A worksheet part listed several times is read once.
+- The guard's parser is told where a part ends. Expat puts off what follows a long token until it
+  has more input or knows there is none, so without that a part could end with nodes nobody counted.
+- Cells may come in any order inside a row. A value with no place of its own (a cell written twice,
+  a row numbered backwards) makes the workbook unreadable: left out, it would escape the audit.
 - A workbook past a limit ends as a `FAILED` job with a message that says what to do. The upload
   route, the contract and the documented row, column and size caps do not change.
 - Formatting that openpyxl refuses (an empty `<fill/>`, for one) no longer makes a workbook
@@ -84,11 +90,26 @@ packages. nginx compresses text assets (`gzip_proxied any`, since Cloud Run's fr
 - **Structural limits (chosen)**: deterministic, testable on every platform, and invisible to real
   workbooks.
 
-## Left out, for `agy`
+## After `agy`'s review of PR #41
 
-- `specs/openapi.yaml` does not list `413` for `POST /batches` or the `/auth` routes.
-- OIDC certificate refetching: 006 AC-3.2 requires a fresh fetch after every refusal on cached
-  certificates. Bounding that rate needs an amended AC, so it is not in this change.
+`agy` found the cells out of order, the node budget that doubled with formulas, and the uncapped
+demo upload; checking them turned up the backwards rows, the repeated cells and the unread end of a
+part. `openpyxl` stays below 3.2, because the reader overrides its private worksheet parser.
+
+`agy` also decided the three items first left out here, and the builder wrote them down at the
+user's request:
+
+- `specs/openapi.yaml` and its five copies list the `413` of `POST /batches` and the `/auth` routes.
+- 006 AC-3.2: a refused token forces a certificate fetch at most once per 60 seconds.
+- Constitution V (v2.0.0): uploads go through the API within limits checked before parsing; signed
+  `PUT` URLs become mandatory if the upload limit ever passes 32 MiB.
+
+Not changed: `</row>` and `</si>` tags count as bytes outside the units. At the row limit that is
+about 6 MiB of the 16 MiB allowed; for strings it takes about 3.3 million of them, where the text
+limit stops them anyway.
+
+## Left out
+
 - The low-severity items of the audit (list pagination, public `/docs`, overflow of extreme
   amounts, API security headers).
 

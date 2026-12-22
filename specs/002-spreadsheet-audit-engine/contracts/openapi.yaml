@@ -52,6 +52,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Request body exceeds the maximum size of 16 KB (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Request validation error (malformed email or password outside 8–128 characters).
           content:
@@ -101,6 +107,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Request body exceeds the maximum size of 16 KB (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Request validation error.
           content:
@@ -138,6 +150,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TokenResponse"
+        "413":
+          description: Request body exceeds the maximum size of 16 KB (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "429":
           description: Rate limit exceeded (maximum 10 demo sessions per hour per client IP).
           headers:
@@ -181,6 +199,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Request body exceeds the maximum size of 16 KB (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Request validation error.
           content:
@@ -215,6 +239,12 @@ paths:
                 $ref: "#/components/schemas/MessageResponse"
         "401":
           description: Refresh token is invalid or unrecognized.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Request body exceeds the maximum size of 16 KB (`VALIDATION_ERROR`).
           content:
             application/json:
               schema:
@@ -297,7 +327,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
-          description: Upload rate limit exceeded or worker concurrency slots saturated.
+          description: Upload rate limit exceeded, worker concurrency slots saturated, or too many large uploads (over 1 MB) in progress.
           headers:
             Retry-After:
               description: Seconds remaining until the client may retry.
