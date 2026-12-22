@@ -10,13 +10,14 @@ import asyncio
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import event, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
@@ -82,14 +83,14 @@ class HeldCall:
     """Stops a CPU-bound call in its worker thread until `release()`."""
 
     def __init__(self, real: Callable[..., Any]) -> None:
-        self._real = real
+        self.real = real
         self._started = threading.Event()
         self._released = threading.Event()
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         self._started.set()
         assert self._released.wait(10), "the call was never released"
-        return self._real(*args, **kwargs)
+        return self.real(*args, **kwargs)
 
     async def started(self) -> None:
         assert await asyncio.to_thread(self._started.wait, 10), "the call never started"
@@ -270,6 +271,132 @@ async def test_a_sweep_leaves_a_running_batch_alone(
     batch = await batch_row(committed_db, batch_id)
     assert batch is not None
     assert (batch.status, batch.error_message) == ("COMPLETED", None)
+
+
+# --- the first terminal state wins (domain.md 2.9 item 5) ---------------------------------------
+
+OVERDUE = timedelta(minutes=31)  # past both recovery windows (30 min audits, 15 min batches)
+
+
+def failing(held: HeldCall) -> None:
+    """Make the held call end in an error once released, instead of a result."""
+
+    def explode(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the late worker failed")
+
+    held.real = explode
+
+
+@pytest.mark.parametrize("worker_ends_in", ["a result", "an error"])
+@pytest.mark.usefixtures("live_app")
+async def test_a_late_audit_worker_does_not_overrule_the_sweep(
+    worker_ends_in: str, committed_db: Sessions, held_audit: HeldCall
+) -> None:
+    if worker_ends_in == "an error":
+        failing(held_audit)
+    job_id = await pending_job(committed_db)
+    worker = asyncio.create_task(audit_service.process_audit_job(job_id))
+    await held_audit.started()
+    swept_at = utcnow() + OVERDUE
+
+    swept = await sweep(committed_db, now=swept_at)
+    held_audit.release()
+    await worker
+
+    assert swept.recovered_audit_jobs == 1
+    job = await job_row(committed_db, job_id)
+    assert job is not None
+    assert (job.status, job.error_message, job.completed_at) == (
+        "FAILED",
+        maintenance_service.AUDIT_RECOVERY_MESSAGE,
+        swept_at,
+    )
+    assert (job.anomaly_count, await stored_findings(committed_db, Anomaly)) == (0, 0)
+    assert stored_files() == []
+
+
+@pytest.mark.usefixtures("live_app")
+async def test_a_demo_user_deleted_during_their_audit_leaves_nothing_behind(
+    committed_db: Sessions, held_audit: HeldCall, caplog: pytest.LogCaptureFixture
+) -> None:
+    job_id = await pending_job(committed_db)
+    worker = asyncio.create_task(audit_service.process_audit_job(job_id))
+    await held_audit.started()
+
+    async with committed_db() as session:
+        await session.execute(delete(User))  # what the sweep does two hours after sign-in
+        await session.commit()
+    held_audit.release()
+    await worker
+
+    assert await job_row(committed_db, job_id) is None
+    assert await stored_findings(committed_db, Anomaly) == 0
+    assert stored_files() == []
+    # An expected race, not a failure: no foreign-key error and no traceback in the log.
+    assert [record for record in caplog.records if record.levelname == "ERROR"] == []
+
+
+def raising_after_commit(
+    monkeypatch: pytest.MonkeyPatch, module: Any, error: BaseException
+) -> None:
+    """The result is committed, but the worker hears an error: a lost reply, or a shutdown."""
+    complete = module._complete
+
+    async def complete_then_raise(*args: Any) -> None:
+        await complete(*args)
+        raise error
+
+    monkeypatch.setattr(module, "_complete", complete_then_raise)
+
+
+@pytest.mark.parametrize(
+    "error", [ConnectionError("reply lost"), asyncio.CancelledError()], ids=["error", "cancelled"]
+)
+@pytest.mark.usefixtures("live_app")
+async def test_a_committed_audit_survives_a_worker_that_fails_right_after(
+    error: BaseException, committed_db: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raising_after_commit(monkeypatch, audit_service, error)
+    job_id = await pending_job(committed_db, missing=3)
+
+    outcome = await asyncio.gather(
+        asyncio.create_task(audit_service.process_audit_job(job_id)), return_exceptions=True
+    )
+
+    assert isinstance(outcome[0], asyncio.CancelledError | None)
+    job = await job_row(committed_db, job_id)
+    assert job is not None
+    assert (job.status, job.anomaly_count, job.error_message) == ("COMPLETED", 3, None)
+    assert stored_files() == [upload_key(job_id, "CSV")]  # the export reads it again
+
+
+@pytest.mark.usefixtures("live_app")
+async def test_an_upload_is_kept_when_the_jobs_state_cannot_be_read(
+    committed_db: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = await pending_job(committed_db)
+    connected = get_sessionmaker()
+
+    class Unreachable:
+        """The claim gets a session; every later one finds the database gone."""
+
+        def __init__(self) -> None:
+            self.opened = 0
+
+        def __call__(self) -> AsyncSession:
+            self.opened += 1
+            if self.opened > 1:
+                raise ConnectionError("database unreachable")
+            return connected()
+
+    monkeypatch.setattr(audit_service, "get_sessionmaker", Unreachable)
+
+    await audit_service.process_audit_job(job_id)
+
+    job = await job_row(committed_db, job_id)
+    assert job is not None
+    assert job.status == "PROCESSING"  # the sweep will fail it, and delete its file then
+    assert stored_files() == [upload_key(job_id, "CSV")]
 
 
 # --- several users at once ----------------------------------------------------------------------
