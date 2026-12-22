@@ -9,7 +9,7 @@ section 2.9: a job runs once, and its first terminal state wins.
 import asyncio
 import threading
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -21,6 +21,7 @@ from sqlalchemy import delete, event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
+from app.api.deps import get_audit_task_dispatcher, get_batch_task_dispatcher
 from app.core.config import get_settings
 from app.core.database import get_engine, get_sessionmaker
 from app.models import (
@@ -113,6 +114,12 @@ def held_evaluation(monkeypatch: pytest.MonkeyPatch) -> HeldCall:
     return held
 
 
+async def demo_headers(client: httpx.AsyncClient) -> dict[str, str]:
+    response = await client.post(DEMO_PATH)
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
 def ledger(*, missing: int, rows: int = 12) -> bytes:
     """A CSV whose only findings are its `missing` empty amounts."""
     lines = ["invoice_id,amount"]
@@ -154,23 +161,25 @@ async def pending_job(db: Sessions, *, missing: int = 3) -> uuid.UUID:
     return job.id
 
 
-async def queued_batch(db: Sessions) -> uuid.UUID:
+def batch_request() -> dict[str, Any]:
     """Fifteen payments, the last two of them duplicates of each other."""
-    user = await add_demo_user(db)
-    payment = {"category": "Supplies", "description": "Monthly order"}
     transactions = [
         {
-            **payment,
             "transaction_id": f"TX-{i:03d}",
             "timestamp": f"2026-10-{min(i, 14):02d}T10:00:00Z",
             "amount": 1000.0 + 10 * min(i, 14),
             "counterparty": f"Vendor {min(i, 14)}",
+            "category": "Supplies",
+            "description": "Monthly order",
         }
         for i in range(1, 16)
     ]
-    request = TransactionBatchCreateRequest.model_validate(
-        {"batch_name": "October", "sync": False, "transactions": transactions}
-    )
+    return {"batch_name": "October", "sync": False, "transactions": transactions}
+
+
+async def queued_batch(db: Sessions) -> uuid.UUID:
+    user = await add_demo_user(db)
+    request = TransactionBatchCreateRequest.model_validate(batch_request())
     async with db() as session:
         batch = await batch_anomaly_service.create_batch_evaluation(
             session, user=user, request=request, storage=storage(), settings=get_settings()
@@ -463,13 +472,116 @@ async def test_a_committed_batch_survives_a_worker_that_fails_right_after(
     assert await stored_findings(committed_db, FlaggedTransactionAnomaly) == batch.anomaly_count
 
 
+class LostReplyDispatcher:
+    """Cloud Tasks created and delivered the task, but the API never heard back.
+
+    The worker has claimed the work (`until_claimed`) or finished it when the error arrives.
+    """
+
+    def __init__(self, until_claimed: HeldCall | None) -> None:
+        self._until_claimed = until_claimed
+        self.worker: asyncio.Task[None] | None = None
+
+    async def dispatch_audit_job(self, job_id: uuid.UUID, background_tasks: Any) -> None:
+        await self._deliver(audit_service.process_audit_job(job_id))
+
+    async def dispatch_batch_evaluation(self, batch_id: uuid.UUID, background_tasks: Any) -> None:
+        await self._deliver(batch_anomaly_service.process_batch_evaluation(batch_id))
+
+    async def _deliver(self, work: Coroutine[Any, Any, None]) -> None:
+        self.worker = asyncio.create_task(work)
+        if self._until_claimed is None:
+            await self.worker
+        else:
+            await self._until_claimed.started()
+        raise TimeoutError("Cloud Tasks did not answer")
+
+
+async def test_a_lost_dispatch_reply_keeps_the_audit_its_worker_has_finished(
+    live_app: FastAPI, live_client: httpx.AsyncClient, committed_db: Sessions
+) -> None:
+    live_app.dependency_overrides[get_audit_task_dispatcher] = lambda: LostReplyDispatcher(None)
+    headers = await demo_headers(live_client)
+
+    response = await live_client.post(
+        AUDITS_PATH, headers=headers, files={"file": ("a.csv", ledger(missing=3), "text/csv")}
+    )
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert (body["status"], body["anomaly_count"], body["error_message"]) == ("COMPLETED", 3, None)
+    job = await job_row(committed_db, uuid.UUID(body["id"]))
+    assert job is not None
+    assert (job.status, job.error_message) == ("COMPLETED", None)
+    assert stored_files() == [f"{body['id']}.csv"]
+
+
+async def test_a_lost_dispatch_reply_leaves_a_claimed_audit_to_its_worker(
+    live_app: FastAPI,
+    live_client: httpx.AsyncClient,
+    committed_db: Sessions,
+    held_audit: HeldCall,
+) -> None:
+    dispatcher = LostReplyDispatcher(held_audit)
+    live_app.dependency_overrides[get_audit_task_dispatcher] = lambda: dispatcher
+    headers = await demo_headers(live_client)
+
+    response = await live_client.post(
+        AUDITS_PATH, headers=headers, files={"file": ("a.csv", ledger(missing=3), "text/csv")}
+    )
+    held_audit.release()
+    assert dispatcher.worker is not None
+    await dispatcher.worker
+
+    assert (response.status_code, response.json()["status"]) == (202, "PROCESSING")
+    job = await job_row(committed_db, uuid.UUID(response.json()["id"]))
+    assert job is not None
+    assert (job.status, job.anomaly_count) == ("COMPLETED", 3)
+    assert stored_files() == [f"{job.id}.csv"]
+
+
+async def test_a_lost_dispatch_reply_returns_the_finished_batch_with_its_findings(
+    live_app: FastAPI, live_client: httpx.AsyncClient, committed_db: Sessions
+) -> None:
+    live_app.dependency_overrides[get_batch_task_dispatcher] = lambda: LostReplyDispatcher(None)
+    headers = await demo_headers(live_client)
+
+    response = await live_client.post(BATCHES_PATH, headers=headers, json=batch_request())
+
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert (body["status"], body["error_message"]) == ("COMPLETED", None)
+    assert body["anomaly_count"] == len(body["anomalies"]) > 0
+    batch = await batch_row(committed_db, uuid.UUID(body["id"]))
+    assert batch is not None
+    assert batch.status == "COMPLETED"
+
+
+async def test_a_lost_dispatch_reply_leaves_a_claimed_batch_and_its_payload_to_its_worker(
+    live_app: FastAPI,
+    live_client: httpx.AsyncClient,
+    committed_db: Sessions,
+    held_evaluation: HeldCall,
+) -> None:
+    dispatcher = LostReplyDispatcher(held_evaluation)
+    live_app.dependency_overrides[get_batch_task_dispatcher] = lambda: dispatcher
+    headers = await demo_headers(live_client)
+
+    response = await live_client.post(BATCHES_PATH, headers=headers, json=batch_request())
+    body = response.json()
+    files_meanwhile = stored_files()
+    held_evaluation.release()
+    assert dispatcher.worker is not None
+    await dispatcher.worker
+
+    assert (response.status_code, body["status"], body["anomalies"]) == (202, "RUNNING", [])
+    assert files_meanwhile == [f"{body['id']}.batch.json"]
+    batch = await batch_row(committed_db, uuid.UUID(body["id"]))
+    assert batch is not None
+    assert (batch.status, batch.error_message) == ("COMPLETED", None)
+
+
 # --- several users at once ----------------------------------------------------------------------
-
-
-async def demo_headers(client: httpx.AsyncClient) -> dict[str, str]:
-    response = await client.post(DEMO_PATH)
-    assert response.status_code == 200, response.text
-    return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
 
 async def test_ten_users_uploading_at_once_see_only_their_own_findings(
