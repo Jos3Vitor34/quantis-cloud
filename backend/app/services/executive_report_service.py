@@ -1200,6 +1200,22 @@ def cached_report(payload: dict[str, Any] | None) -> ExecutiveReportResponse | N
         return None
 
 
+def _served_as_saved(
+    payload: dict[str, Any] | None, *, force: bool, is_sample: bool
+) -> ExecutiveReportResponse | None:
+    """The saved report when this request must get it back, or None when it has to be generated.
+
+    `force` asks for a new one, but every demo visitor shares the samples: once the model has
+    written a sample's report, it stays (specs/domain.md section 2.5). Otherwise anyone could
+    spend the day's model attempts on it and drop its cached workbook for everybody.
+    """
+    if (saved := cached_report(payload)) is None:
+        return None
+    if force and (saved.is_fallback or not is_sample):
+        return None
+    return saved
+
+
 async def get_or_generate_executive_report(
     session: AsyncSession,
     request: Request,
@@ -1210,13 +1226,16 @@ async def get_or_generate_executive_report(
 ) -> ExecutiveReportResponse:
     """The cached report, or a new one (cache miss or `force`), cached on the job.
 
+    `force` never replaces the AI report of a shared sample (`_served_as_saved`).
+
     Order (research.md section 2): tenant lookup (404), completion guard (409), cache hit,
     generation rate limit (429), then generation off the event loop inside a report slot.
 
     The session's connection is released before waiting for the slot and while the report is
-    generated (up to a minute with Vertex AI retries). Inside the slot a non-forced request
-    checks the cache again: if a concurrent request (another tab, React StrictMode's second
-    effect) cached the report meanwhile, that report is returned and the generation refunded.
+    generated (up to a minute with Vertex AI retries). Inside the slot a non-forced request, or a
+    forced one for a shared sample, checks the cache again: if a concurrent request (another tab,
+    React StrictMode's second effect) cached the report meanwhile, that report is returned and the
+    generation refunded.
     """
     job = await audit_service.get_audit_job_for_user(
         session, user, job_id, with_summary=True, with_report=True
@@ -1227,8 +1246,10 @@ async def get_or_generate_executive_report(
             JOB_NOT_COMPLETED_DETAIL,
             status_code=status.HTTP_409_CONFLICT,
         )
-    if not force and (cached := cached_report(job.executive_report)) is not None:
-        return cached
+    is_sample = job.is_sample
+    saved = _served_as_saved(job.executive_report, force=force, is_sample=is_sample)
+    if saved is not None:
+        return saved
 
     check_executive_report_rate_limit(request)
     summary = metadata_summary_of(job.metadata_summary, job.anomaly_count)
@@ -1236,14 +1257,15 @@ async def get_or_generate_executive_report(
     await session.commit()  # nothing pending; this returns the connection to the pool
 
     async with report_worker_slot():
-        if not force:
+        if not force or is_sample:
             current = await session.scalar(
                 select(AuditJob.executive_report).where(AuditJob.id == job_id)
             )
-            if (cached := cached_report(current)) is not None:
+            saved = _served_as_saved(current, force=force, is_sample=is_sample)
+            if saved is not None:
                 await session.commit()
                 refund_executive_report_rate_limit(request)
-                return cached
+                return saved
         anomalies = await session.scalars(
             select(Anomaly)
             .where(Anomaly.audit_job_id == job_id)
