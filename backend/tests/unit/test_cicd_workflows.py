@@ -596,6 +596,24 @@ def test_openpyxl_stays_on_the_minor_whose_internals_the_workbook_guard_override
     )
 
 
+def test_google_genai_stays_on_the_major_whose_timeouts_the_advisors_retry() -> None:
+    # google-genai 3 raises httpx2 errors, which `_is_transient` does not know: a client timeout
+    # would lose its retry while every test stays green. The upgrade needs its own change.
+    pyproject = tomllib.loads(
+        (REPO_ROOT / "backend" / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    (requirement,) = [
+        dependency
+        for dependency in pyproject["project"]["dependencies"]
+        if dependency.startswith("google-genai")
+    ]
+
+    assert requirement == "google-genai>=1.0.0,<2"
+    assert {"dependency-name": "google-genai", "versions": [">=2"]} in _dependabot_ignores(
+        "uv", "/backend"
+    )
+
+
 def test_dependabot_leaves_planned_frontend_majors_to_a_manual_upgrade() -> None:
     ignores = _dependabot_ignores("npm", "/frontend")
     # react-dom 19 alone cannot install (its types need @types/react 19); jest-dom 8's matcher
