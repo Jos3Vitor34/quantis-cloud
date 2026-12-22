@@ -10,7 +10,8 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import api_router
-from app.core.config import get_settings
+from app.core.body_guard import BodyRule, LargeBodies, RequestBodyGuard
+from app.core.config import Settings, get_settings
 from app.core.database import get_engine
 from app.core.exceptions import AppError, ErrorCode
 from app.core.rate_limit import (
@@ -22,7 +23,6 @@ from app.core.rate_limit import (
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
 )
-from app.core.upload_guard import UploadBodySizeGuard
 from app.schemas.auth import ErrorResponse
 
 # Pydantic error types whose `msg` is fixed text. Anything else (UUID, e-mail, URL, custom
@@ -55,6 +55,16 @@ REFLECTION_SAFE_ERROR_TYPES = frozenset(
     }
 )
 AUDIT_UPLOAD_PATH = "/api/v1/audits"
+BATCH_SUBMIT_PATH = "/api/v1/batches"
+_KB = 1024
+_MB = 1024 * _KB
+# Every other body is a few short fields (credentials, a refresh token) or empty.
+MAX_BODY_BYTES = 16 * _KB
+# 1,000 transactions with every field at its maximum length, in 4-byte UTF-8, take about 4.4 MB.
+MAX_BATCH_BODY_BYTES = 5 * _MB
+# Room for the multipart boundaries, part headers and the `key_columns` field (<= 1000 chars).
+MULTIPART_OVERHEAD_BYTES = 64 * _KB
+LARGE_BODY_RETRY_AFTER_SECONDS = 5
 GENERIC_INVALID_MESSAGE = "Invalid value."
 # What a failed `pattern` means to a person, by field name (the last `loc` segment).
 PATTERN_MISMATCH_MESSAGES = {
@@ -84,6 +94,60 @@ def summarize_validation_errors(errors: Sequence[Mapping[str, Any]]) -> str:
     if len(detail) > MAX_VALIDATION_DETAIL_LENGTH:
         return detail[: MAX_VALIDATION_DETAIL_LENGTH - 1] + "…"
     return detail
+
+
+def _large_bodies(
+    *, from_bytes: int, slots: int, error_code: ErrorCode, detail: str
+) -> LargeBodies:
+    busy = AppError(
+        error_code,
+        detail,
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        headers={"Retry-After": str(LARGE_BODY_RETRY_AFTER_SECONDS)},
+    )
+    return LargeBodies(from_bytes=from_bytes, slots=slots, busy=busy)
+
+
+def _body_too_large(error_code: ErrorCode, detail: str) -> AppError:
+    return AppError(error_code, detail, status_code=status.HTTP_413_CONTENT_TOO_LARGE)
+
+
+def _body_rules(settings: Settings) -> dict[tuple[str, str], BodyRule]:
+    """The routes that take more than `MAX_BODY_BYTES`.
+
+    The slots keep the largest bodies an instance holds at once within its 1 GiB, next to one
+    running audit.
+    """
+    return {
+        ("POST", AUDIT_UPLOAD_PATH): BodyRule(
+            max_bytes=settings.MAX_UPLOAD_BYTES_STANDARD + MULTIPART_OVERHEAD_BYTES,
+            too_large=_body_too_large(
+                ErrorCode.AUDIT_FILE_TOO_LARGE,
+                "The file exceeds the maximum upload size of "
+                f"{settings.MAX_UPLOAD_BYTES_STANDARD / _MB:g} MB.",
+            ),
+            large=_large_bodies(
+                from_bytes=1 * _MB,
+                slots=4,
+                error_code=ErrorCode.AUDIT_RATE_LIMITED,
+                detail="Too many large uploads are in progress. Try again shortly.",
+            ),
+        ),
+        ("POST", BATCH_SUBMIT_PATH): BodyRule(
+            max_bytes=MAX_BATCH_BODY_BYTES,
+            too_large=_body_too_large(
+                ErrorCode.VALIDATION_ERROR,
+                "The transaction batch exceeds the maximum size of "
+                f"{MAX_BATCH_BODY_BYTES // _MB} MB.",
+            ),
+            large=_large_bodies(
+                from_bytes=128 * _KB,
+                slots=3,
+                error_code=ErrorCode.BATCH_EVALUATION_RATE_LIMITED,
+                detail="Too many large transaction batches are in progress. Try again shortly.",
+            ),
+        ),
+    }
 
 
 @asynccontextmanager
@@ -139,11 +203,17 @@ def create_app() -> FastAPI:
         window_seconds=BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS,
     )
 
-    # Added before CORS so CORS stays outermost and its headers reach the guard's 413 too.
+    # Added before CORS so CORS stays outermost and its headers reach the guard's refusals too.
     app.add_middleware(
-        UploadBodySizeGuard,
-        path=AUDIT_UPLOAD_PATH,
-        max_file_bytes=settings.MAX_UPLOAD_BYTES_STANDARD,
+        RequestBodyGuard,
+        rules=_body_rules(settings),
+        default=BodyRule(
+            max_bytes=MAX_BODY_BYTES,
+            too_large=_body_too_large(
+                ErrorCode.VALIDATION_ERROR,
+                f"The request body exceeds the maximum size of {MAX_BODY_BYTES // _KB} KB.",
+            ),
+        ),
     )
 
     # Tokens travel in the Authorization header / JSON bodies, never cookies,

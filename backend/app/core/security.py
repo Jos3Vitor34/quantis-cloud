@@ -9,6 +9,7 @@ from pwdlib import PasswordHash
 from pwdlib.hashers.argon2 import Argon2Hasher
 
 from app.core.config import get_settings
+from app.core.exceptions import AppError, ErrorCode
 
 JWT_ALGORITHM = "HS256"
 ACCESS_TOKEN_TYPE = "access"  # noqa: S105 - claim value, not a credential
@@ -118,6 +119,22 @@ def decode_access_token(token: str) -> AccessTokenClaims:
         exp=datetime.fromtimestamp(payload["exp"], UTC),
         jti=payload["jti"],
     )
+
+
+def unauthorized(error_code: ErrorCode, detail: str) -> AppError:
+    return AppError(error_code, detail, headers={"WWW-Authenticate": "Bearer"})
+
+
+def authenticate_access_token(token: str | None) -> AccessTokenClaims:
+    """The claims of a presented bearer token, or the 401 every protected route answers with."""
+    if not token:
+        raise unauthorized(ErrorCode.AUTH_TOKEN_INVALID, "Missing or malformed bearer token.")
+    try:
+        return decode_access_token(token)
+    except TokenExpiredError as exc:
+        raise unauthorized(ErrorCode.AUTH_TOKEN_EXPIRED, "Access token has expired.") from exc
+    except TokenInvalidError as exc:
+        raise unauthorized(ErrorCode.AUTH_TOKEN_INVALID, "Invalid access token.") from exc
 
 
 def generate_refresh_token() -> str:
