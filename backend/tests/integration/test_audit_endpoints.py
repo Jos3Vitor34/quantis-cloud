@@ -315,6 +315,24 @@ async def test_key_columns_longer_than_1000_characters_are_a_validation_error(
     assert await count_jobs(db_session) == 0
 
 
+async def test_a_nul_character_in_key_columns_is_a_validation_error(
+    client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
+) -> None:
+    # PostgreSQL cannot store it, so it used to surface as a 500.
+    session = await demo_session(client)
+
+    response = await post_upload(
+        client, session["access_token"], "ledger.csv", VALID_CSV, key_columns="invoice\x00_id"
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "body.key_columns: Invalid value.",
+        "error_code": "VALIDATION_ERROR",
+    }
+    await assert_nothing_stored(db_session, upload_dir)
+
+
 async def test_an_unauthenticated_upload_is_rejected(
     client: httpx.AsyncClient, db_session: AsyncSession, upload_dir: Path
 ) -> None:
@@ -1139,6 +1157,18 @@ async def test_the_report_paginates_with_limit_and_offset(client: httpx.AsyncCli
         (5, 10),
         (5, 15),
     ]
+
+
+@pytest.mark.parametrize("offset", [12, 2**63 - 1, 2**63, 10**30])
+async def test_an_offset_past_the_last_finding_is_an_empty_page(
+    client: httpx.AsyncClient, offset: int
+) -> None:
+    session = await standard_session(client)
+    job_id = await upload_reference_ledger(client, session["access_token"])
+
+    page = await get_report(client, session["access_token"], job_id, offset=offset)
+
+    assert (page["anomalies"], page["total_anomalies"], page["offset"]) == ([], 12, offset)
 
 
 async def test_the_report_pages_through_filtered_findings(client: httpx.AsyncClient) -> None:
