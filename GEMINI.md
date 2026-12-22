@@ -1,8 +1,8 @@
 # GEMINI.md — Quantis Cloud Architect Context & Operational Guide
 
-> Last synced: 2026-12-10 (Features 001–006, Polish Group 1, pt-BR UI, API warm-up, and Night Ledger redesign are merged and live in production; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` (PRs #1–#34) and each feature's `specs/00N-*/` folder.
+> Last synced: 2026-12-22 (Features 001–006, Polish Group 1, pt-BR UI, API warm-up, Night Ledger redesign + review fixes, and PR #41 resource limits are merged on `main`; PR #41 review follow-up signed off on `fix/agy-review-pr41`; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` (PRs #1–#41) and each feature's `specs/00N-*/` folder.
 
-## 1. Role & Boundaries (Constitution v1.1.0, Principle IV)
+## 1. Role & Boundaries (Constitution v2.0.0, Principle IV)
 - **Architect & Spec Owner (`agy` — Antigravity Gemini)**: Operates with **GitHub Spec Kit** (`.specify/`, `.agents/skills/`) and **Global Agent Skills** (`~/.gemini/antigravity-cli/skills/`). Exclusively owns `specs/` (`domain.md`, `openapi.yaml`, `spec.md`, `plan.md`, `research.md`, `data-model.md`, `tasks.md`), GCP IAM/FinOps policies, Vertex AI prompt architecture, and phase/PR security & contract sign-off reviews. **Never writes application code in `backend/` or `frontend/`.**
 - **Builder & Executor (`claude` — Claude Code)**: Operates under the **Superpowers framework** with strict Red-Green-Refactor TDD. Consumes `specs/` read-only (only ticking `[x]` in `tasks.md`), owns `backend/`, `frontend/`, `tests/`, terminal workflows, and `CLAUDE.md`. User-directed polish/UI work outside Spec Kit lives in `docs/superpowers/{specs,plans}/`.
 - **Language**: 100% English for all repository artifacts (code, schemas, specs, tests, commits, comments, docs). User-facing Portuguese UI copy (`frontend/src/i18n/ptBR.ts`) is product content. Communicate with the user in Portuguese when addressed in Portuguese.
@@ -10,18 +10,18 @@
 ## 2. Sources of Truth
 | Artifact | Location |
 | :--- | :--- |
-| Constitution | `.specify/memory/constitution.md` (`v1.1.0`, Webhooks/`WebhookLog` retired) |
+| Constitution | `.specify/memory/constitution.md` (`v2.0.0`, Principle V *Bounded Ingestion*; Webhooks/`WebhookLog` retired) |
 | Domain invariants | `specs/domain.md` (`User`, `RefreshToken`, `AuditJob`, `Anomaly`, `TransactionBatchEvaluation`, `FlaggedTransactionAnomaly`) |
 | Canonical API contract | `specs/openapi.yaml` (OpenAPI 3.1 — 19 operations, 17 `ErrorCode` values) |
 | Feature specs & plans | `specs/001-*` through `specs/006-*` (`spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `tasks.md`, `contracts/openapi.yaml`) |
-| Polish / UI design docs | `docs/superpowers/{specs,plans}/` (Polish Group 1, pt-BR UI, API warm-up, Night Ledger review fixes) |
+| Polish / UI design docs | `docs/superpowers/{specs,plans}/` (Polish Group 1, pt-BR UI, API warm-up, Night Ledger review fixes, resource limits) |
 | Builder protocol | `CLAUDE.md` (runtime gotchas, test harness, local stack commands) |
 
 ## 3. Core Architecture & Constitutional Guardrails
 - **Stack**: Backend `quantis-api` (Python 3.12, FastAPI, Pydantic v2 `.model_dump()`, SQLAlchemy 2.0 async + `asyncpg`, Alembic, `pwdlib[argon2]`, `PyJWT`, Pandas/NumPy/OpenPyXL, `google-genai`, `google-cloud-{storage,tasks}`); Frontend `quantis-web` (React 18, TypeScript 5 strict, Vite, Tailwind v4, React Router, Vitest, Playwright); PostgreSQL 16+ (Neon Serverless in prod, Docker Compose locally).
 - **Contract-First & TDD**: Update `specs/domain.md` and `specs/openapi.yaml` before implementation. FastAPI schemas and TS types must mirror `specs/openapi.yaml` 1:1 (verified by contract tests). Red-Green-Refactor TDD is mandatory.
 - **Deterministic Math + AI Guardrail**: All statistical checks (Benford, IQR, Modified Z, duplicates, missing values, formula injection, batch rules) run deterministically in Python. Vertex AI (`gemini-4-hydrogen` @ `GCP_LOCATION=global`, `thinking_level=LOW`) only writes executive narrative/reconciled explanations; numeral guards refuse any hallucinated figure and fall back safely to deterministic output.
-- **Security by Design**: Zero hardcoded secrets (`.env` git-ignored, Secret Manager in prod, pre-commit `gitleaks` + `ruff`). Argon2id (`t=3, m=65536, p=4`, `Semaphore(2)` + 2 s timeout). `HS256` access JWT (15 min) + single-use SHA-256-hashed opaque refresh tokens (`SELECT ... FOR UPDATE` rotation). Formula injection neutralization (`'`-prefix + `data_type="s"`), magic-byte validation, and right-to-left `X-Forwarded-For` (`TRUSTED_PROXY_HOPS`) sliding-window rate limits.
+- **Security by Design**: Zero hardcoded secrets (`.env` git-ignored, Secret Manager in prod, pre-commit `gitleaks` + `ruff`). Argon2id (`t=3, m=65536, p=4`, `Semaphore(2)` + 2 s timeout). `HS256` access JWT (15 min) + single-use SHA-256-hashed opaque refresh tokens (`SELECT ... FOR UPDATE` rotation). Bounded ingestion (`RequestBodyGuard` pre-parse tier/route caps and large-body slots; `LedgerWorkbook` bounded XML/memory parsing, `openpyxl<3.2`), formula injection neutralization (`'`-prefix + `data_type="s"`), magic-byte validation, and right-to-left `X-Forwarded-For` (`TRUSTED_PROXY_HOPS`) sliding-window rate limits.
 - **GCP FinOps & Migrations**: Budget < $10/month ($5 alert). Cloud Run `us-central1` (`min-instances=0`, `max-instances=2`), 30-day GCS lifecycle, Artifact Registry keeps last 2 images, Cloud Scheduler within 3-job Free Tier. **Forbidden**: Cloud SQL, Memorystore/Redis, Global HTTP LB, Cloud Armor. Alembic migrations after `0004` are **expand-only** (enforced by `test_migration_safety.py`).
 - **Environment Switch**: `ENV=local` uses `LOCAL_UPLOAD_DIR` + FastAPI `BackgroundTasks`; `ENV=production` uses GCS V4 signed URLs (JSON export contract) + Cloud Tasks/Scheduler with OIDC.
 
@@ -39,8 +39,8 @@ Proactively invoke centralized **Global Skills** (`~/.gemini/antigravity-cli/ski
 | `code-review` | PR/`git diff` review categorized as `[BLOCKER]`, `[WARNING]`, `[NIT]` |
 | `speckit-*` & `spec-verifier` (`.agents/skills/`) | Feature lifecycle (`specify`, `clarify`, `plan`, `tasks`, `analyze`, `converge`, `checklist`) and executor sign-off |
 
-## 5. Current Project & Production State (2026-12-10)
-Features `001`–`006`, Polish Group 1, pt-BR UI, PR #31 (`google-cloud-aiplatform` removal), API warm-up on page load, and PR #34 (Night Ledger UI redesign) are merged on `main` and live in production; frontend review fixes and README updates are on `fix/frontend-review-and-readme`.
+## 5. Current Project & Production State (2026-12-22)
+Features `001`–`006`, Polish Group 1, pt-BR UI, PR #31 (`google-cloud-aiplatform` removal), API warm-up on page load, PR #34 (Night Ledger UI redesign + review fixes), and PR #41 (resource limits & input hardening) are merged on `main`; PR #41 review follow-up (`fix/agy-review-pr41`) is signed off and ready to push/PR.
 
 | Scope | Status | Summary |
 | :--- | :--- | :--- |
@@ -50,8 +50,9 @@ Features `001`–`006`, Polish Group 1, pt-BR UI, PR #31 (`google-cloud-aiplatfo
 | `004-automated-cloud-delivery-anomaly-detection` | Complete & Signed Off (33/33) | Keyless WIF `ci.yml`/`cd.yml`, `/health`, transaction batch anomaly detection + risk scoring, 2 sample batches; docs synced post-PR #31 |
 | `005-operational-hardening-and-lifecycle` | Complete & Signed Off (20/20) | OIDC hourly maintenance sweep, CORS-free JSON signed-URL export, bounded sync batch slot, 002 hardening, migration-safety gate |
 | Polish Group 1, pt-BR UI & PR #31 | Complete & Signed Off (2026-12-08) | Right-to-left `X-Forwarded-For`, `AppError`, Dependabot/CI guardrails, CSP/OG tags, Playwright E2E, EN/pt-BR UI, unused `google-cloud-aiplatform` removed |
-| `006-engine-and-tasks-hardening` | Complete & Signed Off (`15/15`, PR #32) | Benford monetary column eligibility, numeral-guard precision, Cloud Tasks OIDC cert cache + `600s` deadline/timeout + deterministic task names |
+| `006-engine-and-tasks-hardening` | Complete & Signed Off (`15/15`, PR #32) | Benford monetary column eligibility, numeral-guard precision, Cloud Tasks OIDC cert cache (60 s forced-refetch cooldown, AC-3.2 amended 2026-12-22) + `600s` deadline/timeout + deterministic task names |
 | API warm-up & Night Ledger UI (PR #34) | Merged & Live (2026-12-10) | Page-load `GET /api/v1/health` warm-up; Light/Dark/System themes, tabbed workspaces, `AuthModal`, `SlideOver`, `WorkspaceOutline`, `localizeRules.ts` (pt-BR rules prose) |
+| Resource limits & input hardening (PR #41 + `fix/agy-review-pr41`) | Signed Off (2026-12-22) | `RequestBodyGuard` (tier-capped demo/standard uploads, large-body slots, OpenAPI `413`/`429`), `LedgerWorkbook` (shared XML node budget, expat EOF flush, out-of-order/duplicate cell & row checks, `openpyxl<3.2`), NUL rejection, nginx gzip, Constitution v2.0.0 |
 
 **Production Snapshot (`quantis-cloud-jvf` / `us-central1`)**:
 - API `https://quantis-api-23zbepah7a-uc.a.run.app` running `gemini-4-hydrogen` (`GCP_LOCATION=global`, `VERTEX_AI_ENABLED=true`, `google-genai` `1.75`, 35 s timeout, 8,192 tokens), verified end-to-end without `google-cloud-aiplatform` (demo upload -> COMPLETED 12 findings, executive report 200 in 18 s, async batch `sync=false` -> COMPLETED `INTELLIGENT` 38.6 MODERATE).
@@ -72,6 +73,6 @@ Features `001`–`006`, Polish Group 1, pt-BR UI, PR #31 (`google-cloud-aiplatfo
 ## 7. Operational Guidelines
 1. **Docs first (`.agents/rules`)**: Query Context7 MCP (`resolve-library-id` -> `query-docs`) before authoring specs or reviewing FastAPI, Pydantic v2, SQLAlchemy 2.0, React/TS/Tailwind, or GCP SDK patterns.
 2. **Verification gates** (checked during PR/phase sign-off):
-   - Backend (`backend/`): `pytest -v` (~2,580 tests, coverage `>= 93%`), `ruff check .`, `ruff format --check .`, `mypy app tests`.
+   - Backend (`backend/`): `pytest -v` (~2,710 tests, coverage `>= 93%`), `ruff check .`, `ruff format --check .`, `mypy app tests`.
    - Frontend (`frontend/`): `npm run lint`, `npx tsc --noEmit`, `npx vitest run` (~545 tests), `npm run test:e2e`.
 3. **Keep this file concise**: Update §5–§6 when features or sign-offs land, and prune resolved items instead of appending phase logs.
