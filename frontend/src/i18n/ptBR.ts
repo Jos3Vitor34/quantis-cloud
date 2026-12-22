@@ -110,6 +110,8 @@ export const ptBR: Messages = {
     introBefore: "Mantenha suas auditorias entre sessões. Prefere explorar antes? A",
     demoLink: "demonstração de 1 clique",
     introAfter: "não exige conta.",
+    retention:
+      "Guardamos suas 25 auditorias e seus 25 lotes mais recentes por 30 dias. Se o armazenamento encher, os mais antigos são apagados antes disso.",
     create: "Criar conta",
     creating: "Criando conta…",
     unknownField: "Confira os dados informados e tente novamente.",

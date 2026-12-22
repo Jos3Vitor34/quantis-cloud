@@ -251,9 +251,13 @@ function RegisterForm({
           hint={t.validation.passwordRules}
           error={fieldErrors.password && fieldMessageText(fieldErrors.password, t)}
         />
+        <p id="register-retention" className="text-ui text-ink-2">
+          {t.register.retention}
+        </p>
         <Button
           type="submit"
           variant="primary"
+          aria-describedby="register-retention"
           block
           // aria-disabled instead of `disabled` keeps keyboard focus on the button.
           aria-disabled={pending}
