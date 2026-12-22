@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import api_router
-from app.core.body_guard import BodyRule, LargeBodies, RequestBodyGuard
+from app.core.body_guard import BodyRule, LargeBodies, RequestBodyGuard, SizeLimit
 from app.core.config import Settings, get_settings
 from app.core.database import get_engine
 from app.core.exceptions import AppError, ErrorCode
@@ -97,7 +97,12 @@ def summarize_validation_errors(errors: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _large_bodies(
-    *, from_bytes: int, slots: int, error_code: ErrorCode, detail: str
+    *,
+    from_bytes: int,
+    slots: int,
+    error_code: ErrorCode,
+    detail: str,
+    demo: SizeLimit | None = None,
 ) -> LargeBodies:
     busy = AppError(
         error_code,
@@ -105,11 +110,21 @@ def _large_bodies(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         headers={"Retry-After": str(LARGE_BODY_RETRY_AFTER_SECONDS)},
     )
-    return LargeBodies(from_bytes=from_bytes, slots=slots, busy=busy)
+    return LargeBodies(from_bytes=from_bytes, slots=slots, busy=busy, demo=demo)
 
 
 def _body_too_large(error_code: ErrorCode, detail: str) -> AppError:
     return AppError(error_code, detail, status_code=status.HTTP_413_CONTENT_TOO_LARGE)
+
+
+def _upload_limit(max_file_bytes: int) -> SizeLimit:
+    return SizeLimit(
+        max_bytes=max_file_bytes + MULTIPART_OVERHEAD_BYTES,
+        too_large=_body_too_large(
+            ErrorCode.AUDIT_FILE_TOO_LARGE,
+            f"The file exceeds the maximum upload size of {max_file_bytes / _MB:g} MB.",
+        ),
+    )
 
 
 def _body_rules(settings: Settings) -> dict[tuple[str, str], BodyRule]:
@@ -117,21 +132,19 @@ def _body_rules(settings: Settings) -> dict[tuple[str, str], BodyRule]:
 
     The slots keep the largest bodies an instance holds within its 1 GiB. Next to a dense audit
     at the row and column caps (about 770 MiB) there is room for one 5 MB batch, whose JSON can
-    take 130 MiB as Python objects, or for a few 25 MB uploads.
+    take 130 MiB as Python objects, or for a few 25 MB uploads (`/tmp` is memory on Cloud Run).
     """
+    upload = _upload_limit(settings.MAX_UPLOAD_BYTES_STANDARD)
     return {
         ("POST", AUDIT_UPLOAD_PATH): BodyRule(
-            max_bytes=settings.MAX_UPLOAD_BYTES_STANDARD + MULTIPART_OVERHEAD_BYTES,
-            too_large=_body_too_large(
-                ErrorCode.AUDIT_FILE_TOO_LARGE,
-                "The file exceeds the maximum upload size of "
-                f"{settings.MAX_UPLOAD_BYTES_STANDARD / _MB:g} MB.",
-            ),
+            max_bytes=upload.max_bytes,
+            too_large=upload.too_large,
             large=_large_bodies(
                 from_bytes=1 * _MB,
                 slots=3,
                 error_code=ErrorCode.AUDIT_RATE_LIMITED,
                 detail="Too many large uploads are in progress. Try again shortly.",
+                demo=_upload_limit(settings.MAX_UPLOAD_BYTES_DEMO),
             ),
         ),
         ("POST", BATCH_SUBMIT_PATH): BodyRule(
