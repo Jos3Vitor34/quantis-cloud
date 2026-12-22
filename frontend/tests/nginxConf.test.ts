@@ -62,6 +62,18 @@ describe("renderNginxConf", () => {
     }
   });
 
+  it("compresses text assets, also behind Cloud Run's front end", () => {
+    // Cloud Run adds a Via header, and nginx leaves such requests uncompressed by default.
+    const directives = rendered.split("\n").map((line) => line.trim());
+    expect(directives).toContain("gzip on;");
+    expect(directives).toContain("gzip_proxied any;");
+    expect(directives).toContain("gzip_vary on;");
+    const types = directives.find((line) => line.startsWith("gzip_types "));
+    for (const type of ["text/css", "application/javascript", "text/javascript", "image/svg+xml"]) {
+      expect(types).toContain(type);
+    }
+  });
+
   it("refuses a template without the placeholder", () => {
     expect(() => renderNginxConf("server {}", "https://api.example.com")).toThrow();
   });
