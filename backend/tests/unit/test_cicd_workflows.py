@@ -556,6 +556,23 @@ def test_dependabot_keeps_the_stack_versions_the_constitution_names() -> None:
     )
 
 
+def test_openpyxl_stays_on_the_minor_whose_internals_the_workbook_guard_overrides() -> None:
+    # `LedgerWorkbook` subclasses openpyxl's private worksheet parser: 3.2 is a reviewed upgrade.
+    pyproject = tomllib.loads(
+        (REPO_ROOT / "backend" / "pyproject.toml").read_text(encoding="utf-8")
+    )
+    (requirement,) = [
+        dependency
+        for dependency in pyproject["project"]["dependencies"]
+        if dependency.startswith("openpyxl")
+    ]
+
+    assert requirement == "openpyxl>=3.1.5,<3.2"
+    assert {"dependency-name": "openpyxl", "versions": [">=3.2"]} in _dependabot_ignores(
+        "uv", "/backend"
+    )
+
+
 def test_dependabot_leaves_planned_frontend_majors_to_a_manual_upgrade() -> None:
     ignores = _dependabot_ignores("npm", "/frontend")
     # react-dom 19 alone cannot install (its types need @types/react 19); jest-dom 8's matcher
