@@ -1,3 +1,4 @@
+import re
 import secrets
 import tempfile
 from pathlib import Path
@@ -385,6 +386,20 @@ def test_env_example_matches_the_feature_005_defaults() -> None:
     documented = {name: values.get(name) for name in FEATURE_005_DEFAULTS}
 
     assert documented == {name: str(value) for name, value in FEATURE_005_DEFAULTS.items()}
+
+
+@pytest.mark.parametrize("catalog", ["en.ts", "ptBR.ts"])
+def test_the_sign_up_copy_states_the_retention_defaults(catalog: str) -> None:
+    path = Path(__file__).resolve().parents[3] / "frontend" / "src" / "i18n" / catalog
+    copy = re.search(r'^ {4}retention:\s+"([^"]+)"', path.read_text(encoding="utf-8"), re.MULTILINE)
+
+    assert copy is not None
+    settings = make_settings()
+    assert [int(number) for number in re.findall(r"\d+", copy[1])] == [
+        settings.MAX_AUDIT_JOBS_PER_USER,
+        settings.MAX_BATCH_EVALUATIONS_PER_USER,
+        settings.STANDARD_DATA_RETENTION_DAYS,
+    ]
 
 
 # --- Polish P1: trusted proxy hops for the client IP -----------------------------------------

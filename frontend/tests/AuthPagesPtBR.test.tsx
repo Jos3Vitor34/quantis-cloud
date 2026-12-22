@@ -102,6 +102,11 @@ describe("registration page in Portuguese", () => {
     renderAppInPortuguese("/register");
     expect(screen.getByRole("heading", { level: 1, name: "Crie sua conta" })).toBeInTheDocument();
     expect(screen.getByText("Pelo menos 8 caracteres, com uma letra e um número.")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Guardamos suas 25 auditorias e seus 25 lotes mais recentes por 30 dias. Se o armazenamento encher, os mais antigos são apagados antes disso.",
+      ),
+    ).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("E-mail"), "auditor@example.com");
     await userEvent.type(screen.getByLabelText("Senha"), "short");
     await userEvent.click(screen.getByRole("button", { name: "Criar conta" }));

@@ -566,6 +566,26 @@ describe("registration", () => {
     );
   });
 
+  const RETENTION =
+    "We keep your 25 newest audits and 25 newest batches for 30 days. If our storage fills up, the oldest are deleted sooner.";
+
+  it("says how long and how much it keeps, before the account is created", () => {
+    renderApp("/register");
+
+    expect(screen.getByText(RETENTION)).toBeVisible();
+    expect(screen.getByRole("button", CREATE)).toHaveAccessibleDescription(RETENTION);
+  });
+
+  it("says the same in the sign-up modal", async () => {
+    renderApp("/");
+    await userEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: /create an account/i }));
+
+    expect(within(dialog).getByText(RETENTION)).toBeVisible();
+    expect(within(dialog).getByRole("button", CREATE)).toHaveAccessibleDescription(RETENTION);
+  });
+
   it("registers with a JSON POST to /api/v1/auth/register", async () => {
     fetchMock.mockResolvedValue(jsonResponse(standardUser(), { status: 201 }));
     renderApp("/register");
