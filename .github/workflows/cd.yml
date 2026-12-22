@@ -104,10 +104,14 @@ jobs:
           export JWT_SECRET_KEY
           docker run --rm --env ENV=production --env DATABASE_URL --env JWT_SECRET_KEY "$API_IMAGE" alembic upgrade head
 
-      - name: Deploy candidate revisions without traffic
+      # Its own step, so the cleanup at the end knows the name even if a deploy fails halfway.
+      - name: Name the candidate tag
         run: |
           CANDIDATE_TAG=candidate-${DEPLOY_SHA::7}
           echo "CANDIDATE_TAG=$CANDIDATE_TAG" >> "$GITHUB_ENV"
+
+      - name: Deploy candidate revisions without traffic
+        run: |
           gcloud run deploy quantis-api \
             --image="$API_IMAGE" \
             --region=us-central1 \
@@ -165,7 +169,14 @@ jobs:
           gcloud run services update-traffic quantis-api --region=us-central1 --to-latest
           gcloud run services update-traffic quantis-web --region=us-central1 --to-latest
 
+      # Also after a failed or cancelled deployment: a tag keeps its revision reachable at a
+      # public URL, on the production database, long after newer code has replaced it. gcloud
+      # ignores a tag the service does not have, so a deployment that stopped halfway is fine.
       - name: Remove the candidate tags
+        if: always() && env.CANDIDATE_TAG != ''
         run: |
-          gcloud run services update-traffic quantis-api --region=us-central1 --remove-tags="$CANDIDATE_TAG"
-          gcloud run services update-traffic quantis-web --region=us-central1 --remove-tags="$CANDIDATE_TAG"
+          failed=0
+          for service in quantis-api quantis-web; do
+            gcloud run services update-traffic "$service" --region=us-central1 --remove-tags="$CANDIDATE_TAG" || failed=1
+          done
+          exit "$failed"
