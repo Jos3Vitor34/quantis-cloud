@@ -2,7 +2,7 @@
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-10-30
-**Feature**: [spec.md](file:///C:/Users/josev/Desktop/quantis-cloud/specs/002-spreadsheet-audit-engine/spec.md)
+**Feature**: [spec.md](../spec.md)
 
 ## Content Quality
 
