@@ -399,6 +399,70 @@ async def test_an_upload_is_kept_when_the_jobs_state_cannot_be_read(
     assert stored_files() == [upload_key(job_id, "CSV")]
 
 
+@pytest.mark.parametrize("worker_ends_in", ["a result", "an error"])
+@pytest.mark.usefixtures("live_app")
+async def test_a_late_batch_worker_does_not_overrule_the_sweep(
+    worker_ends_in: str, committed_db: Sessions, held_evaluation: HeldCall
+) -> None:
+    if worker_ends_in == "an error":
+        failing(held_evaluation)
+    batch_id = await queued_batch(committed_db)
+    worker = asyncio.create_task(batch_anomaly_service.process_batch_evaluation(batch_id))
+    await held_evaluation.started()
+    swept_at = utcnow() + OVERDUE
+
+    swept = await sweep(committed_db, now=swept_at)
+    held_evaluation.release()
+    await worker
+
+    assert swept.recovered_batch_evaluations == 1
+    batch = await batch_row(committed_db, batch_id)
+    assert batch is not None
+    assert (batch.status, batch.error_message, batch.completed_at) == (
+        "FAILED",
+        maintenance_service.BATCH_RECOVERY_MESSAGE,
+        swept_at,
+    )
+    assert batch.anomaly_count == 0
+    assert await stored_findings(committed_db, FlaggedTransactionAnomaly) == 0
+    assert stored_files() == []
+
+
+@pytest.mark.usefixtures("live_app")
+async def test_a_demo_user_deleted_during_their_batch_leaves_nothing_behind(
+    committed_db: Sessions, held_evaluation: HeldCall, caplog: pytest.LogCaptureFixture
+) -> None:
+    batch_id = await queued_batch(committed_db)
+    worker = asyncio.create_task(batch_anomaly_service.process_batch_evaluation(batch_id))
+    await held_evaluation.started()
+
+    async with committed_db() as session:
+        await session.execute(delete(User))
+        await session.commit()
+    held_evaluation.release()
+    await worker
+
+    assert await batch_row(committed_db, batch_id) is None
+    assert await stored_findings(committed_db, FlaggedTransactionAnomaly) == 0
+    assert stored_files() == []
+    assert [record for record in caplog.records if record.levelname == "ERROR"] == []
+
+
+@pytest.mark.usefixtures("live_app")
+async def test_a_committed_batch_survives_a_worker_that_fails_right_after(
+    committed_db: Sessions, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raising_after_commit(monkeypatch, batch_anomaly_service, ConnectionError("reply lost"))
+    batch_id = await queued_batch(committed_db)
+
+    await batch_anomaly_service.process_batch_evaluation(batch_id)
+
+    batch = await batch_row(committed_db, batch_id)
+    assert batch is not None
+    assert (batch.status, batch.error_message) == ("COMPLETED", None)
+    assert await stored_findings(committed_db, FlaggedTransactionAnomaly) == batch.anomaly_count
+
+
 # --- several users at once ----------------------------------------------------------------------
 
 
