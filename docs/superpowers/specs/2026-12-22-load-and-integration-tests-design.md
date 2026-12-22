@@ -261,7 +261,7 @@ the behaviour; otherwise it is reported first.
 | 100,000-row audit | 45,000 | 135,000 | 10,054, 10,310, 10,032 |
 | 100,000-row export | 30,000 | 90,000 | 15,218, 15,320, 14,943 |
 
-Each pass finished 841 jobs and met 135 to 146 expected 429s. Peak memory was 494 to 526 MiB.
+Each pass finished 841 jobs and met 138 to 153 expected 429s. Peak memory was 494 to 526 MiB.
 
 **Found: polling stalls during a large export.** While the workbook is being written, status polls
 of other users sometimes wait 1 to 2.6 s. Over repeated runs their p95 went from 102 to 1,659 ms,
