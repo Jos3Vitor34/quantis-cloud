@@ -247,6 +247,30 @@ describe("ExecutiveReportPanel", () => {
     );
   });
 
+  it("offers no regeneration for a shared sample the model has already reported on", async () => {
+    const { loader, settle } = controlledLoader();
+    render(<ExecutiveReportPanel jobId={JOB_ID} loadReport={loader} shared />);
+    await settle(0, executiveReport({ is_fallback: false }));
+
+    // The server returns the saved report whatever is asked, so the button would do nothing.
+    expect(screen.getByText(/written by gemini/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Regenerate report" })).not.toBeInTheDocument();
+  });
+
+  it("lets a visitor ask for a shared sample's first model-written report", async () => {
+    const user = userEvent.setup();
+    const { loader, settle } = controlledLoader();
+    render(<ExecutiveReportPanel jobId={JOB_ID} loadReport={loader} shared />);
+    await settle(0, executiveReport({ is_fallback: true, model_name: "deterministic-fallback-v1" }));
+
+    await user.click(screen.getByRole("button", { name: "Regenerate report" }));
+    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: true });
+    await settle(1, executiveReport({ is_fallback: false }));
+
+    expect(screen.getByRole("status")).toHaveTextContent("Report regenerated.");
+    expect(screen.queryByRole("button", { name: "Regenerate report" })).not.toBeInTheDocument();
+  });
+
   it("explains a refused regeneration and keeps the cached report", async () => {
     const user = userEvent.setup();
     const { loader, settle } = controlledLoader();
