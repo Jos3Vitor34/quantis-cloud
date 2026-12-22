@@ -64,6 +64,7 @@ class RequestBodyGuard:
         rule = self.rules.get(route, self.default)
         headers = Headers(scope=scope)
         received = 0
+        complete = False
         holds_slot = False
         answering = False
         refusal: AppError | None = None
@@ -90,8 +91,9 @@ class RequestBodyGuard:
             return None
 
         async def guarded_receive() -> Message:
-            nonlocal received, refusal
+            nonlocal received, complete, refusal
             message = await receive()
+            complete = not message.get("more_body", False)
             # Once the answer has started nothing parses the body any more.
             if message["type"] == "http.request" and not answering:
                 received += len(message.get("body", b""))
@@ -120,14 +122,29 @@ class RequestBodyGuard:
             if holds_slot:
                 self._large_in_flight[route] -= 1
         if refusal is not None:
+            if refusal is not rule.too_large and not complete:
+                await _drop(receive, rule.max_bytes - received)
             await _refuse(refusal, scope, receive, send)
+
+
+async def _drop(receive: Receive, remaining: int) -> None:
+    """Read and forget the rest of a refused body, up to the route's limit.
+
+    A client that is still sending when the connection closes sees a network error instead of
+    the answer, so it could neither renew its token after a 401 nor wait out a 429.
+    """
+    while remaining >= 0:
+        message = await receive()
+        remaining -= len(message.get("body", b""))
+        if not message.get("more_body", False):  # the end of the body, or a disconnect
+            return
 
 
 async def _refuse(error: AppError, scope: Scope, receive: Receive, send: Send) -> None:
     response = JSONResponse(
         status_code=error.status_code,
         content={"detail": error.detail, "error_code": error.error_code.value},
-        # The rest of the body is never read, so the connection cannot be reused.
+        # The body may not have been read to its end, so the connection cannot be reused.
         headers={**(error.headers or {}), "Connection": "close"},
     )
     await response(scope, receive, send)

@@ -225,20 +225,10 @@ async def test_a_large_body_needs_a_valid_access_token(
     assert reader.bodies == []
 
 
-@pytest.mark.parametrize("declared", [True, False], ids=["declared", "streamed"])
-@pytest.mark.parametrize(
-    ("size", "signed_in", "status", "read"),
-    [
-        (UPLOAD_LIMIT, False, 401, UPLOAD_LIMIT),
-        (UPLOAD_LIMIT, True, 429, UPLOAD_LIMIT),
-        (UPLOAD_LIMIT * 3, True, 413, UPLOAD_LIMIT + 50),
-    ],
-)
-async def test_a_refused_body_within_the_limit_is_read_to_its_end_and_dropped(
-    declared: bool, size: int, signed_in: bool, status: int, read: int
-) -> None:
-    # A browser still sending when the connection closes reports a network error: the SPA would
-    # neither renew an expired token (401) nor say when to retry (429).
+async def refused_upload(
+    size: int, *, declared: bool, signed_in: bool = True
+) -> tuple[httpx.Response, int]:
+    """Send `size` bytes while no slot is free: the answer, and how many bytes were read."""
     sent = 0
 
     async def body() -> AsyncIterator[bytes]:
@@ -252,12 +242,27 @@ async def test_a_refused_body_within_the_limit_is_read_to_its_end_and_dropped(
         headers["Content-Length"] = str(size)
     async with client_for(guarded(Reader(), slots=0)) as client:
         response = await client.post(UPLOADS, content=body(), headers=headers)
+    return response, sent
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "streamed"])
+@pytest.mark.parametrize(("signed_in", "status"), [(False, 401), (True, 429)])
+async def test_a_refused_body_within_the_limit_is_read_to_its_end_and_dropped(
+    declared: bool, signed_in: bool, status: int
+) -> None:
+    # A browser still sending when the connection closes reports a network error: the SPA would
+    # neither renew an expired token (401) nor say when to retry (429).
+    response, read = await refused_upload(UPLOAD_LIMIT, declared=declared, signed_in=signed_in)
 
     assert response.status_code == status
-    if status == 413:
-        assert sent <= read
-    else:
-        assert sent == read
+    assert read == UPLOAD_LIMIT
+
+
+async def test_a_body_declared_past_the_limit_is_not_read_at_all() -> None:
+    response, read = await refused_upload(UPLOAD_LIMIT + 1, declared=True)
+
+    assert response.status_code == 413
+    assert read == 0
 
 
 async def test_a_refused_body_that_goes_past_the_limit_is_not_read_further() -> None:
