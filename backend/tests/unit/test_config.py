@@ -20,6 +20,7 @@ SETTINGS_ENV_VARS = (
     "DEMO_RATE_LIMIT_PER_HOUR",
     "REGISTER_RATE_LIMIT_PER_HOUR",
     "LOGIN_RATE_LIMIT_PER_MINUTE",
+    "REFRESH_RATE_LIMIT_PER_HOUR",
     "PASSWORD_OP_TIMEOUT_SECONDS",
     "CORS_ORIGINS",
     "K_SERVICE",
@@ -85,6 +86,8 @@ def test_defaults_match_spec() -> None:
     assert settings.DEMO_RATE_LIMIT_PER_HOUR == 10
     assert settings.REGISTER_RATE_LIMIT_PER_HOUR == 10
     assert settings.LOGIN_RATE_LIMIT_PER_MINUTE == 10
+    assert settings.REFRESH_RATE_LIMIT_PER_HOUR == 60
+    assert env_example_values()["REFRESH_RATE_LIMIT_PER_HOUR"] == "60"
     assert settings.PASSWORD_OP_TIMEOUT_SECONDS == 2.0
     assert settings.CORS_ORIGINS == ["http://localhost:5173"]
 
