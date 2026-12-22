@@ -208,6 +208,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Session renewal rate limit exceeded (maximum 60 renewals per hour per client IP).
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 3600
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/auth/logout:
     post:

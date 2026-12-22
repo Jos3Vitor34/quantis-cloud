@@ -516,6 +516,7 @@ function ReportView({
                   <ExecutiveReportPanel
                     jobId={job.id}
                     loadReport={loadExecutiveReport}
+                    shared={job.is_sample}
                     showDetails={activeTab === "risks"}
                     tabsBar={subTabsBar}
                   />

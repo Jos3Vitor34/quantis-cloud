@@ -68,6 +68,15 @@ def commands(script: str) -> list[str]:
     return [line.strip() for line in joined.splitlines() if line.strip()]
 
 
+def pinned_actions(name: str) -> list[tuple[str, str, str]]:
+    """`(action, commit, release)` of each `uses: owner/action@<commit> # vX.Y.Z` line, in order.
+
+    Read from the text, because the release is a YAML comment. Other forms are not matched.
+    """
+    line = re.compile(r"uses: ([\w.-]+/[\w./-]+)@([0-9a-f]{40}) # (v\d+\.\d+\.\d+)$", re.MULTILINE)
+    return [(m[1], m[2], m[3]) for m in line.finditer(workflow_text(name).replace("\r\n", "\n"))]
+
+
 def step_commands(step: dict[str, Any]) -> list[str]:
     return commands(step.get("run", ""))
 
@@ -127,9 +136,9 @@ def test_ci_scans_the_full_history_for_secrets_with_gitleaks() -> None:
     scanning = [
         job
         for job in jobs.values()
-        if any(step.get("uses") == "gitleaks/gitleaks-action@v3" for step in steps(job))
+        if any(step.get("uses", "").startswith("gitleaks/gitleaks-action@") for step in steps(job))
     ]
-    assert len(scanning) == 1, "exactly one job must run gitleaks/gitleaks-action@v3"
+    assert len(scanning) == 1, "exactly one job must run gitleaks/gitleaks-action"
 
     checkout = next(
         step for step in steps(scanning[0]) if step.get("uses", "").startswith("actions/checkout@")
@@ -221,13 +230,17 @@ def test_no_step_or_job_may_fail_silently(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", ["ci.yml", "cd.yml"])
-def test_every_action_is_pinned_to_a_version(name: str) -> None:
+def test_every_action_is_pinned_to_a_commit_and_names_its_release(name: str) -> None:
+    # Whoever controls an action's repository can move its tags, and the CD job holds a token that
+    # deploys. A commit cannot be moved. Dependabot updates the commit and the comment together.
     used = [step["uses"] for step in all_steps(workflow(name)) if "uses" in step]
+    pinned = pinned_actions(name)
 
     assert used
-    for reference in used:
-        assert re.fullmatch(r"[\w.-]+/[\w./-]+@[\w.-]+", reference), reference
-        assert not reference.endswith(("@main", "@master"))
+    assert [f"{action}@{commit}" for action, commit, _release in pinned] == used
+    # One commit per action across both workflows, so none is left behind on an older one.
+    everywhere = set(pinned_actions("ci.yml") + pinned_actions("cd.yml"))
+    assert len(everywhere) == len({action for action, _commit, _release in everywhere})
 
 
 # The first major version of each action that runs on Node 24. GitHub removed Node 20 from its
@@ -244,12 +257,9 @@ FIRST_NODE_24_MAJOR = {
 
 @pytest.mark.parametrize("name", ["ci.yml", "cd.yml"])
 def test_every_action_runs_on_node_24(name: str) -> None:
-    for reference in (step["uses"] for step in all_steps(workflow(name)) if "uses" in step):
-        action, _, version = reference.partition("@")
+    for action, _commit, release in pinned_actions(name):
         assert action in FIRST_NODE_24_MAJOR, f"{action}: check its runtime, then list it here"
-        major = re.match(r"v(\d+)", version)
-        assert major is not None, reference
-        assert int(major.group(1)) >= FIRST_NODE_24_MAJOR[action], reference
+        assert int(release[1:].split(".")[0]) >= FIRST_NODE_24_MAJOR[action], f"{action} {release}"
 
 
 # --- cd.yml -----------------------------------------------------------------------------------
@@ -325,7 +335,6 @@ def test_cd_authenticates_with_workload_identity_federation() -> None:
     assert len(auth_steps) == 1
     auth = auth_steps[0]
 
-    assert auth["uses"] == "google-github-actions/auth@v3"
     assert set(auth["with"]) == {"workload_identity_provider", "service_account"}
     assert re.fullmatch(
         r"projects/\$\{\{ vars\.GCP_PROJECT_NUMBER \}\}/locations/global"
@@ -384,6 +393,21 @@ def test_cd_deploys_both_services_as_untrafficked_tagged_candidates() -> None:
         assert any(flag.startswith("--image=") for flag in flags)
     assert '--image="$API_IMAGE"' in deploys[0]
     assert '--image="$WEB_IMAGE"' in deploys[1]
+
+
+def test_cd_states_the_limits_that_bound_the_cost_of_both_services() -> None:
+    # A flag that is left out keeps whatever the live service has, so a change made by hand would
+    # survive every deployment. CPU billed only during requests is the largest of them.
+    deploys = [c for c in job_commands(deploy_job()) if c.startswith("gcloud run deploy")]
+    api, web = (command.split() for command in deploys)
+
+    for flags in (api, web):
+        assert "--cpu-throttling" in flags
+        assert "--cpu=1" in flags
+    assert "--memory=1Gi" in api
+    # nginx only sends small static files.
+    assert "--memory=256Mi" in web
+    assert "--timeout=15" in web
 
 
 def test_cd_gives_the_api_a_request_timeout_as_long_as_the_cloud_tasks_deadline() -> None:

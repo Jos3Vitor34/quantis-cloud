@@ -171,7 +171,7 @@ function clickDownloadLink(href: string, filename: string): void {
 /**
  * Downloads the highlighted Excel workbook of a COMPLETED job and hands it to the browser as a
  * file. Locally the API streams the workbook itself (200, binary); in production it answers
- * 200 JSON with a 15-minute signed storage URL, which the browser downloads directly: no second
+ * 200 JSON with a one-minute signed storage URL, which the browser downloads directly: no second
  * fetch, so the access token never reaches storage and the bucket needs no CORS. A streamed
  * workbook is named by its Content-Disposition, else `fallbackFilename`. Rejects with
  * `ApiError` (409 `AUDIT_JOB_NOT_COMPLETED`, 404, ...) without downloading anything.

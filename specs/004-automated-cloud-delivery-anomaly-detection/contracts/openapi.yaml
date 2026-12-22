@@ -237,6 +237,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Session renewal rate limit exceeded (maximum 60 renewals per hour per client IP).
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 3600
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/auth/logout:
     post:
@@ -534,7 +546,8 @@ paths:
         cached report from PostgreSQL (`200 OK`) if already generated, or synthesizes,
         reconciles 1:1 against `metadata_summary`, caches, and returns it on first
         request. When `force=true`, bypasses cache and regenerates the report (rate-limited
-        to 10 requests per hour per client IP).
+        to 10 requests per hour per client IP), except that the AI-written report of a shared
+        sample audit is returned as saved.
       operationId: getExecutiveReport
       security:
         - BearerAuth: []
@@ -1964,6 +1977,7 @@ components:
             - AUDIT_JOB_NOT_COMPLETED
             - AUDIT_RATE_LIMITED
             - AUDIT_REPORT_RATE_LIMITED
+            - AUDIT_EXPORT_RATE_LIMITED
             - BATCH_EVALUATION_NOT_FOUND
             - BATCH_EVALUATION_RATE_LIMITED
             - VALIDATION_ERROR

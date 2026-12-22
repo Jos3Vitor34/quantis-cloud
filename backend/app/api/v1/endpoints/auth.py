@@ -9,6 +9,7 @@ from app.core.database import get_db_session
 from app.core.rate_limit import (
     enforce_demo_rate_limit,
     enforce_login_rate_limit,
+    enforce_refresh_rate_limit,
     enforce_register_rate_limit,
 )
 from app.models import User
@@ -101,6 +102,7 @@ async def create_demo_session(
     operation_id="refreshSession",
     summary="Rotate session credentials using a valid refresh token",
     response_model=TokenResponse,
+    dependencies=[Depends(enforce_refresh_rate_limit)],
     responses={
         **BODY_TOO_LARGE_RESPONSE,
         **VALIDATION_ERROR_RESPONSE,
@@ -108,6 +110,7 @@ async def create_demo_session(
             "model": ErrorResponse,
             "description": "Refresh token is invalid, expired, revoked, or the demo hour is over.",
         },
+        429: rate_limited_response("Session renewal rate limit exceeded."),
     },
 )
 async def refresh_session(

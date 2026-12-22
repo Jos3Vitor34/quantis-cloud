@@ -610,6 +610,7 @@ async def test_each_endpoint_has_its_own_budget(
     [
         pytest.param(REGISTER_PATH, "REGISTER_RATE_LIMIT_PER_HOUR", id="register"),
         pytest.param(LOGIN_PATH, "LOGIN_RATE_LIMIT_PER_MINUTE", id="login"),
+        pytest.param("/api/v1/auth/refresh", "REFRESH_RATE_LIMIT_PER_HOUR", id="refresh"),
     ],
 )
 async def test_budgets_are_per_client_ip_behind_cloud_run(
@@ -617,6 +618,8 @@ async def test_budgets_are_per_client_ip_behind_cloud_run(
 ) -> None:
     configure(monkeypatch, ENV="staging", **{setting: "1"})
     payload = {"email": EMAIL, "password": PASSWORD}
+    if path.endswith("/refresh"):
+        payload = {"refresh_token": "x" * 64}
 
     async with client_for(db_session) as client:
         first = await client.post(path, json=payload, headers={"X-Forwarded-For": "198.51.100.1"})
@@ -814,6 +817,34 @@ async def test_the_refreshed_access_token_opens_the_profile_endpoint(
 
     assert response.status_code == 200
     assert response.json() == session["user"]
+
+
+async def test_a_renewal_loop_stops_at_the_hourly_budget(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every renewal inserts a row that is kept for days: unlimited, one session could fill the
+    # database.
+    configure(monkeypatch, REFRESH_RATE_LIMIT_PER_HOUR="2")
+
+    async with client_for(db_session) as client:
+        token = (await registered_login(client))["refresh_token"]
+        for _ in range(2):
+            renewed = await refresh_with(client, token)
+            assert renewed.status_code == 200
+            token = renewed.json()["refresh_token"]
+        refused = await refresh_with(client, token)
+
+        assert refused.status_code == 429
+        assert refused.json() == {
+            "detail": "Too many session renewals. Try again later.",
+            "error_code": "AUTH_RATE_LIMITED",
+        }
+        assert 0 < int(refused.headers["Retry-After"]) <= 3600
+        assert await count_rows(db_session, RefreshToken) == 3  # the login and two renewals
+        # The refusal did not spend the token, and signing out is never refused: a visitor who
+        # leaves must not leave a valid token behind.
+        for _ in range(3):
+            assert (await logout_with(client, token)).status_code == 200
 
 
 async def test_refresh_needs_no_access_token(client: httpx.AsyncClient) -> None:

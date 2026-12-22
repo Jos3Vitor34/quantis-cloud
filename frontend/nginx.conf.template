@@ -2,10 +2,12 @@ server {
     listen 8080;
     root /usr/share/nginx/html;
     index index.html;
+    server_tokens off;
 
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()" always;
     # Rendered at build time (scripts/nginxConf.ts): __API_ORIGIN__ becomes the API's origin.
     # style-src-attr allows the inline style attributes React sets for chart bars and meters;
     # font-src allows data: because Vite inlines small font files into the CSS.

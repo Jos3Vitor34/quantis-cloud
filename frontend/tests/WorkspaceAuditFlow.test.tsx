@@ -967,8 +967,28 @@ describe("executive report and Excel export in the workspace", () => {
     expect(request?.search).toBe("");
   });
 
-  it("regenerates the executive report with force on request", async () => {
+  it("offers no regeneration on a shared sample that has its model-written report", async () => {
     routeFetch(fetchMock, completedTravelRoutes());
+    await openDemoWorkspace();
+    const reportView = await findReport(TRAVEL.filename);
+
+    expect(
+      await reportView.findByText(
+        "The travel claims hold one executable payload and two outlier claims.",
+      ),
+    ).toBeVisible();
+    expect(TRAVEL.is_sample).toBe(true);
+    expect(reportView.queryByRole("button", { name: "Regenerate report" })).not.toBeInTheDocument();
+  });
+
+  it("regenerates the executive report of the visitor's own audit with force on request", async () => {
+    routeFetch(
+      fetchMock,
+      completedTravelRoutes({
+        [`GET ${AUDITS_URL}`]: () =>
+          jsonResponse({ items: [{ ...TRAVEL, is_sample: false }], total: 1 }),
+      }),
+    );
     await openDemoWorkspace();
     const reportView = await findReport(TRAVEL.filename);
 

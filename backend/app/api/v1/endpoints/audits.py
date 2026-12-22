@@ -22,7 +22,7 @@ from app.api.deps import get_audit_task_dispatcher, get_current_user, get_upload
 from app.api.v1.responses import rate_limited_response
 from app.core.config import get_settings
 from app.core.database import get_db_session
-from app.core.rate_limit import enforce_audit_upload_rate_limit
+from app.core.rate_limit import check_audit_export_rate_limit, enforce_audit_upload_rate_limit
 from app.models import AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.schemas.audit import (
@@ -258,14 +258,19 @@ async def get_executive_report(
         **NOT_FOUND_RESPONSE,
         **NOT_COMPLETED_RESPONSE,
         **_validation_error_response("Path parameter validation error."),
+        429: rate_limited_response(
+            "Export rate limit exceeded (maximum 10 workbook downloads per hour per client IP)."
+        ),
     },
 )
 async def export_audit_workbook(
     job_id: uuid.UUID,
+    request: Request,
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     storage: Annotated[StorageProvider, Depends(get_upload_storage)],
 ) -> Response:
+    check_audit_export_rate_limit(request)
     workbook = await excel_exporter.export_audit_workbook_for_user(session, user, job_id, storage)
     if isinstance(workbook, excel_exporter.SignedWorkbookUrl):
         # JSON rather than a 307: a cross-origin redirect from fetch() would need bucket CORS,

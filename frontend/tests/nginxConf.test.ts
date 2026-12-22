@@ -52,11 +52,21 @@ describe("renderNginxConf", () => {
     );
   });
 
+  it("turns off the browser features the app never asks for", () => {
+    expect(rendered).toContain(
+      'add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()" always;',
+    );
+  });
+
+  it("does not say which nginx version answers", () => {
+    expect(rendered.split("\n").map((line) => line.trim())).toContain("server_tokens off;");
+  });
+
   it("sends every header on error responses too", () => {
     const headerLines = rendered
       .split("\n")
       .filter((line) => line.trimStart().startsWith("add_header"));
-    expect(headerLines).toHaveLength(5);
+    expect(headerLines).toHaveLength(6);
     for (const line of headerLines) {
       expect(line.trimEnd()).toMatch(/ always;$/);
     }

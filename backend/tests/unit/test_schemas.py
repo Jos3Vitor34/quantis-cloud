@@ -83,7 +83,7 @@ def test_error_codes_match_openapi_enum() -> None:
     # Same values in the same order as the canonical spec's ErrorResponse.error_code enum, so
     # the generated /openapi.json lists them identically (feature 002 added the AUDIT_* codes,
     # feature 003 AUDIT_JOB_NOT_COMPLETED and AUDIT_REPORT_RATE_LIMITED, feature 004 the
-    # BATCH_EVALUATION_* codes).
+    # BATCH_EVALUATION_* codes, and the limits of 2026-12-22 AUDIT_EXPORT_RATE_LIMITED).
     assert [code.value for code in ErrorCode] == [
         "AUTH_EMAIL_ALREADY_EXISTS",
         "AUTH_INVALID_CREDENTIALS",
@@ -99,6 +99,7 @@ def test_error_codes_match_openapi_enum() -> None:
         "AUDIT_JOB_NOT_COMPLETED",
         "AUDIT_RATE_LIMITED",
         "AUDIT_REPORT_RATE_LIMITED",
+        "AUDIT_EXPORT_RATE_LIMITED",
         "BATCH_EVALUATION_NOT_FOUND",
         "BATCH_EVALUATION_RATE_LIMITED",
         "VALIDATION_ERROR",

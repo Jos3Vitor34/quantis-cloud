@@ -53,5 +53,8 @@ frontend/test-results/
 frontend/playwright-report/
 .playwright-mcp/
 
+# Claude Code settings of one machine
+.claude/*.local.json
+
 # Superpowers local state
 .superpowers/sdd/

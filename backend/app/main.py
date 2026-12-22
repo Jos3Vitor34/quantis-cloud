@@ -15,11 +15,13 @@ from app.core.config import Settings, get_settings
 from app.core.database import get_engine
 from app.core.exceptions import AppError, ErrorCode
 from app.core.rate_limit import (
+    AUDIT_EXPORT_RATE_LIMIT_WINDOW_SECONDS,
     AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
     BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS,
     DEMO_RATE_LIMIT_WINDOW_SECONDS,
     EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    REFRESH_RATE_LIMIT_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
 )
@@ -203,6 +205,10 @@ def create_app() -> FastAPI:
         limit=settings.LOGIN_RATE_LIMIT_PER_MINUTE,
         window_seconds=LOGIN_RATE_LIMIT_WINDOW_SECONDS,
     )
+    app.state.refresh_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.REFRESH_RATE_LIMIT_PER_HOUR,
+        window_seconds=REFRESH_RATE_LIMIT_WINDOW_SECONDS,
+    )
     app.state.audit_upload_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR,
         window_seconds=AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
@@ -211,6 +217,10 @@ def create_app() -> FastAPI:
     app.state.executive_report_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.AUDIT_REPORT_RATE_LIMIT_PER_HOUR,
         window_seconds=EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    app.state.audit_export_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.AUDIT_EXPORT_RATE_LIMIT_PER_HOUR,
+        window_seconds=AUDIT_EXPORT_RATE_LIMIT_WINDOW_SECONDS,
     )
     # Feature 004: transaction batch submissions (POST /batches), 10/hour/IP by default.
     app.state.batch_evaluation_rate_limiter = SlidingWindowRateLimiter(

@@ -427,6 +427,8 @@ export const ptBR: Messages = {
       AUDIT_RATE_LIMITED: "Você enviou muitas planilhas. Tente novamente mais tarde.",
       AUDIT_REPORT_RATE_LIMITED:
         "Você gerou muitos relatórios executivos. Tente novamente mais tarde.",
+      AUDIT_EXPORT_RATE_LIMITED:
+        "Você baixou muitas exportações para Excel. Tente novamente mais tarde.",
       BATCH_EVALUATION_NOT_FOUND: "Esta avaliação de lote não foi encontrada.",
       BATCH_EVALUATION_RATE_LIMITED:
         "Você enviou muitos lotes de transações. Tente novamente mais tarde.",

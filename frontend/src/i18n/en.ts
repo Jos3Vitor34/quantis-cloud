@@ -440,6 +440,7 @@ export const en = {
       AUDIT_JOB_NOT_COMPLETED:
         "The executive report and Excel export are available once the audit has completed.",
       AUDIT_REPORT_RATE_LIMITED: "You have generated too many executive reports. Try again later.",
+      AUDIT_EXPORT_RATE_LIMITED: "You have downloaded too many Excel exports. Try again later.",
       BATCH_EVALUATION_NOT_FOUND: "This batch evaluation could not be found.",
       BATCH_EVALUATION_RATE_LIMITED:
         "You have submitted too many transaction batches. Try again later.",

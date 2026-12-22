@@ -176,7 +176,7 @@ export interface ExecutiveReportResponse {
  * The browser downloads `download_url` directly; locally the workbook itself is streamed.
  */
 export interface AuditExportSignedUrlResponse {
-  /** Time-limited (15-minute) GCS Signed URL v4 with an attachment disposition. */
+  /** Time-limited (60-second) GCS Signed URL v4 with an attachment disposition. */
   download_url: string;
   /** ISO-8601 UTC expiry of the signed URL. */
   expires_at: string;

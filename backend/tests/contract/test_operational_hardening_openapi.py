@@ -1,7 +1,7 @@
 """Contract tests for feature 005 (T019) against the canonical `specs/openapi.yaml`.
 
 The feature 005 contract copy must be byte-identical to the canonical spec, which now holds 19
-operations and 17 error codes. The generated `/openapi.json` must match it as a whole: exactly
+operations and 18 error codes. The generated `/openapi.json` must match it as a whole: exactly
 the canonical operations, each structurally equal to the spec (operationId, tags, security,
 request body, parameters, response codes, content and headers), exactly the canonical component
 schemas (plus the app's named `ErrorCode` enum) and the same security schemes. Feature 005's own
@@ -76,10 +76,10 @@ def test_the_feature_005_contract_copy_is_byte_identical_to_the_canonical_spec()
     assert CONTRACT_COPY.read_bytes() == CANONICAL.read_bytes()
 
 
-def test_the_canonical_spec_declares_19_operations_and_17_error_codes() -> None:
+def test_the_canonical_spec_declares_19_operations_and_18_error_codes() -> None:
     assert len(SPEC_OPERATIONS) == 19
-    assert len(error_code_enum(SPEC)) == 17
-    assert len(set(error_code_enum(SPEC))) == 17
+    assert len(error_code_enum(SPEC)) == 18
+    assert len(set(error_code_enum(SPEC))) == 18
 
 
 def test_backend_error_codes_are_the_canonical_ones_in_order() -> None:

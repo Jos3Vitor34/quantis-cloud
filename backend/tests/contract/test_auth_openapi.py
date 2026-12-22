@@ -255,6 +255,24 @@ async def test_register_rate_limit_conforms_to_error_response_with_retry_after(
     assert response.json()["error_code"] == "AUTH_RATE_LIMITED"
 
 
+async def test_refresh_rate_limit_conforms_to_error_response_with_retry_after(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REFRESH_RATE_LIMIT_PER_HOUR", "1")
+    get_settings.cache_clear()
+    payload = {"refresh_token": "x" * 64}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=build_app(db_session)), base_url="http://test"
+    ) as client:
+        assert (await client.post(REFRESH_PATH, json=payload)).status_code == 401
+        response = await client.post(REFRESH_PATH, json=payload)
+
+    assert response.status_code == 429
+    assert_conforms(response, REFRESH_PATH, "post")
+    assert response.json()["error_code"] == "AUTH_RATE_LIMITED"
+
+
 async def test_login_rate_limit_conforms_to_error_response_with_retry_after(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -67,7 +67,7 @@ class StorageProvider(Protocol):
         ...
 
     async def signed_download_url(
-        self, key: str, *, download_filename: str, expires_seconds: int = 900
+        self, key: str, *, download_filename: str, expires_seconds: int = 60
     ) -> tuple[str, datetime] | None:
         """A time-limited GET URL for the object and its UTC expiry, or None if not supported.
 
@@ -95,7 +95,7 @@ class LocalStorageProvider:
         await asyncio.to_thread(self.path_for(key).unlink, missing_ok=True)
 
     async def signed_download_url(
-        self, key: str, *, download_filename: str, expires_seconds: int = 900
+        self, key: str, *, download_filename: str, expires_seconds: int = 60
     ) -> tuple[str, datetime] | None:
         """Local files are served by the API itself (200 with the bytes), never signed."""
         _check_key(key)
@@ -170,7 +170,7 @@ class GCSStorageProvider:
         await asyncio.to_thread(self._delete, _check_key(key))
 
     async def signed_download_url(
-        self, key: str, *, download_filename: str, expires_seconds: int = 900
+        self, key: str, *, download_filename: str, expires_seconds: int = 60
     ) -> tuple[str, datetime] | None:
         return await asyncio.to_thread(
             self._sign,

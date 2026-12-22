@@ -286,7 +286,7 @@ async def test_gcs_calls_run_off_the_event_loop_thread() -> None:
     assert loop_thread not in bucket.threads
 
 
-async def test_gcs_signs_a_fifteen_minute_v4_get_url_with_an_attachment_filename() -> None:
+async def test_gcs_signs_a_one_minute_v4_get_url_with_an_attachment_filename() -> None:
     provider, bucket = gcs()
     await provider.save(export_key(JOB_ID), b"PK")
     before = datetime.now(UTC)
@@ -303,11 +303,11 @@ async def test_gcs_signs_a_fifteen_minute_v4_get_url_with_an_attachment_filename
     assert call["blob"] == f"{JOB_ID}.export.xlsx"
     assert call["version"] == "v4"
     assert call["method"] == "GET"
-    assert call["expiration"] == timedelta(seconds=900)
+    assert call["expiration"] == timedelta(seconds=60)
     assert call["response_disposition"] == 'attachment; filename="ledger_audit_report.xlsx"'
     assert expires_at.tzinfo is not None
     assert expires_at.utcoffset() == timedelta(0)
-    assert before + timedelta(seconds=900) <= expires_at <= after + timedelta(seconds=900)
+    assert before + timedelta(seconds=60) <= expires_at <= after + timedelta(seconds=60)
 
 
 async def test_gcs_signed_urls_honour_the_requested_lifetime() -> None:
@@ -315,12 +315,12 @@ async def test_gcs_signed_urls_honour_the_requested_lifetime() -> None:
     await provider.save(export_key(JOB_ID), b"PK")
 
     signed = await provider.signed_download_url(
-        export_key(JOB_ID), download_filename="a.xlsx", expires_seconds=60
+        export_key(JOB_ID), download_filename="a.xlsx", expires_seconds=120
     )
 
     assert signed is not None
-    assert bucket.signed[0]["expiration"] == timedelta(seconds=60)
-    assert signed[1] - datetime.now(UTC) <= timedelta(seconds=60)
+    assert bucket.signed[0]["expiration"] == timedelta(seconds=120)
+    assert signed[1] - datetime.now(UTC) <= timedelta(seconds=120)
 
 
 async def test_gcs_does_not_sign_a_url_for_a_missing_object() -> None:

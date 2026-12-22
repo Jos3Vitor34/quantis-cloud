@@ -654,7 +654,8 @@ def test_the_feature_004_export_still_documents_the_307_that_feature_005_superse
 
     assert "307" in old
     assert "307" not in new
-    assert set(old) - {"307"} == set(new)
+    # The export's 429 came later still, after the repository went public.
+    assert set(old) - {"307"} == set(new) - {"429"}
     assert set(new["200"]["content"]) == set(old["200"]["content"]) | {"application/json"}
 
 

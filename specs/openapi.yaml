@@ -241,6 +241,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Session renewal rate limit exceeded (maximum 60 renewals per hour per client IP).
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 3600
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /api/v1/auth/logout:
     post:
@@ -538,7 +550,8 @@ paths:
         cached report from PostgreSQL (`200 OK`) if already generated, or synthesizes,
         reconciles 1:1 against `metadata_summary`, caches, and returns it on first
         request. When `force=true`, bypasses cache and regenerates the report (rate-limited
-        to 10 requests per hour per client IP).
+        to 10 requests per hour per client IP), except that the AI-written report of a shared
+        sample audit is returned as saved.
       operationId: getExecutiveReport
       security:
         - BearerAuth: []
@@ -611,9 +624,10 @@ paths:
         embedded audit comments across all 7 anomaly classes, and strict formula
         injection neutralization (`'=cmd`). In `ENV=local`, streams the binary
         `.xlsx` response directly (`200 OK`). In `ENV=production` and `ENV=staging`,
-        returns `200 OK` (`application/json`) containing a 15-minute (`900s`) GCS
+        returns `200 OK` (`application/json`) containing a 60-second GCS
         Signed URL v4 (`AuditExportSignedUrlResponse`) so the frontend can initiate
         a direct browser download without cross-origin redirects or bucket CORS.
+        Rate-limited to 10 requests per hour per client IP, counted after authentication.
       operationId: exportAuditWorkbook
       security:
         - BearerAuth: []
@@ -661,6 +675,18 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Path parameter validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Export rate limit exceeded (maximum 10 workbook downloads per hour per client IP).
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 3600
           content:
             application/json:
               schema:
@@ -1971,7 +1997,7 @@ components:
         download_url:
           type: string
           format: uri
-          description: Time-limited (15-minute expiration) Google Cloud Storage Signed URL v4 (`GET`) with attachment disposition.
+          description: Time-limited (60-second expiration) Google Cloud Storage Signed URL v4 (`GET`) with attachment disposition.
         expires_at:
           type: string
           format: date-time
@@ -2048,6 +2074,7 @@ components:
             - AUDIT_JOB_NOT_COMPLETED
             - AUDIT_RATE_LIMITED
             - AUDIT_REPORT_RATE_LIMITED
+            - AUDIT_EXPORT_RATE_LIMITED
             - BATCH_EVALUATION_NOT_FOUND
             - BATCH_EVALUATION_RATE_LIMITED
             - VALIDATION_ERROR

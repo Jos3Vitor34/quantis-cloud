@@ -796,6 +796,82 @@ async def test_model_prose_with_an_invented_figure_falls_back(
     assert (await stored_job(db_session, job_id)).executive_report == report
 
 
+def no_model_call(*_args: Any, **_kwargs: Any) -> Any:
+    raise AssertionError("the report must not be generated again")
+
+
+async def test_force_keeps_the_ai_report_of_a_shared_sample(
+    limited_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Every demo visitor shares the samples: one of them must not spend the model's daily
+    # attempts, nor throw away the cached workbook, on a report that is already there.
+    token = await demo_token(limited_client)
+    first, second = await sample_ids(limited_client, token)
+    monkeypatch.setattr(
+        executive_report_service, "VertexAIAdvisor", scripted_advisor("The ledger needs a review.")
+    )
+    saved = await generated_report(limited_client, token, first)
+    assert saved["is_fallback"] is False
+    await exported(limited_client, token, first)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(executive_report_service, "generate_executive_report", no_model_call)
+        for _ in range(3):
+            assert await generated_report(limited_client, token, first, force=True) == saved
+
+    job = await stored_job(db_session, first)
+    assert job.executive_report == saved
+    assert job.export_storage_key == f"{first}.export.xlsx"
+    # Nothing was generated, so nothing was spent: one of the two generations is still left.
+    assert (await get_report(limited_client, token, second)).status_code == 200
+
+
+async def test_force_gives_a_shared_sample_its_first_ai_report(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await demo_token(client)
+    sample_id = (await sample_ids(client, token))[0]
+    assert (await generated_report(client, token, sample_id))["is_fallback"] is True
+    monkeypatch.setattr(
+        executive_report_service, "VertexAIAdvisor", scripted_advisor("The ledger needs a review.")
+    )
+
+    forced = await generated_report(client, token, sample_id, force=True)
+
+    assert (forced["is_fallback"], forced["executive_summary"]) == (
+        False,
+        "The ledger needs a review.",
+    )
+
+
+async def test_a_forced_sample_report_reuses_the_ai_report_saved_while_it_waited(
+    limited_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await demo_token(limited_client)
+    first, second = await sample_ids(limited_client, token)
+    fallback = await generated_report(limited_client, token, first)
+    by_ai = {**fallback, "is_fallback": False, "model_name": "gemini-4-hydrogen"}
+
+    @asynccontextmanager
+    async def slot_after_another_request() -> AsyncIterator[None]:
+        await db_session.execute(
+            update(AuditJob)
+            .where(AuditJob.id == uuid.UUID(first))
+            .values(executive_report=by_ai)
+            .execution_options(synchronize_session=False)
+        )
+        await db_session.commit()
+        yield
+
+    with monkeypatch.context() as patch:
+        patch.setattr(executive_report_service, "report_worker_slot", slot_after_another_request)
+        patch.setattr(executive_report_service, "generate_executive_report", no_model_call)
+        assert await generated_report(limited_client, token, first, force=True) == by_ai
+
+    # The generation it did not need was refunded.
+    assert (await get_report(limited_client, token, second)).status_code == 200
+
+
 async def test_a_report_is_generated_while_an_audit_holds_the_worker_slot(
     client: httpx.AsyncClient,
 ) -> None:
@@ -1171,13 +1247,13 @@ async def test_an_export_returns_a_signed_url_as_json_when_storage_signs(
     body = signed_url_body(response)
     assert body["download_url"] == (
         f"https://storage.googleapis.com/quantis-uploads/{key}"
-        "?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires=900&X-Goog-Signature=0f1e2d"
+        "?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Expires=60&X-Goog-Signature=0f1e2d"
     )
     assert body["filename"] == "ledger_audit_report.xlsx"
-    assert signing_storage.signed == [(key, "ledger_audit_report.xlsx", 900)]
+    assert signing_storage.signed == [(key, "ledger_audit_report.xlsx", 60)]
     expires_at = parse_expiry(body)
-    assert before + timedelta(seconds=899) <= expires_at
-    assert expires_at <= datetime.now(UTC) + timedelta(seconds=901)
+    assert before + timedelta(seconds=59) <= expires_at
+    assert expires_at <= datetime.now(UTC) + timedelta(seconds=61)
     # The workbook was built and cached under its export key before it was signed.
     assert (await stored_job(db_session, job_id)).export_storage_key == key
     assert load_workbook(signing_storage.path_for(key)).sheetnames == EXPORT_SHEETS
@@ -1240,6 +1316,37 @@ async def test_the_signed_url_lifetime_comes_from_the_settings(
 
     assert signing_storage.signed[0][2] == 120
     assert parse_expiry(signed_url_body(response)) <= datetime.now(UTC) + timedelta(seconds=121)
+
+
+async def test_exports_stop_at_the_hourly_budget_of_the_address(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each signed URL can be downloaded any number of times while it lasts, and storage bills the
+    # traffic. The budget bounds how many of them an address gets.
+    monkeypatch.setenv("AUDIT_EXPORT_RATE_LIMIT_PER_HOUR", "2")
+    get_settings.cache_clear()
+    transport = httpx.ASGITransport(app=build_app(db_session))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        token = await demo_token(client)
+        first, second = await sample_ids(client, token)
+        # A request without a valid session is refused before the budget: the page answers an
+        # expired access token by renewing it and asking again.
+        for _ in range(3):
+            assert (await client.get(export_path(first), headers=bearer("x"))).status_code == 401
+        assert (await client.get(export_path(first), headers=bearer(token))).status_code == 200
+        # A cached workbook counts too: the traffic is the same.
+        assert (await client.get(export_path(first), headers=bearer(token))).status_code == 200
+
+        refused = await client.get(export_path(second), headers=bearer(token))
+        report = await get_report(client, token, second)
+
+    assert refused.status_code == 429
+    assert refused.json() == {
+        "detail": "Too many Excel exports. Try again later.",
+        "error_code": "AUDIT_EXPORT_RATE_LIMITED",
+    }
+    assert 0 < int(refused.headers["Retry-After"]) <= 3600
+    assert report.status_code == 200  # reports have their own budget
 
 
 async def test_a_sample_export_is_signed_for_a_demo_user(
