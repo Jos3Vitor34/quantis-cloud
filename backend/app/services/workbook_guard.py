@@ -31,6 +31,7 @@ from openpyxl.xml.constants import ARC_STYLE, SHARED_STRINGS, SHEET_MAIN_NS
 from openpyxl.xml.functions import fromstring
 
 # XML nodes (elements and attributes) kept outside rows and strings, about 600 B each at worst.
+# One budget for the workbook: both views of a sheet are open at once.
 MAX_KEPT_NODES = 400_000
 # A unit is one worksheet row or one shared string: it is freed once read.
 MAX_UNIT_NODES = 200_000
@@ -103,6 +104,9 @@ class LedgerWorkbook:
 
         A formula cell reads as its formula, or with `cached` as the result saved with it: None
         when there is none, "" when the result is an empty string.
+
+        Cells may come in any order. Raises ValueError for a value that has no place of its own
+        (a row numbered backwards, a cell written twice): left out, it would escape the audit.
         """
         expected = 1
         with self._archive.open(sheet.part, unit=ROW_TAG) as source:
@@ -115,6 +119,8 @@ class LedgerWorkbook:
                 if number == expected:
                     expected += 1
                     yield _padded(cells)
+                elif any(cell["value"] is not None for cell in cells):
+                    raise ValueError(f"row {number} is out of order")
 
     def keep_text(self, text: str) -> None:
         """Account for a string that a cell keeps for the rest of the audit."""
@@ -198,11 +204,15 @@ def _worksheets(reader: ExcelReader) -> Iterator[LedgerSheet]:
 def _padded(cells: list[dict[str, Any]]) -> Sequence[object]:
     if not cells:
         return ()
-    width: int = cells[-1]["column"]
-    values: list[object] = [None] * width
+    # openpyxl reads no column past ZZZ (18,278), so the width is bounded.
+    values: list[object] = [None] * max(cell["column"] for cell in cells)
     for cell in cells:
-        if 1 <= cell["column"] <= width:
-            values[cell["column"] - 1] = cell["value"]
+        if cell["value"] is None:
+            continue
+        index = cell["column"] - 1
+        if values[index] is not None:
+            raise ValueError(f"column {cell['column']} of row {cell['row']} is written twice")
+        values[index] = cell["value"]
     return values
 
 
@@ -261,19 +271,20 @@ class _GuardedArchive:
 
     def __init__(self, archive: zipfile.ZipFile) -> None:
         self._archive = archive
-        # Whole parts are turned into objects that live as long as the workbook.
+        # Of the parts open now and of those read whole.
         self.kept_nodes = 0
 
     def namelist(self) -> list[str]:
         return self._archive.namelist()
 
     def open(self, name: str, *, unit: str | None = None) -> "_GuardedPart":
-        return _GuardedPart(self._archive.open(name), unit=unit, kept_nodes=self.kept_nodes)
+        return _GuardedPart(self._archive.open(name), self, unit=unit)
 
     def read(self, name: str) -> bytes:
         with self.open(name) as part:
             content = part.read()
-            self.kept_nodes = part.kept_nodes
+        # The caller turns the part into objects that live as long as the workbook.
+        self.kept_nodes += part.kept_nodes
         return content
 
     def close(self) -> None:
@@ -289,8 +300,9 @@ class _GuardedPart:
     so none can expand, and the callers' stdlib parsers are safe on these parts.
     """
 
-    def __init__(self, source: Any, *, unit: str | None, kept_nodes: int) -> None:
-        self.kept_nodes = kept_nodes
+    def __init__(self, source: Any, archive: _GuardedArchive, *, unit: str | None) -> None:
+        self.kept_nodes = 0
+        self._archive = archive
         self._source = source
         self._unit = unit and unit[1:]  # expat reports `{ns}tag` as `ns}tag`
         self._unit_depth = 0
@@ -310,6 +322,7 @@ class _GuardedPart:
 
     def __exit__(self, *_: object) -> None:
         self._source.close()
+        self._archive.kept_nodes -= self.kept_nodes
 
     def read(self, size: int = -1) -> bytes:
         if size >= 0:
@@ -319,10 +332,12 @@ class _GuardedPart:
     def _next(self, size: int) -> bytes:
         chunk: bytes = self._source.read(size)
         self._bytes_read += len(chunk)
-        self._parser.Parse(chunk, False)
+        # An empty chunk is the end of the part. Expat puts off what follows a long token until it
+        # has more input or knows there is none; the caller's parser is told, so this one is too.
+        self._parser.Parse(chunk, not chunk)
         unit_bytes = self._bytes_read - self._unit_start if self._unit_depth else 0
         if (
-            self.kept_nodes > MAX_KEPT_NODES
+            self._archive.kept_nodes > MAX_KEPT_NODES
             or self._unit_nodes > MAX_UNIT_NODES
             or unit_bytes > MAX_UNIT_BYTES
             or self._bytes_read - self._bytes_in_units - unit_bytes > MAX_UNIT_BYTES
@@ -344,6 +359,7 @@ class _GuardedPart:
             self._unit_nodes += nodes
         else:
             self.kept_nodes += nodes
+            self._archive.kept_nodes += nodes
 
     def _end(self, name: str) -> None:
         if name == self._unit:

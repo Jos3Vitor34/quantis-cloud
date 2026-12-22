@@ -205,11 +205,11 @@ def test_xml_after_the_rows_is_held_by_one_view_at_a_time(
     limit: Callable[[str, int], None],
 ) -> None:
     # Merged cells, hyperlinks and validations live there: formulas must not halve their limit.
-    # The rows outsize a read chunk, so neither view meets the end of the sheet early.
-    limit("MAX_KEPT_NODES", 1_000)
-    rows = "".join(f"<row><c><f>{n}+1</f><v>{n}</v></c></row>" for n in range(3_000))
+    # Both views see the 16 KiB chunk that ends the rows, at most 4,096 of these nodes.
+    limit("MAX_KEPT_NODES", 30_000)
+    formula = f"{ROWS}<row><c><f>1+1</f><v>2</v></c></row>"
 
-    assert audit(workbook(rows, after="<x/>" * 900)).row_count == 2_999
+    assert audit(workbook(formula, after="<x/>" * 25_000)).row_count == 3
 
 
 @pytest.mark.parametrize(
