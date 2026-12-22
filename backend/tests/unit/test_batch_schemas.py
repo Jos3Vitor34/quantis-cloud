@@ -372,6 +372,18 @@ def test_flagged_anomaly_response_refuses_an_unclamped_confidence_score(
         )
 
 
+@pytest.mark.parametrize("model", [TransactionBatchCreateRequest, TransactionItemInput])
+def test_a_flood_of_unknown_keys_is_one_error(model: type[BaseModel]) -> None:
+    # Reported one by one they cost about 1 KB each: a 4 MiB body used 400 MiB.
+    with pytest.raises(ValidationError) as few:
+        model.model_validate({f"k{i}": 0 for i in range(20)})
+    with pytest.raises(ValidationError) as flood:
+        model.model_validate({f"k{i}": 0 for i in range(51)})
+
+    assert [e["type"] for e in few.value.errors()].count("extra_forbidden") == 20
+    assert [(e["loc"], e["type"]) for e in flood.value.errors()] == [((), "value_error")]
+
+
 @pytest.mark.parametrize(
     ("field", "value"), [("anomaly_category", "OUTLIER_IQR"), ("severity", "SEVERE")]
 )

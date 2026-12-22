@@ -371,7 +371,7 @@ async def test_the_api_caps_a_transaction_batch_at_5_mib(api: httpx.AsyncClient)
 
 
 @pytest.mark.parametrize(
-    ("path", "large_from"), [(BATCHES_PATH, 128 * KIB), (AUDITS_PATH, 1 * MIB)]
+    ("path", "large_from"), [(BATCHES_PATH, 256 * KIB), (AUDITS_PATH, 1 * MIB)]
 )
 async def test_the_api_reads_a_large_body_only_for_a_signed_in_caller(
     api: httpx.AsyncClient, path: str, large_from: int
@@ -384,11 +384,12 @@ async def test_the_api_reads_a_large_body_only_for_a_signed_in_caller(
 
 @pytest.mark.parametrize(
     ("path", "slots", "code"),
-    [(BATCHES_PATH, 3, "BATCH_EVALUATION_RATE_LIMITED"), (AUDITS_PATH, 4, "AUDIT_RATE_LIMITED")],
+    [(BATCHES_PATH, 1, "BATCH_EVALUATION_RATE_LIMITED"), (AUDITS_PATH, 3, "AUDIT_RATE_LIMITED")],
 )
 async def test_the_api_reads_only_a_few_large_bodies_at_once(
     api: httpx.AsyncClient, path: str, slots: int, code: str
 ) -> None:
+    # One dense audit at the row and column caps peaks at about 770 MiB of the instance's 1 GiB.
     unfinished = asyncio.Event()
 
     async def held_open() -> AsyncIterator[bytes]:
