@@ -273,7 +273,7 @@ Each feature starts as a specification in `specs/` and is built test-first.
 
 ## Author
 
-Built by **Jose Vitor** · [GitHub @Jos3Vitor34](https://github.com/Jos3Vitor34)
+Built by **Jose Vitor** · [LinkedIn](https://www.linkedin.com/in/jose-vitor-ferreira/) · [josevitorferreir@gmail.com](mailto:josevitorferreir@gmail.com) · [GitHub](https://github.com/Jos3Vitor34)
 
 ## License
 

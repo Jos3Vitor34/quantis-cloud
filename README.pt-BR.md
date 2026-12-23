@@ -273,7 +273,7 @@ Cada funcionalidade começa como uma especificação em `specs/` e é construíd
 
 ## Autor
 
-Desenvolvido por **Jose Vitor** · [GitHub @Jos3Vitor34](https://github.com/Jos3Vitor34)
+Desenvolvido por **Jose Vitor** · [LinkedIn](https://www.linkedin.com/in/jose-vitor-ferreira/) · [josevitorferreir@gmail.com](mailto:josevitorferreir@gmail.com) · [GitHub](https://github.com/Jos3Vitor34)
 
 ## Licença
 
