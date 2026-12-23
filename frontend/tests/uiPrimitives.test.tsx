@@ -1,4 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -19,6 +21,7 @@ import {
 } from "../src/components/ui/DataTable";
 import { KeyFigure, splitMinorUnits } from "../src/components/ui/KeyFigure";
 import { MasterDetail } from "../src/components/ui/MasterDetail";
+import { SlideOver } from "../src/components/ui/SlideOver";
 import { Identifier, Inset, Panel } from "../src/components/ui/Surface";
 
 /** FRONTEND_DESIGN.md §4: three badge grammars that never share a style. */
@@ -316,6 +319,64 @@ describe("MasterDetail", () => {
 });
 
 /** FRONTEND_DESIGN.md §3.3. */
+describe("SlideOver", () => {
+  function Drawer() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            setOpen(true);
+          }}
+        >
+          Open
+        </button>
+        <SlideOver
+          open={open}
+          title="Drawer"
+          closeLabel="Close"
+          onClose={() => {
+            setOpen(false);
+          }}
+        >
+          <input aria-label="Inside" />
+        </SlideOver>
+      </>
+    );
+  }
+
+  it("takes the focus when it opens, so the keyboard starts inside it", async () => {
+    render(<Drawer />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    expect(screen.getByRole("dialog", { name: "Drawer" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+  });
+
+  it("does not take the focus back from its own fields while it stays open", async () => {
+    render(<Drawer />);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    await userEvent.type(screen.getByLabelText("Inside"), "abc");
+
+    expect(screen.getByLabelText("Inside")).toHaveFocus();
+    expect(screen.getByLabelText("Inside")).toHaveValue("abc");
+  });
+
+  it("gives the focus back to what opened it", async () => {
+    render(<Drawer />);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    await userEvent.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open" })).toHaveFocus();
+  });
+});
+
 describe("surfaces", () => {
   it("Panel is a surface with a hairline, 8px radius and 16/24px padding", () => {
     render(<Panel aria-label="Report">Body</Panel>);
