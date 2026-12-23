@@ -23,7 +23,7 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.core.rate_limit import SlidingWindowRateLimiter, hash_client_ip, resolve_client_ip
 from app.core.security import hash_password, hash_refresh_token, verify_password
-from app.main import summarize_validation_errors
+from app.main import create_app, summarize_validation_errors
 from app.models import User
 from app.schemas import auth as auth_schemas
 from app.schemas.auth import ErrorCode
@@ -262,6 +262,151 @@ def test_idle_keys_are_forgotten() -> None:
     limiter.hit("fresh")
 
     assert limiter.tracked_keys == 1
+
+
+# --- feature 007: peeking, recording failures only, and starting over -------------------------
+
+
+def test_peeking_records_nothing() -> None:
+    limiter = make_limiter(FakeClock(), limit=1)
+
+    assert [limiter.retry_after("account") for _ in range(5)] == [None] * 5
+    assert limiter.tracked_keys == 0
+    assert limiter.hit("account") is None  # the whole budget is still there
+
+
+def test_recorded_failures_spend_the_budget_and_the_peek_says_how_long_to_wait() -> None:
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=2)
+    limiter.record("account")
+    clock.now = 100
+    assert limiter.retry_after("account") is None
+
+    limiter.record("account")
+
+    assert limiter.retry_after("account") == 3500  # the t=0 failure leaves at t=3600
+    assert limiter.retry_after("other") is None
+
+
+def test_failures_recorded_past_the_limit_do_not_extend_the_lockout() -> None:
+    # Attempts already past the peek can all fail together.
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=1)
+    limiter.record("account")
+    clock.now = 1800
+    limiter.record("account")
+
+    assert limiter.retry_after("account") == 1800
+    clock.now = 3600
+    assert limiter.retry_after("account") is None
+
+
+def test_an_old_failure_leaves_the_window_before_a_new_one_is_recorded() -> None:
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=1)
+    limiter.record("account")
+
+    clock.now = 3600
+    limiter.record("account")
+
+    assert limiter.retry_after("account") == 3600
+
+
+def test_peeking_forgets_a_key_whose_window_is_over() -> None:
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=1)
+    limiter.record("account")
+
+    clock.now = 3600
+
+    assert limiter.retry_after("account") is None
+    assert limiter.tracked_keys == 0
+
+
+def test_resetting_a_key_gives_it_a_whole_budget_and_leaves_the_others() -> None:
+    limiter = make_limiter(FakeClock(), limit=1)
+    limiter.record("account")
+    limiter.record("other")
+
+    limiter.reset("account")
+    limiter.reset("never-seen")
+
+    assert limiter.retry_after("account") is None
+    assert limiter.retry_after("other") is not None
+
+
+def test_recording_evicts_the_oldest_key_at_the_cap() -> None:
+    limiter = make_capped_limiter(max_keys=2)
+    for key in ("a", "b", "b", "c"):
+        limiter.record(key)
+
+    assert limiter.tracked_keys == 2
+    assert limiter.retry_after("a") is None
+    assert limiter.retry_after("b") is not None
+    assert limiter.retry_after("c") is not None
+
+
+def test_recording_drops_the_keys_that_went_idle() -> None:
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=1)
+    limiter.record("stale")
+
+    clock.now = 3601
+    limiter.record("fresh")
+
+    assert limiter.tracked_keys == 1
+
+
+def test_the_account_key_is_a_salted_digest_of_the_normalized_email() -> None:
+    key = rate_limit.hash_account_key("  Analyst@Quantis.IO ", secret="pepper")
+
+    assert key == hashlib.sha256(b"account:analyst@quantis.io:pepper").hexdigest()
+    assert key == rate_limit.hash_account_key("analyst@quantis.io", secret="pepper")
+    assert key != rate_limit.hash_account_key("analyst@quantis.io", secret="other")
+
+
+def test_an_account_key_is_never_an_address_key() -> None:
+    assert rate_limit.hash_account_key("unknown", secret="pepper") != hash_client_ip(
+        "unknown", secret="pepper"
+    )
+
+
+def login_request(app: SimpleNamespace, host: str) -> Request:
+    return Request({"type": "http", "headers": [], "client": (host, 5000), "app": app})
+
+
+def test_an_account_out_of_failures_is_refused_from_every_address() -> None:
+    limiter = make_limiter(FakeClock(), limit=2)
+    app = SimpleNamespace(state=SimpleNamespace(login_account_rate_limiter=limiter))
+    for host in ("198.51.100.1", "198.51.100.2"):
+        rate_limit.check_login_account_rate_limit(login_request(app, host), "a@quantis.io")
+        rate_limit.record_failed_login_attempt(login_request(app, host), "a@quantis.io")
+
+    with pytest.raises(AppError) as raised:
+        rate_limit.check_login_account_rate_limit(
+            login_request(app, "198.51.100.3"), "a@quantis.io"
+        )
+
+    assert raised.value.status_code == 429
+    assert raised.value.error_code == ErrorCode.AUTH_RATE_LIMITED
+    assert raised.value.detail == "Too many sign-in attempts. Try again later."
+    assert raised.value.headers == {"Retry-After": "3600"}
+    rate_limit.check_login_account_rate_limit(login_request(app, "198.51.100.3"), "b@quantis.io")
+    rate_limit.reset_failed_login_attempts(login_request(app, "198.51.100.3"), "a@quantis.io")
+    rate_limit.check_login_account_rate_limit(login_request(app, "198.51.100.3"), "a@quantis.io")
+
+
+def test_the_app_sizes_the_account_limiter_by_its_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW", "1")
+    monkeypatch.setenv("LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS", "120")
+    get_settings.cache_clear()
+
+    limiter = create_app().state.login_account_rate_limiter
+    limiter.record("account")
+
+    assert limiter.retry_after("account") == 120
 
 
 # --- client identity --------------------------------------------------------------------------
