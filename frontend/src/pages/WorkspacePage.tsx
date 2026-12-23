@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 
+import { AccountSecurityPanel } from "../components/AccountSecurityPanel";
 import { AnomalyTable } from "../components/AnomalyTable";
 import type { AnomalyFilters } from "../components/AnomalyTable";
 import { AuditUploadForm } from "../components/AuditUploadForm";
@@ -58,6 +59,9 @@ import type {
   AuditReportResponse,
   ColumnProfile,
 } from "../types/audit";
+
+const HEADER_ACTION =
+  "shrink-0 text-ui text-ink-2 underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70";
 
 const POLL_INTERVAL_MS = 1_500;
 // After a failed check the wait doubles, up to this.
@@ -917,9 +921,10 @@ function AuditWorkspace({
 
 /** Landing page after sign-in: upload, audit list with live status, and reports. */
 export function WorkspacePage() {
-  const { session, signOut } = useAuth();
+  const { session, signOut, signOutAll } = useAuth();
   const { t } = useI18n();
   const [signingOut, setSigningOut] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
   const [activeModule, setActiveModule] = useState<WorkspaceModule>("audits");
   const [auditTab, setAuditTab] = useState<AuditDetailTab>("risks");
 
@@ -949,23 +954,48 @@ export function WorkspacePage() {
     void signOut();
   }
 
+  async function handleSignOutAll() {
+    setSigningOut(true);
+    try {
+      await signOutAll();
+    } catch (caught) {
+      // The server did not do it, so the session goes on; the panel says why.
+      setSigningOut(false);
+      throw caught;
+    }
+  }
+
   return (
     <>
       <ScrollProgress />
       {session.user.is_demo && <DemoSessionBanner startedAt={session.user.created_at} />}
       <header className="sticky top-0 z-20 border-b border-rule/80 bg-surface/85 px-4 backdrop-blur-md transition-colors duration-200 sm:px-6">
-        <div className={`${PAGE_WIDTH} flex min-h-12 flex-wrap items-center justify-between gap-x-4 gap-y-2 py-2`}>
-          <p className="font-display text-h3 font-semibold">Quantis Cloud</p>
-          <div className="ml-auto flex items-center gap-3">
+        <div className={`${PAGE_WIDTH} flex min-h-12 flex-wrap items-center justify-end gap-x-3 gap-y-2 py-2`}>
+          <p className="mr-auto font-display text-h3 font-semibold">Quantis Cloud</p>
+          <div className="flex items-center gap-3">
             <ThemeSwitch />
             <LanguageSwitch />
+          </div>
+          {/* A second group, so a phone breaks the header between them and not inside one. */}
+          <div className="flex items-center gap-3">
+            {!session.user.is_demo && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSecurityOpen(true);
+                }}
+                className={HEADER_ACTION}
+              >
+                {t.accountSecurity.heading}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSignOut}
               // aria-disabled instead of `disabled` keeps keyboard focus on the button.
               aria-disabled={signingOut}
               aria-busy={signingOut}
-              className="shrink-0 text-ui text-ink-2 underline underline-offset-4 hover:text-pen focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pen aria-disabled:cursor-wait aria-disabled:opacity-70"
+              className={HEADER_ACTION}
             >
               {signingOut ? busyLabel : idleLabel}
             </button>
@@ -1047,6 +1077,16 @@ export function WorkspacePage() {
           />
         </div>
       </main>
+      <SlideOver
+        open={securityOpen}
+        title={t.accountSecurity.heading}
+        closeLabel={t.navigation.closeDialog}
+        onClose={() => {
+          setSecurityOpen(false);
+        }}
+      >
+        <AccountSecurityPanel onSignOutAll={handleSignOutAll} />
+      </SlideOver>
     </>
   );
 }

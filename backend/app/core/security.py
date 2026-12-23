@@ -40,6 +40,8 @@ class AccessTokenClaims:
     iat: datetime
     exp: datetime
     jti: str
+    # The `users.token_version` the token was signed for.
+    ver: int = 0
 
 
 def hash_password(password: str) -> str:
@@ -55,6 +57,7 @@ def create_access_token(
     user_id: uuid.UUID,
     email: str,
     is_demo: bool,
+    token_version: int = 0,
     expires_in: timedelta | None = None,
     now: datetime | None = None,
 ) -> str:
@@ -78,6 +81,7 @@ def create_access_token(
         "sub": str(user_id),
         "email": email,
         "is_demo": is_demo,
+        "ver": token_version,
         "iat": issued_at,
         "exp": issued_at + lifetime,
         "jti": uuid.uuid4().hex,
@@ -100,10 +104,14 @@ def decode_access_token(token: str) -> AccessTokenClaims:
     except jwt.InvalidTokenError as exc:
         raise TokenInvalidError from exc
 
+    # Not a required claim: revisions from before feature 008 sign tokens without it.
+    version = payload.get("ver", 0)
     if (
         payload["type"] != ACCESS_TOKEN_TYPE
         or not isinstance(payload["email"], str)
         or not isinstance(payload["is_demo"], bool)
+        or type(version) is not int  # `True` is an instance of int
+        or version < 0
     ):
         raise TokenInvalidError
     try:
@@ -118,6 +126,7 @@ def decode_access_token(token: str) -> AccessTokenClaims:
         iat=datetime.fromtimestamp(payload["iat"], UTC),
         exp=datetime.fromtimestamp(payload["exp"], UTC),
         jti=payload["jti"],
+        ver=version,
     )
 
 

@@ -14,6 +14,7 @@ from app.core.rate_limit import (
     client_key,
     enforce_demo_rate_limit,
     enforce_login_rate_limit,
+    enforce_password_change_rate_limit,
     enforce_refresh_rate_limit,
     enforce_register_rate_limit,
     record_failed_login_attempt,
@@ -21,6 +22,7 @@ from app.core.rate_limit import (
 )
 from app.models import User
 from app.schemas.auth import (
+    ChangePasswordRequest,
     ErrorResponse,
     LogoutRequest,
     MessageResponse,
@@ -47,6 +49,11 @@ REFRESH_FAILURE_REASONS = {
     ErrorCode.AUTH_TOKEN_REVOKED: "token_revoked",
     ErrorCode.AUTH_TOKEN_EXPIRED: "token_expired",
     ErrorCode.AUTH_DEMO_SESSION_EXPIRED: "demo_session_expired",
+}
+# The refusals of a password change that say something about the caller.
+PASSWORD_CHANGE_FAILURE_REASONS = {
+    ErrorCode.AUTH_INVALID_CREDENTIALS: "invalid_credentials",
+    ErrorCode.AUTH_DEMO_FORBIDDEN: "demo_account",
 }
 
 
@@ -188,6 +195,13 @@ async def refresh_session(
     try:
         response = await auth_service.refresh_session(session, payload)
     except AppError as exc:
+        if isinstance(exc, auth_service.RefreshTokenReplayError) and exc.family_revoked:
+            emit_security_event(
+                event="auth.refresh.family_revoked",
+                severity="WARNING",
+                ip_hash=client_key(request),
+                user_id=exc.log_user_id,
+            )
         emit_security_event(
             event="auth.refresh.failed",
             severity="WARNING",
@@ -239,6 +253,82 @@ async def logout_session(
         user_id=user_id,
     )
     return MessageResponse(message="Session terminated successfully.")
+
+
+@router.post(
+    "/logout-all",
+    operation_id="logoutAllSessions",
+    summary="Terminate every active session for the authenticated user across all devices",
+    response_model=MessageResponse,
+    # No rate limit, for the reason `/logout` has none: a refusal would leave a stolen session
+    # working.
+    responses={
+        **BODY_TOO_LARGE_RESPONSE,
+        401: {"model": ErrorResponse, "description": "Missing, invalid, expired or revoked token."},
+    },
+)
+async def logout_all_sessions(
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> MessageResponse:
+    await auth_service.logout_all_sessions(session, user.id)
+    emit_security_event(
+        event="auth.logout_all.succeeded",
+        severity="INFO",
+        ip_hash=client_key(request),
+        user_id=user.id,
+    )
+    return MessageResponse(message="All sessions terminated successfully.")
+
+
+@router.post(
+    "/change-password",
+    operation_id="changePassword",
+    summary="Change the authenticated standard user's password and revoke all other sessions",
+    response_model=TokenResponse,
+    # In this order: only a signed-in caller spends the budget (see rate_limit.py).
+    dependencies=[Depends(get_current_user), Depends(enforce_password_change_rate_limit)],
+    responses={
+        **BODY_TOO_LARGE_RESPONSE,
+        **VALIDATION_ERROR_RESPONSE,
+        401: {"model": ErrorResponse, "description": "Missing, invalid, expired or revoked token."},
+        403: {
+            "model": ErrorResponse,
+            "description": "The current password is wrong, or the account is a demo.",
+        },
+        429: rate_limited_response(
+            "Password change rate limit exceeded, or password hashing is saturated."
+        ),
+    },
+)
+async def change_password(
+    request: Request,
+    payload: ChangePasswordRequest,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> TokenResponse:
+    try:
+        response = await auth_service.change_password(session, user, payload)
+    except AppError as exc:
+        reason = PASSWORD_CHANGE_FAILURE_REASONS.get(exc.error_code)
+        if reason is not None:
+            emit_security_event(
+                event="auth.password_change.failed",
+                severity="WARNING",
+                reason=reason,
+                ip_hash=client_key(request),
+                user_id=exc.log_user_id,
+            )
+        raise
+    reset_failed_login_attempts(request, user.email)
+    emit_security_event(
+        event="auth.password_change.succeeded",
+        severity="INFO",
+        ip_hash=client_key(request),
+        user_id=user.id,
+    )
+    return response
 
 
 @router.get(

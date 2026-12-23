@@ -129,6 +129,27 @@ export const ptBR: Messages = {
     passwordLetter: "Inclua uma letra.",
     passwordNumber: "Inclua um número.",
     passwordRules: "Pelo menos 8 caracteres, com uma letra e um número.",
+    currentPasswordRequired: "Informe sua senha atual.",
+    currentPasswordIncorrect: "A senha atual está incorreta.",
+    passwordUnchanged: "Escolha uma senha diferente da atual.",
+    confirmationRequired: "Digite a nova senha novamente.",
+    confirmationDiffers: "As duas senhas novas não coincidem.",
+  },
+  accountSecurity: {
+    heading: "Segurança da conta",
+    changeHeading: "Alterar senha",
+    changeIntro:
+      "As sessões em outros dispositivos serão encerradas. A sessão neste dispositivo continua aberta.",
+    currentPassword: "Senha atual",
+    newPassword: "Nova senha",
+    confirmPassword: "Confirme a nova senha",
+    change: "Alterar senha",
+    changing: "Alterando a senha…",
+    changed: "Senha alterada. As sessões em outros dispositivos foram encerradas.",
+    signOutAll: "Sair de todos os dispositivos",
+    signOutAllIntro:
+      "Encerra todas as sessões da sua conta, inclusive esta. Use se você perdeu um dispositivo ou entrou em um que não é de confiança.",
+    signingOutAll: "Saindo de todos os dispositivos…",
   },
   banner: {
     mode: "Modo de avaliação.",
@@ -421,6 +442,8 @@ export const ptBR: Messages = {
       AUTH_DEMO_RATE_LIMITED:
         "Muitas sessões de demonstração foram iniciadas desta rede. Tente novamente mais tarde.",
       AUTH_RATE_LIMITED: "Muitas tentativas. Tente novamente mais tarde.",
+      AUTH_DEMO_FORBIDDEN:
+        "Isso não está disponível em uma sessão de demonstração. Crie uma conta para usar.",
       AUDIT_FILE_TOO_LARGE: "A planilha excede o tamanho máximo permitido para a sua conta.",
       AUDIT_FILE_INVALID: "O arquivo não é uma planilha CSV ou XLSX válida.",
       AUDIT_JOB_NOT_FOUND: "Esta auditoria não foi encontrada.",

@@ -13,7 +13,9 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
+import jwt
 import pytest
 from pydantic import ValidationError
 from starlette.requests import Request
@@ -22,7 +24,12 @@ from app.core import rate_limit
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.core.rate_limit import SlidingWindowRateLimiter, hash_client_ip, resolve_client_ip
-from app.core.security import hash_password, hash_refresh_token, verify_password
+from app.core.security import (
+    JWT_ALGORITHM,
+    hash_password,
+    hash_refresh_token,
+    verify_password,
+)
 from app.main import create_app, summarize_validation_errors
 from app.models import User
 from app.schemas import auth as auth_schemas
@@ -703,6 +710,105 @@ def test_the_general_refresh_token_still_caps_demo_users_at_one_hour() -> None:
     assert row.expires_at == NOW + timedelta(hours=1)
 
 
+# --- feature 008: token families and the end of a session (T006) -------------------------------
+
+SESSION_END = NOW + timedelta(days=30)
+FAMILY = uuid.UUID(int=8)
+
+
+def access_claims(access_token: str) -> dict[str, Any]:
+    """Claims of a token minted at the fixed `NOW`, which the real clock has passed."""
+    return jwt.decode(
+        access_token,
+        get_settings().JWT_SECRET_KEY,
+        algorithms=[JWT_ALGORITHM],
+        options={"verify_exp": False, "verify_iat": False},
+    )
+
+
+def test_a_sign_in_starts_a_family_that_ends_after_thirty_days() -> None:
+    user = make_user(LOCKED_HASH)
+
+    _, laptop = auth_service.new_refresh_token(user, now=NOW)
+    _, phone = auth_service.new_refresh_token(user, now=NOW)
+
+    assert laptop.session_expires_at == phone.session_expires_at == SESSION_END
+    assert isinstance(laptop.family_id, uuid.UUID)
+    assert laptop.family_id != phone.family_id
+
+
+def test_a_rotation_keeps_the_family_and_the_end_of_the_session() -> None:
+    later = NOW + timedelta(days=5)
+
+    _, row = auth_service.new_refresh_token(
+        make_user(LOCKED_HASH), now=later, family_id=FAMILY, session_expires_at=SESSION_END
+    )
+
+    assert (row.family_id, row.session_expires_at) == (FAMILY, SESSION_END)
+    assert row.expires_at == later + timedelta(days=7)
+
+
+def test_near_the_end_of_the_session_both_tokens_end_with_it() -> None:
+    response, row = auth_service.issue_token_pair(
+        make_user(LOCKED_HASH),
+        now=SESSION_END - timedelta(minutes=10),
+        family_id=FAMILY,
+        session_expires_at=SESSION_END,
+    )
+
+    claims = access_claims(response.access_token)
+    assert row.expires_at == SESSION_END
+    assert response.expires_in == claims["exp"] - claims["iat"] == 600
+
+
+def test_far_from_the_end_of_the_session_the_access_token_lasts_fifteen_minutes() -> None:
+    response, row = auth_service.issue_token_pair(
+        make_user(LOCKED_HASH),
+        now=SESSION_END - timedelta(minutes=16),
+        family_id=FAMILY,
+        session_expires_at=SESSION_END,
+    )
+
+    assert response.expires_in == 900
+    assert row.expires_at == SESSION_END
+
+
+@pytest.mark.parametrize("late_by", [timedelta(0), timedelta(days=1)])
+def test_no_token_is_issued_once_the_session_is_over(late_by: timedelta) -> None:
+    user = make_user(LOCKED_HASH)
+
+    for issue in (auth_service.new_refresh_token, auth_service.issue_token_pair):
+        with pytest.raises(AppError) as exc_info:
+            issue(user, now=SESSION_END + late_by, session_expires_at=SESSION_END)
+
+        assert exc_info.value.error_code == ErrorCode.AUTH_TOKEN_EXPIRED
+        assert exc_info.value.status_code == 401
+        assert exc_info.value.log_user_id == user.id
+
+
+def test_a_demo_session_has_a_family_and_ends_with_its_hour() -> None:
+    demo = make_demo_user(created_at=NOW)
+
+    _, first = new_demo_refresh_token(demo, now=NOW)
+    _, rotated = auth_service.new_refresh_token(
+        demo, now=NOW + timedelta(minutes=10), family_id=first.family_id
+    )
+
+    assert isinstance(first.family_id, uuid.UUID)
+    assert rotated.family_id == first.family_id
+    for row in (first, rotated):
+        assert row.session_expires_at == row.expires_at == NOW + timedelta(hours=1)
+
+
+def test_the_access_token_is_signed_for_the_current_version_of_the_user() -> None:
+    user = make_user(LOCKED_HASH)
+    user.token_version = 4
+
+    response, _ = auth_service.issue_token_pair(user, now=NOW)
+
+    assert access_claims(response.access_token)["ver"] == 4
+
+
 # --- US2: credential verification (T035) ------------------------------------------------------
 
 
@@ -729,6 +835,7 @@ def make_user(hashed_password: str, *, is_demo: bool = False) -> User:
         email="analyst@quantis.io",
         hashed_password=hashed_password,
         is_demo=is_demo,
+        token_version=0,
         created_at=NOW,
         updated_at=NOW,
     )

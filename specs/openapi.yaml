@@ -13,7 +13,9 @@ info:
     Feature 005 defines Operational Hardening, Serverless Lifecycle Maintenance,
     Signed-URL JSON Export Delivery & Migration Safety. Feature 007 hardens rate
     limiting with IPv6 /64 network grouping, per-account failed-login throttling,
-    and structured zero-PII security audit logging.
+    and structured zero-PII security audit logging. Feature 008 adds password
+    rotation, global session revocation ("sign out of all devices"), absolute
+    maximum session lifetimes, and refresh-token family replay revocation.
   contact:
     name: José Vitor Ferreira (Jos3Vitor34)
 servers:
@@ -210,9 +212,12 @@ paths:
       summary: Rotate session credentials using a valid refresh token
       description: >-
         Accepts a `refresh_token` in the JSON request body, verifies its SHA-256 hash
-        against active unrevoked tokens in PostgreSQL, enforces the hard 1-hour TTL
-        for demo users (`is_demo = true`), immediately revokes the used refresh token,
-        and issues a new `access_token` and rotated `refresh_token`.
+        against active unrevoked tokens in PostgreSQL, enforces both the hard 1-hour
+        TTL for demo users (`is_demo = true`) and the immutable absolute session
+        lifetime (30 days default) for standard users, immediately revokes the used
+        refresh token, and issues a new `access_token` and rotated `refresh_token`
+        in the same token family. Replaying an already-revoked refresh token revokes
+        all active tokens in its family and returns `401 AUTH_TOKEN_REVOKED`.
       operationId: refreshSession
       requestBody:
         required: true
@@ -297,6 +302,106 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: Request validation error.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/auth/logout-all:
+    post:
+      tags:
+        - auth
+      summary: Terminate every active session for the authenticated user across all devices
+      description: >-
+        Atomically increments the user's `token_version` (immediately invalidating
+        all active access JWTs across every device) and revokes every unrevoked
+        refresh token belonging to the authenticated user. Intentionally not
+        rate-limited so emergency account recovery can never be blocked.
+      operationId: logoutAllSessions
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: All active sessions and tokens for the user have been revoked.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageResponse"
+        "401":
+          description: Missing, malformed, expired, or revoked access token, or demo session TTL expired.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Request body exceeds the maximum size of 16 KB (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/auth/change-password:
+    post:
+      tags:
+        - auth
+      summary: Change the authenticated standard user's password and revoke all other sessions
+      description: >-
+        Verifies the caller's `current_password` against their stored Argon2id hash,
+        validates that `new_password` meets complexity rules (8–128 characters, at
+        least one letter and one digit) and differs from `current_password`, updates
+        the password hash, atomically increments `token_version`, revokes all prior
+        refresh tokens across every device, resets the account's failed-login counter,
+        and returns a fresh `TokenResponse` so the current device remains signed in.
+        Forbidden for demo accounts (`is_demo = true`). Rate-limited per client network
+        (5 requests/hour/IPv4 or IPv6 `/64`).
+      operationId: changePassword
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordRequest"
+      responses:
+        "200":
+          description: Password updated, all prior sessions revoked, and fresh token pair issued.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "401":
+          description: Missing, malformed, expired, or revoked access token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Current password is incorrect (`AUTH_INVALID_CREDENTIALS`) or account is a demo session (`AUTH_DEMO_FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: Request body exceeds the maximum size of 16 KB (`VALIDATION_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: Request validation error (weak new password or new password identical to current password).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429":
+          description: Password change rate limit exceeded for this client network, or password hashing concurrency slots saturated.
+          headers:
+            Retry-After:
+              description: Seconds remaining until the client may retry.
+              schema:
+                type: integer
+                example: 3600
           content:
             application/json:
               schema:
@@ -1035,6 +1140,27 @@ components:
           minLength: 16
           maxLength: 256
           description: Active refresh token to revoke.
+
+    ChangePasswordRequest:
+      type: object
+      required:
+        - current_password
+        - new_password
+      additionalProperties: false
+      properties:
+        current_password:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Current plaintext password used to verify account ownership before rotation.
+          example: StrongAuditPass2026!
+        new_password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: '^(?=.*[A-Za-z])(?=.*\d).{8,128}$'
+          description: New strong plaintext password (8 to 128 characters, containing at least one letter and one digit, distinct from `current_password`).
+          example: RotatedAuditPass2026!
 
     UserResponse:
       type: object
@@ -2230,6 +2356,7 @@ components:
             - AUTH_DEMO_SESSION_EXPIRED
             - AUTH_DEMO_RATE_LIMITED
             - AUTH_RATE_LIMITED
+            - AUTH_DEMO_FORBIDDEN
             - AUDIT_FILE_TOO_LARGE
             - AUDIT_FILE_INVALID
             - AUDIT_JOB_NOT_FOUND

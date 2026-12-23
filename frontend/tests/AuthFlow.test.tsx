@@ -733,7 +733,11 @@ describe("registration", () => {
 const REFRESH_URL = `${API_BASE_URL}/api/v1/auth/refresh`;
 const LOGOUT_URL = `${API_BASE_URL}/api/v1/auth/logout`;
 const ME_URL = `${API_BASE_URL}/api/v1/auth/me`;
+const LOGOUT_ALL_URL = `${API_BASE_URL}/api/v1/auth/logout-all`;
+const CHANGE_PASSWORD_URL = `${API_BASE_URL}/api/v1/auth/change-password`;
 const LOGGED_OUT: MessageResponse = { message: "Session terminated successfully." };
+const LOGGED_OUT_EVERYWHERE: MessageResponse = { message: "All sessions terminated successfully." };
+const PASSWORD_CHANGE = { current_password: PASSWORD, new_password: "N3wPassword" };
 
 function renewedSession(): TokenResponse {
   return {
@@ -779,9 +783,18 @@ function bodyOf(call: Parameters<typeof fetch> | undefined): unknown {
   return JSON.parse(body);
 }
 
+async function report(action: Promise<void>, done: string): Promise<string> {
+  try {
+    await action;
+    return done;
+  } catch (caught) {
+    return `failed: ${describeError(caught)}`;
+  }
+}
+
 /** Stands in for any screen that makes authenticated calls. */
 function Probe() {
-  const { session, signIn, signOut, authorizedRequest } = useAuth();
+  const { session, signIn, signOut, signOutAll, changePassword, authorizedRequest } = useAuth();
   const [outcome, setOutcome] = useState("nothing loaded");
 
   async function loadProfile(): Promise<string> {
@@ -830,6 +843,22 @@ function Probe() {
         }}
       >
         Sign out
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void report(signOutAll(), "signed out everywhere").then(setOutcome);
+        }}
+      >
+        Sign out everywhere
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void report(changePassword(PASSWORD_CHANGE), "password changed").then(setOutcome);
+        }}
+      >
+        Change password
       </button>
     </div>
   );
@@ -1215,5 +1244,274 @@ describe("signing out", () => {
     await userEvent.click(screen.getByRole("button", { name: /^sign out$/i }));
 
     expect(await screen.findByRole("button", { name: DEMO_BUTTON })).toBeVisible();
+  });
+});
+
+/** A response the test sends when it chooses to. */
+function heldResponse(): { answer: Handler; send: (response: Response) => void } {
+  let send: (response: Response) => void = () => undefined;
+  const response = new Promise<Response>((resolve) => {
+    send = resolve;
+  });
+  return { answer: () => response, send: (value) => { send(value); } };
+}
+
+describe("a revoked session", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  const LOAD = { name: "Load profile" };
+  const revoked: Handler = () =>
+    errorResponse(401, "Access token has been revoked.", "AUTH_TOKEN_REVOKED");
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("ends at once, without a renewal that could only be refused", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: revoked,
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+
+    expect(await screen.findByText("failed: Access token has been revoked.")).toBeVisible();
+    expect(screen.getByText("signed out")).toBeVisible();
+    expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(0);
+    expect(callsTo(fetchMock, ME_URL)).toHaveLength(1);
+  });
+});
+
+describe("changing the password", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  const CHANGE = { name: "Change password" };
+  const LOAD = { name: "Load profile" };
+
+  function changedSession(): TokenResponse {
+    return {
+      ...standardSession(),
+      access_token: "changed-access-token",
+      refresh_token: "changed-refresh-token",
+    };
+  }
+
+  /** `/me` once the password has changed: the tokens from before are revoked. */
+  const profileAfterTheChange: Handler = (init) =>
+    bearerOf(init) === "Bearer changed-access-token"
+      ? jsonResponse(standardUser())
+      : errorResponse(401, "Access token has been revoked.", "AUTH_TOKEN_REVOKED");
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps this device signed in with the tokens the server sent back", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [CHANGE_PASSWORD_URL]: () => jsonResponse(changedSession()),
+      [ME_URL]: profileAfterTheChange,
+      [LOGOUT_URL]: () => jsonResponse(LOGGED_OUT),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", CHANGE));
+
+    expect(await screen.findByText("password changed")).toBeVisible();
+    const [call] = callsTo(fetchMock, CHANGE_PASSWORD_URL);
+    expect(bearerOf(call?.[1])).toBe("Bearer standard-access-token");
+    expect(bodyOf(call)).toEqual(PASSWORD_CHANGE);
+    await userEvent.click(screen.getByRole("button", LOAD));
+    expect(await screen.findByText(`loaded ${EMAIL}`)).toBeVisible();
+    expect(callsTo(fetchMock, ME_URL)).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByText("signed out");
+    expect(bodyOf(callsTo(fetchMock, LOGOUT_URL)[0])).toEqual({
+      refresh_token: "changed-refresh-token",
+    });
+  });
+
+  it("keeps the session and its tokens when the current password is wrong", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [CHANGE_PASSWORD_URL]: () =>
+        errorResponse(403, "Current password is incorrect.", "AUTH_INVALID_CREDENTIALS"),
+      [ME_URL]: () => jsonResponse(standardUser()),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", CHANGE));
+
+    expect(await screen.findByText("failed: Current password is incorrect.")).toBeVisible();
+    expect(screen.getByText(`signed in as ${EMAIL}`)).toBeVisible();
+    expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(0);
+    await userEvent.click(screen.getByRole("button", LOAD));
+    await screen.findByText(`loaded ${EMAIL}`);
+    expect(bearerOf(callsTo(fetchMock, ME_URL)[0]?.[1])).toBe("Bearer standard-access-token");
+  });
+
+  it("renews an expired access token first, then changes the password", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [REFRESH_URL]: () => jsonResponse(renewedSession()),
+      [CHANGE_PASSWORD_URL]: (init) =>
+        bearerOf(init) === "Bearer renewed-access-token"
+          ? jsonResponse(changedSession())
+          : errorResponse(401, "Access token has expired.", "AUTH_TOKEN_EXPIRED"),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", CHANGE));
+
+    expect(await screen.findByText("password changed")).toBeVisible();
+    expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(1);
+  });
+
+  // The server revokes the old access token before its answer reaches the page, so a poll in
+  // between is refused. That must not sign the user out of the device they are using.
+  it("retries a request refused while the change is on its way, instead of signing out", async () => {
+    const change = heldResponse();
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [CHANGE_PASSWORD_URL]: change.answer,
+      [ME_URL]: profileAfterTheChange,
+    });
+    await renderSignedInProbe();
+    await userEvent.click(screen.getByRole("button", CHANGE));
+
+    await userEvent.click(screen.getByRole("button", LOAD));
+    await waitFor(() => {
+      expect(callsTo(fetchMock, ME_URL)).toHaveLength(1);
+    });
+    expect(screen.getByText(`signed in as ${EMAIL}`)).toBeVisible();
+    change.send(jsonResponse(changedSession()));
+
+    expect(await screen.findByText(`loaded ${EMAIL}`)).toBeVisible();
+    expect(screen.getByText(`signed in as ${EMAIL}`)).toBeVisible();
+    expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(0);
+  });
+
+  it("waits for a renewal in flight, whose late answer would replace the new tokens", async () => {
+    const renewal = heldResponse();
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: profileForRenewedToken,
+      [REFRESH_URL]: renewal.answer,
+      [CHANGE_PASSWORD_URL]: () => jsonResponse(changedSession()),
+    });
+    await renderSignedInProbe();
+    await userEvent.click(screen.getByRole("button", LOAD));
+    await waitFor(() => {
+      expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(1);
+    });
+
+    await userEvent.click(screen.getByRole("button", CHANGE));
+    expect(callsTo(fetchMock, CHANGE_PASSWORD_URL)).toHaveLength(0);
+    renewal.send(jsonResponse(renewedSession()));
+
+    await screen.findByText("password changed");
+    expect(bearerOf(callsTo(fetchMock, CHANGE_PASSWORD_URL)[0]?.[1])).toBe(
+      "Bearer renewed-access-token",
+    );
+  });
+
+  it("does not sign back in when the user signs out before the change has answered", async () => {
+    const change = heldResponse();
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [CHANGE_PASSWORD_URL]: change.answer,
+      [LOGOUT_URL]: () => jsonResponse(LOGGED_OUT),
+    });
+    await renderSignedInProbe();
+    await userEvent.click(screen.getByRole("button", CHANGE));
+
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    change.send(jsonResponse(changedSession()));
+
+    expect(await screen.findByText("signed out")).toBeVisible();
+    expect(screen.getByText("password changed")).toBeVisible();
+    // Revoking the token from before the change would leave its successor alive on the server.
+    expect(bodyOf(callsTo(fetchMock, LOGOUT_URL)[0])).toEqual({
+      refresh_token: "changed-refresh-token",
+    });
+  });
+});
+
+describe("signing out of every device", () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  const EVERYWHERE = { name: "Sign out everywhere" };
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("ends every session on the server, then this one", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [LOGOUT_ALL_URL]: () => jsonResponse(LOGGED_OUT_EVERYWHERE),
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", EVERYWHERE));
+
+    expect(await screen.findByText("signed out")).toBeVisible();
+    expect(screen.getByText("signed out everywhere")).toBeVisible();
+    const calls = callsTo(fetchMock, LOGOUT_ALL_URL);
+    expect(calls).toHaveLength(1);
+    expect(bearerOf(calls[0]?.[1])).toBe("Bearer standard-access-token");
+  });
+
+  // Unlike a plain sign-out: saying "done" while the other devices are still in would be false.
+  it("reports a failure and keeps the session, since the other devices are still signed in", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [LOGOUT_ALL_URL]: () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", EVERYWHERE));
+
+    expect(await screen.findByText(/^failed: unable to reach/i)).toBeVisible();
+    expect(screen.getByText(`signed in as ${EMAIL}`)).toBeVisible();
+  });
+
+  it("waits for a renewal in flight, whose late answer would bring the session back", async () => {
+    const renewal = heldResponse();
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [ME_URL]: profileForRenewedToken,
+      [REFRESH_URL]: renewal.answer,
+      [LOGOUT_ALL_URL]: () => jsonResponse(LOGGED_OUT_EVERYWHERE),
+    });
+    await renderSignedInProbe();
+    await userEvent.click(screen.getByRole("button", { name: "Load profile" }));
+    await waitFor(() => {
+      expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(1);
+    });
+
+    await userEvent.click(screen.getByRole("button", EVERYWHERE));
+    expect(callsTo(fetchMock, LOGOUT_ALL_URL)).toHaveLength(0);
+    renewal.send(jsonResponse(renewedSession()));
+
+    expect(await screen.findByText("signed out")).toBeVisible();
+    expect(bearerOf(callsTo(fetchMock, LOGOUT_ALL_URL)[0]?.[1])).toBe(
+      "Bearer renewed-access-token",
+    );
   });
 });

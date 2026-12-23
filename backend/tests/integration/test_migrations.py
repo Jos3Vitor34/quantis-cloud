@@ -157,6 +157,7 @@ def test_migration_check_constraints_match_the_models(
     assert len(migrated["transaction_batch_evaluations"]) == 9
     assert len(migrated["flagged_transaction_anomalies"]) == 4
     assert set(migrated["vertex_daily_usage"]) == {"ck_vertex_daily_usage_attempts_non_negative"}
+    assert set(migrated["users"]) == {"ck_users_token_version_non_negative"}
     assert migrated == from_models
 
 
@@ -221,7 +222,7 @@ def test_upgrade_creates_audit_jobs_and_anomalies(
 
 FEATURE_003_COLUMNS = {"executive_report", "executive_report_generated_at", "export_storage_key"}
 FEATURE_003_REVISION = "0003_exec_report_export"
-HEAD_REVISION = "0005_vertex_daily_usage"
+HEAD_REVISION = "0006_session_security"
 
 
 def test_upgrade_adds_the_executive_report_and_export_columns(
@@ -528,3 +529,98 @@ def test_upgrade_creates_the_daily_vertex_usage_table(
     for name in ("created_at", "updated_at"):
         assert columns[name]["type"].timezone is True
         assert columns[name]["default"] == "now()"
+
+
+# --- Feature 008 (T003): 0006 adds the token version, token families and session ceilings --------
+
+FEATURE_007_REVISION = "0005_vertex_daily_usage"
+SESSION_COLUMNS = {"family_id", "session_expires_at"}
+
+
+def _insert_as_the_previous_revision(url: str) -> None:
+    """A user and a refresh token, written without the columns 0006 adds."""
+
+    async def run() -> None:
+        row = {"id": uuid.uuid4(), "unique": uuid.uuid4().hex}
+        engine = create_async_engine(url, poolclass=NullPool)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO users (id, email, hashed_password, is_demo) "
+                    "VALUES (:id, :unique, 'locked', false)"
+                ),
+                row,
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at) "
+                    "VALUES (:id, :id, :unique, now())"
+                ),
+                row,
+            )
+        await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_upgrade_adds_the_session_security_columns(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0006_session_security")
+
+    schema = _inspect_database(scratch_database_url, _schema)
+    version = schema["users_columns"]["token_version"]
+
+    assert schema["version"] == "0006_session_security"
+    assert version["type"].__class__.__name__ == "INTEGER"
+    assert version["nullable"] is False
+    assert version["default"] == "0"
+    assert schema["tokens_columns"]["family_id"]["type"].__class__.__name__ == "UUID"
+    assert schema["tokens_columns"]["session_expires_at"]["type"].timezone is True
+    for name in SESSION_COLUMNS:
+        assert schema["tokens_columns"][name]["nullable"] is True, name
+    family = schema["tokens_indexes"]["ix_refresh_tokens_family_id"]
+    assert (family["column_names"], family["unique"]) == (["family_id"], False)
+
+
+def test_the_previous_revision_keeps_writing_after_the_session_security_upgrade(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    # CD migrates while the old revision serves the traffic: it knows none of the new columns.
+    command.upgrade(alembic_config, FEATURE_007_REVISION)
+    _insert_as_the_previous_revision(scratch_database_url)
+    command.upgrade(alembic_config, "head")
+    _insert_as_the_previous_revision(scratch_database_url)
+
+    def rows(conn: Connection) -> list[tuple[Any, ...]]:
+        found = conn.execute(
+            text(
+                "SELECT u.token_version, t.family_id, t.session_expires_at "
+                "FROM users u JOIN refresh_tokens t ON t.user_id = u.id"
+            )
+        )
+        return [tuple(row) for row in found]
+
+    assert _inspect_database(scratch_database_url, rows) == [(0, None, None)] * 2
+
+
+def test_downgrade_to_0005_drops_only_the_session_security_columns(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    def names(conn: Connection) -> dict[str, set[str]]:
+        schema, checks = _schema(conn), _check_constraints(conn)
+        return {
+            key: set(schema[key])
+            for key in ("users_columns", "users_indexes", "tokens_columns", "tokens_indexes")
+        } | {"checks": set(checks["users"]) | set(checks["refresh_tokens"])}
+
+    command.upgrade(alembic_config, FEATURE_007_REVISION)
+    before = _inspect_database(scratch_database_url, names)
+    command.upgrade(alembic_config, "head")
+    upgraded = _inspect_database(scratch_database_url, names)
+
+    command.downgrade(alembic_config, FEATURE_007_REVISION)
+
+    assert upgraded["tokens_columns"] - before["tokens_columns"] == SESSION_COLUMNS
+    assert upgraded["users_columns"] - before["users_columns"] == {"token_version"}
+    assert _inspect_database(scratch_database_url, names) == before

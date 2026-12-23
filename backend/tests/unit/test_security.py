@@ -187,6 +187,33 @@ def test_decode_rejects_a_subject_that_is_not_a_uuid() -> None:
         decode_access_token(_forge(_valid_payload(sub="not-a-uuid")))
 
 
+def test_the_token_version_travels_in_the_ver_claim() -> None:
+    token = _token(token_version=3)
+
+    assert jwt.decode(token, JWT_SECRET, algorithms=["HS256"])["ver"] == 3
+    assert decode_access_token(token).ver == 3
+
+
+def test_a_token_carries_version_zero_unless_told_otherwise() -> None:
+    raw = jwt.decode(_token(), JWT_SECRET, algorithms=["HS256"])
+
+    assert raw["ver"] == 0
+
+
+def test_a_token_from_before_feature_008_counts_as_version_zero() -> None:
+    # The old revision keeps signing tokens without `ver` until the new one takes the traffic.
+    legacy = _valid_payload()
+    assert "ver" not in legacy
+
+    assert decode_access_token(_forge(legacy)).ver == 0
+
+
+@pytest.mark.parametrize("version", [True, False, -1, 1.0, "1", None, [1]])
+def test_decode_rejects_a_version_that_is_not_a_whole_number(version: object) -> None:
+    with pytest.raises(TokenInvalidError):
+        decode_access_token(_forge(_valid_payload(ver=version)))
+
+
 def test_token_errors_share_a_common_base() -> None:
     assert issubclass(TokenExpiredError, security.TokenError)
     assert issubclass(TokenInvalidError, security.TokenError)

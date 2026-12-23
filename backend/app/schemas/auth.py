@@ -40,17 +40,23 @@ LoginEmail = Annotated[
 ]
 
 
-class UserRegisterRequest(_StrictModel):
-    # The openapi.yaml password `pattern` uses lookaheads, which the default Rust regex engine
-    # does not support.
-    model_config = ConfigDict(extra="forbid", regex_engine="python-re")
-
-    email: RegisterEmail
-    password: str = Field(
+# A password being chosen. The pattern uses lookaheads, which the default Rust regex engine does
+# not support, so a model with this field sets `regex_engine="python-re"`.
+NewPassword = Annotated[
+    str,
+    Field(
         min_length=8,
         max_length=PASSWORD_MAX_LENGTH,
         pattern=r"^(?=.*[A-Za-z])(?=.*\d).{8,128}$",
-    )
+    ),
+]
+
+
+class UserRegisterRequest(_StrictModel):
+    model_config = ConfigDict(extra="forbid", regex_engine="python-re")
+
+    email: RegisterEmail
+    password: NewPassword
 
 
 class UserLoginRequest(_StrictModel):
@@ -72,6 +78,14 @@ class RefreshRequest(_StrictModel):
 
 class LogoutRequest(_StrictModel):
     refresh_token: RefreshTokenValue
+
+
+class ChangePasswordRequest(_StrictModel):
+    model_config = ConfigDict(extra="forbid", regex_engine="python-re")
+
+    # No complexity rule, as at login: it is compared with what is stored.
+    current_password: str = Field(min_length=1, max_length=PASSWORD_MAX_LENGTH)
+    new_password: NewPassword
 
 
 class TokenResponse(_StrictModel):

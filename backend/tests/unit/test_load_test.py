@@ -114,7 +114,7 @@ def test_only_the_environment_and_the_per_address_budgets_differ_from_production
     assert "@postgres:5432/" in settings.pop("DATABASE_URL")
     # Slots and timeouts keep their production values, so nothing else may be set.
     assert set(settings) == BUDGETS
-    assert len(BUDGETS) == 9
+    assert len(BUDGETS) == 10
     assert min(int(value) for value in settings.values()) >= 100_000
 
 

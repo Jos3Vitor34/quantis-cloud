@@ -160,7 +160,7 @@ Lotes de pagamentos passam pelas mesmas três etapas (regras, modelo e conferên
 ### Segurança
 
 - **Injeção de fórmulas:** células que começam com `=`, `+`, `-` ou `@` são sinalizadas e salvas como texto (números com sinal e fórmulas comuns em XLSX, como `=SUM(...)`, não são sinalizados), e a exportação em Excel nunca contém uma fórmula ativa. O conteúdo das fórmulas não é enviado ao modelo.
-- **Sessões:** senhas com Argon2id, access tokens de 15 minutos e refresh tokens de uso único, guardados só como hash.
+- **Sessões:** senhas com Argon2id, access tokens de 15 minutos e refresh tokens de uso único, guardados só como hash. Reusar um refresh token já gasto encerra todas as sessões que vieram dele, e nenhuma sessão passa de 30 dias sem um novo login. O usuário pode sair de todos os dispositivos de uma vez, e trocar a senha encerra as sessões em todos os outros.
 - **Isolamento:** dados de outro usuário retornam `404`, e há limites de requisições por endereço IP (por rede `/64` no IPv6). Dez logins errados em 15 minutos bloqueiam novas tentativas naquela conta, venham de onde vierem.
 - **Custo de IA:** o projeto inteiro tem um teto diário de chamadas ao modelo, contado no PostgreSQL para valer entre as instâncias. Uma chamada que não pode ser contada não é feita, e o motor de regras escreve o relatório.
 - **Memória:** todo corpo de requisição tem um limite de tamanho aplicado antes da leitura do conteúdo, e arquivos XLSX também são limitados enquanto são lidos, porque um arquivo pequeno pode se expandir a ponto de derrubar o servidor.
@@ -210,7 +210,7 @@ O [`.env.example`](.env.example) explica cada variável. Para usar o Gemini, def
 
 ## Testes, qualidade e CI/CD
 
-| ~2.900 | ~550 | ≥ 93% | 19 |
+| ~3.100 | ~600 | ≥ 93% | 21 |
 | :---: | :---: | :---: | :---: |
 | testes no backend, com um PostgreSQL real | testes no frontend, mais um tour de ponta a ponta no navegador | de cobertura no backend, ou o build falha | operações da API conferidas com o contrato OpenAPI |
 
@@ -243,7 +243,6 @@ docker build -t quantis-api . && python -m scripts.load_test --image quantis-api
 
 - **Lei de Benford nos dois primeiros dígitos**, para apontar valores logo abaixo de um limite de aprovação (4.600 a 4.999), e não só "4 demais".
 - **Relatórios no idioma de quem lê.** O texto escrito pelo Gemini sai em inglês mesmo com a interface em português.
-- **Famílias de refresh tokens**, para que o reuso de um token roubado encerre todas as sessões que vieram dele.
 - **Arquivos CSV com vírgula decimal** (`1.234,56`), comuns no Brasil e na Europa.
 
 ## API e repositório
@@ -253,7 +252,7 @@ Todas as rotas ficam em `/api/v1`, e todo erro tem o mesmo formato: `{"detail": 
 | Área | Endpoints |
 | :--- | :--- |
 | Sistema | `GET /health` |
-| Autenticação | `POST /auth/register` · `POST /auth/login` · `POST /auth/demo` · `POST /auth/refresh` · `POST /auth/logout` · `GET /auth/me` |
+| Autenticação | `POST /auth/register` · `POST /auth/login` · `POST /auth/demo` · `POST /auth/refresh` · `POST /auth/logout` · `POST /auth/logout-all` · `POST /auth/change-password` · `GET /auth/me` |
 | Auditorias de planilhas | `POST /audits` · `GET /audits` · `GET /audits/{job_id}` · `GET /audits/{job_id}/report` · `GET /audits/{job_id}/executive-report` · `GET /audits/{job_id}/export` |
 | Lotes de transações | `POST /batches` · `GET /batches` · `GET /batches/{batch_id}` |
 | Workers (Cloud Tasks, apenas OIDC) | `POST /internal/tasks/audit-jobs/{job_id}` · `POST /internal/tasks/batch-evaluations/{batch_id}` |

@@ -1,7 +1,7 @@
 # Quantis Cloud — Canonical Domain Specification (`specs/domain.md`)
 
 **Status**: Active | **Single Source of Truth**: Domain Entities & Business Invariants  
-**Last Updated**: 2026-12-23 (Feature 007: IPv6 `/64` rate-limit normalization, per-account failed-login throttling, structured JSON security audit logging & SQL parameter redaction added; prior PRs #41–#53 signed off)
+**Last Updated**: 2026-12-23 (Feature 008: password change, global session revocation via `users.token_version`, absolute max session lifetime `session_expires_at`, refresh-token `family_id` replay revocation & frontend account security panel added; Feature 007 merged & live)
 
 ---
 
@@ -23,6 +23,7 @@ Represents an authenticated actor in Quantis Cloud—either a persistent registe
 | `email` | `EmailAddress` | `VARCHAR(255)` (`UNIQUE`, `INDEX`) | Yes | — | Normalized (trimmed, lowercased) email address. Demo sessions generate `demo-<uuid>@demo.quantis.local`. |
 | `hashed_password` | `Argon2idHash` | `VARCHAR(255)` | Yes | — | Non-reversible Argon2id password hash (`$argon2id$...`). Never exposed in API responses or logs. |
 | `is_demo` | `Boolean` | `BOOLEAN` (`INDEX`) | Yes | `false` | `true` for temporary 1-Click Recruiter Demo accounts; `false` for registered standard accounts. |
+| `token_version` | `Integer` | `INTEGER` (`NOT NULL`, `server_default=0`) | Yes | `0` | Monotonic session generation counter (`>= 0`, Feature 008). Embedded in access JWTs as `ver`; incremented atomically on `POST /auth/change-password` and `POST /auth/logout-all` to immediately invalidate all active access JWTs without extra DB queries. |
 | `created_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | Account creation timestamp in UTC. |
 | `updated_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | Last modification timestamp in UTC. |
 
@@ -37,6 +38,11 @@ Represents an authenticated actor in Quantis Cloud—either a persistent registe
 4. **Standard Account Persistence & Retention Disclosure (added 2026-12-22)**:
    - Registered standard `User` accounts (`is_demo = false`) MUST NEVER be automatically deleted by the maintenance sweep; only their terminal `AuditJob` and `TransactionBatchEvaluation` records are pruned under the retention bounds in §2.9.
    - The registration screen MUST clearly inform visitors of the standard-account data retention window and caps (`30` days, up to `25` audits and `25` transaction batches per account, with oldest records pruned first if platform storage capacity is reached) in both English and Portuguese (`frontend/src/i18n/en.ts`, `frontend/src/i18n/ptBR.ts`).
+5. **Password Change & Immediate Global Session Revocation (`Feature 008`)**:
+   - Standard users (`is_demo = false`) MAY rotate their password via `POST /api/v1/auth/change-password` by presenting their valid `current_password` and a compliant `new_password` (8–128 chars, >= 1 letter and >= 1 digit, distinct from `current_password`). Demo users (`is_demo = true`) MUST be rejected with `403 Forbidden` (`AUTH_DEMO_FORBIDDEN`). Wrong `current_password` MUST return `403 Forbidden` (`AUTH_INVALID_CREDENTIALS`) so authenticated clients do not confuse a wrong current password with an expired Bearer JWT (`401`).
+   - On password change, the API MUST atomically lock the `User` row (`SELECT ... FOR UPDATE`), update `hashed_password`, increment `token_version += 1`, revoke all active `RefreshToken` rows for `user.id`, reset the account's failed-login rate-limit bucket, and issue a fresh `TokenResponse` (with the new `ver = token_version`, new `family_id`, and fresh `session_expires_at`).
+   - Any authenticated user MAY terminate every active session across all devices via `POST /api/v1/auth/logout-all` (not rate-limited), which atomically locks the `User` row, increments `token_version += 1`, and revokes all active `RefreshToken` rows for `user.id`.
+   - Every access JWT MUST embed `ver = user.token_version` (omitted `ver` in legacy pre-008 tokens defaults to `0` for zero-downtime rolling deploy compatibility). `get_current_user` MUST reject any access JWT whose `ver != user.token_version` with `401 Unauthorized` (`AUTH_TOKEN_REVOKED`).
 
 ---
 
@@ -49,15 +55,21 @@ Represents a revocable long-lived session credential linked to a `User` to suppo
 | `id` | `UUID` | `UUID` (PK) | Yes | `uuid4()` | Unique identifier for the refresh session record. |
 | `user_id` | `UUID` | `UUID` (FK -> `users.id`, `ON DELETE CASCADE`, `INDEX`) | Yes | — | Reference to the owning `User`. |
 | `token_hash` | `SHA256Hex` | `VARCHAR(64)` (`UNIQUE`, `INDEX`) | Yes | — | Hex-encoded SHA-256 digest of the opaque refresh token (`secrets.token_urlsafe(48)`). |
-| `expires_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | — | UTC expiration (`created_at + 7 days` for standard users; `user.created_at + 1 hour` for demo users). |
+| `family_id` | `UUID?` | `UUID` (Nullable, `INDEX`) | No | `NULL` (legacy rows); `uuid4()` on new logins | Shared identifier linking every refresh token rotated from a single login chain (Feature 008). Replaying a revoked token revokes all active tokens sharing its `family_id`. |
+| `session_expires_at` | `TimestampUTC?` | `TIMESTAMPTZ` (Nullable) | No | `NULL` (legacy rows); `created_at + 30 days` (standard) / `user.created_at + 1h` (demo) | Immutable absolute session lifetime ceiling carried across rotations (Feature 008). Legacy rows with `NULL` default to `created_at + MAX_SESSION_LIFETIME_DAYS`. |
+| `expires_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | — | UTC expiration (`min(created_at + 7 days, session_expires_at)` for standard users; `user.created_at + 1 hour` for demo users). |
 | `revoked_at` | `TimestampUTC?` | `TIMESTAMPTZ` (Nullable) | No | `NULL` | UTC timestamp set when rotated via `/auth/refresh` or revoked via `/auth/logout`. |
 | `created_at` | `TimestampUTC` | `TIMESTAMPTZ` | Yes | `now() UTC` | Creation timestamp in UTC. |
 
 #### `RefreshToken` Business Invariants
 1. **Hash-Only Storage**: Raw refresh tokens MUST NEVER be stored in persistent storage; only `SHA-256(raw_token)` is persisted in `token_hash`.
-2. **Single-Use Rotation**: Presenting a valid `refresh_token` to `POST /api/v1/auth/refresh` MUST atomically mark `revoked_at = now_utc` on the used token record and issue a brand-new `RefreshToken` record and `access_token`.
-3. **Replay & Revocation Rejection**: Any `RefreshToken` where `revoked_at IS NOT NULL`, `now_utc >= expires_at`, or (for `user.is_demo == true`) `now_utc >= user.created_at + 1 hour` MUST be rejected with `401 Unauthorized`.
-4. **Bounded Renewal (added 2026-12-22)**: `POST /api/v1/auth/refresh` MUST be rate-limited to **60 requests/hour/IP** (`429 Too Many Requests`, `AUTH_RATE_LIMITED`, with `Retry-After` header), because every renewal inserts a row that is retained for days. `POST /api/v1/auth/logout` is not rate-limited: it inserts nothing, and the client signs out whatever the answer.
+2. **Single-Use Rotation & Absolute Session Lifetime (`Feature 008`)**:
+   - Presenting a valid `refresh_token` to `POST /api/v1/auth/refresh` MUST atomically mark `revoked_at = now_utc` on the used token record and issue a brand-new `RefreshToken` record inheriting the exact same `family_id` (or assigning one for legacy rows) and the immutable `session_expires_at` ceiling (`MAX_SESSION_LIFETIME_DAYS`, default `30` days, `>= REFRESH_TOKEN_EXPIRE_DAYS`).
+   - Standard sessions MUST NOT renew past `session_expires_at`: once `now_utc >= effective_session_expires_at`, `/auth/refresh` MUST reject with `401 Unauthorized` (`AUTH_TOKEN_EXPIRED`). Issued `expires_at` and access JWT `expires_in` MUST be clamped to `session_expires_at - now_utc`.
+3. **Replay Detection & Family Revocation (`Feature 008`)**:
+   - Any `RefreshToken` where `revoked_at IS NOT NULL`, `now_utc >= expires_at`, `now_utc >= effective_session_expires_at`, or (for `user.is_demo == true`) `now_utc >= user.created_at + 1 hour` MUST be rejected with `401 Unauthorized`.
+   - When a presented `RefreshToken` has `revoked_at IS NOT NULL` and `family_id IS NOT NULL`, `/auth/refresh` MUST immediately revoke every still-active `RefreshToken` sharing that `family_id` (`UPDATE refresh_tokens SET revoked_at = now_utc WHERE family_id = :fid AND revoked_at IS NULL`), commit that revocation, emit `auth.refresh.family_revoked` (when >= 1 active sibling was revoked) and `auth.refresh.failed` (`reason="token_revoked"`), and reject with `401 Unauthorized` (`AUTH_TOKEN_REVOKED`).
+4. **Bounded Renewal (added 2026-12-22)**: `POST /api/v1/auth/refresh` MUST be rate-limited to **60 requests/hour/IP** (`429 Too Many Requests`, `AUTH_RATE_LIMITED`, with `Retry-After` header), because every renewal inserts a row that is retained for days. `POST /api/v1/auth/change-password` MUST be rate-limited to **5 requests/hour/IP** (`PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR`, `429 Too Many Requests`, `AUTH_RATE_LIMITED`). `POST /api/v1/auth/logout` and `POST /api/v1/auth/logout-all` are intentionally not rate-limited: neither inserts rows, and emergency sign-out MUST never be blocked.
 
 ---
 
@@ -332,8 +344,9 @@ Defense-in-depth controls governing client identity bucketing, brute-force resis
      - `auth.register.succeeded` (`INFO`), `auth.register.failed` (`WARNING`)
      - `auth.login.succeeded` (`INFO`), `auth.login.failed` (`WARNING`)
      - `auth.demo.succeeded` (`INFO`)
-     - `auth.refresh.succeeded` (`INFO`), `auth.refresh.failed` (`WARNING`, distinguishing `token_invalid`, `token_revoked`, `token_expired`, `demo_session_expired`)
-     - `auth.logout.succeeded` (`INFO`), `auth.logout.failed` (`WARNING`)
+     - `auth.refresh.succeeded` (`INFO`), `auth.refresh.failed` (`WARNING`, distinguishing `token_invalid`, `token_revoked`, `token_expired`, `demo_session_expired`), `auth.refresh.family_revoked` (`WARNING`, emitted when replay revokes active sibling tokens in the same `family_id`)
+     - `auth.logout.succeeded` (`INFO`), `auth.logout.failed` (`WARNING`), `auth.logout_all.succeeded` (`INFO`)
+     - `auth.password_change.succeeded` (`INFO`), `auth.password_change.failed` (`WARNING`, distinguishing `invalid_credentials` and `demo_account`)
      - `rate_limit.rejected` (`WARNING`, with `scope` in `{"ip", "account"}`, `limiter`, `error_code`, `retry_after`)
    - **Zero-PII Log Invariant**: Security audit logs MUST NEVER contain plaintext email addresses, raw IP addresses, passwords, JWTs, refresh tokens, or financial payloads. Actor correlation fields (`ip_hash`, `account_hash`) MUST be truncated to the first **16 hex characters** of the salted SHA-256 digest; `user_id` (UUID string) is included only when resolved to a real user record.
 4. **Database Exception Parameter Redaction**:

@@ -140,3 +140,16 @@ describe("describeError for feature 004 error codes", () => {
     );
   });
 });
+
+describe("describeError for feature 008 error codes", () => {
+  it("tells a demo visitor how to get what the demo refuses", () => {
+    const error = new ApiError(403, "Demo accounts cannot change passwords.", "AUTH_DEMO_FORBIDDEN");
+
+    expect(describeError(error)).toBe(
+      "This isn’t available in a demo session. Create an account to use it.",
+    );
+    expect(describeError(error, ptBR)).toBe(
+      "Isso não está disponível em uma sessão de demonstração. Crie uma conta para usar.",
+    );
+  });
+});

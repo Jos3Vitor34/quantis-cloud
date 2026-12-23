@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     JWT_SECRET_KEY: str = Field(repr=False)
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=15, gt=0)
     REFRESH_TOKEN_EXPIRE_DAYS: int = Field(default=7, gt=0)
+    # A standard session ends this long after sign-in, however often it is renewed (domain.md 2.2).
+    MAX_SESSION_LIFETIME_DAYS: int = Field(default=30, gt=0)
     # Capped at 60: the demo hard TTL of created_at + 1h is a domain invariant.
     DEMO_SESSION_TTL_MINUTES: int = Field(default=60, gt=0, le=60)
     DEMO_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
@@ -38,6 +40,7 @@ class Settings(BaseSettings):
     # Every renewal inserts a refresh token row that is kept for days. A page renews about four
     # times an hour, so this leaves room for many visitors behind one address.
     REFRESH_RATE_LIMIT_PER_HOUR: int = Field(default=60, gt=0)
+    PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR: int = Field(default=5, gt=0)
     # How long a request may wait for one of the two Argon2id slots before it gets a 429.
     PASSWORD_OP_TIMEOUT_SECONDS: float = Field(default=2.0, gt=0)
     CORS_ORIGINS: list[str] = ["http://localhost:5173"]
@@ -123,6 +126,14 @@ class Settings(BaseSettings):
             raise ValueError("MAX_ROWS_DEMO must not exceed MAX_ROWS_STANDARD")
         if self.MAX_COLUMNS_DEMO > self.MAX_COLUMNS_STANDARD:
             raise ValueError("MAX_COLUMNS_DEMO must not exceed MAX_COLUMNS_STANDARD")
+        return self
+
+    @model_validator(mode="after")
+    def a_session_outlasts_its_refresh_tokens(self) -> Self:
+        if self.MAX_SESSION_LIFETIME_DAYS < self.REFRESH_TOKEN_EXPIRE_DAYS:
+            raise ValueError(
+                "MAX_SESSION_LIFETIME_DAYS must not be less than REFRESH_TOKEN_EXPIRE_DAYS"
+            )
         return self
 
     @model_validator(mode="after")

@@ -3,12 +3,19 @@ import type { ReactNode } from "react";
 
 import {
   ApiError,
+  changePassword as changePasswordRequest,
   createDemoSession,
   loginUser,
+  logoutAllSessions,
   logoutSession,
   refreshSession,
 } from "../services/authApi";
-import type { TokenResponse, UserLoginRequest, UserResponse } from "../types/auth";
+import type {
+  ChangePasswordRequest,
+  TokenResponse,
+  UserLoginRequest,
+  UserResponse,
+} from "../types/auth";
 
 /**
  * Tokens live in memory only: nothing sensitive is written to web storage, at the cost of
@@ -28,8 +35,8 @@ interface AuthContextValue {
   signIn: (credentials: UserLoginRequest) => Promise<void>;
   /**
    * Runs `call` with the current access token. When the server answers 401 the session is
-   * renewed once and `call` is retried with the new token; if the renewal is refused the
-   * session ends. Rejects with `ApiError`.
+   * renewed once and `call` is retried with the new token; if the renewal is refused, or the
+   * session was revoked, the session ends. Rejects with `ApiError`.
    */
   authorizedRequest: <T>(call: (accessToken: string) => Promise<T>) => Promise<T>;
   /**
@@ -37,6 +44,16 @@ interface AuthContextValue {
    * even when the server cannot be reached.
    */
   signOut: () => Promise<void>;
+  /**
+   * Ends every session of the account on the server, then this one. Rejects with `ApiError`
+   * and keeps the session when the server did not do it: the other devices are still signed in.
+   */
+  signOutAll: () => Promise<void>;
+  /**
+   * Changes the password, which signs out every other device, and carries on with the new
+   * tokens. Rejects with `ApiError`; a wrong current password (403) keeps the session.
+   */
+  changePassword: (change: ChangePasswordRequest) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -59,12 +76,18 @@ function sessionEnded(): ApiError {
   );
 }
 
+/** Resolves once `action` has ended, however it ended. */
+async function settled(action: Promise<unknown> | null): Promise<void> {
+  await action?.catch(() => undefined);
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   // Mirrors `session` so async callbacks see the newest tokens, not those of the render that
   // created them.
   const sessionRef = useRef<Session | null>(null);
   const renewal = useRef<Promise<Session> | null>(null);
+  const passwordChange = useRef<Promise<void> | null>(null);
   const signOutInFlight = useRef<Promise<void> | null>(null);
 
   const replaceSession = useCallback((next: Session | null) => {
@@ -115,8 +138,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return attempt;
   }, [performRenewal]);
 
-  const authorizedRequest = useCallback(
-    async function authorizedRequest<T>(call: (accessToken: string) => Promise<T>): Promise<T> {
+  const requestWithSession = useCallback(
+    async function requestWithSession<T>(
+      call: (accessToken: string) => Promise<T>,
+      beforeJudging: () => Promise<void>,
+    ): Promise<T> {
       const used = sessionRef.current;
       if (used === null) {
         throw sessionEnded();
@@ -132,17 +158,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           replaceSession(null);
           throw caught;
         }
+        await beforeJudging();
         const latest = sessionRef.current;
         if (latest === null) {
           throw caught;
         }
         // A request that failed together with this one may already have renewed the session.
-        const renewed = latest.accessToken === used.accessToken ? await renewSession() : latest;
+        if (latest.accessToken !== used.accessToken) {
+          return call(latest.accessToken);
+        }
+        if (caught.errorCode === "AUTH_TOKEN_REVOKED") {
+          // The refresh token was revoked with it, so a renewal could only be refused.
+          replaceSession(null);
+          throw caught;
+        }
+        const renewed = await renewSession();
         return call(renewed.accessToken);
       }
     },
     [renewSession, replaceSession],
   );
+
+  const authorizedRequest = useCallback(
+    <T,>(call: (accessToken: string) => Promise<T>): Promise<T> =>
+      // A password change revokes the old tokens before its answer brings the new ones, so a
+      // refusal in between says nothing about this session yet.
+      requestWithSession(call, () => settled(passwordChange.current)),
+    [requestWithSession],
+  );
+
+  /** Waits for whatever is replacing the tokens, so its answer cannot undo what comes next. */
+  const tokensSettled = useCallback(async () => {
+    await settled(passwordChange.current);
+    await settled(renewal.current);
+  }, []);
+
+  const changePassword = useCallback(
+    async (change: ChangePasswordRequest) => {
+      await tokensSettled();
+      const attempt = (async () => {
+        const tokens = await requestWithSession(
+          (accessToken) => changePasswordRequest(accessToken, change),
+          () => Promise.resolve(),
+        );
+        replaceSession(toSession(tokens));
+      })().finally(() => {
+        passwordChange.current = null;
+      });
+      passwordChange.current = attempt;
+      await attempt;
+    },
+    [replaceSession, requestWithSession, tokensSettled],
+  );
+
+  const signOutAll = useCallback(async () => {
+    await tokensSettled();
+    await authorizedRequest(logoutAllSessions);
+    replaceSession(null);
+  }, [authorizedRequest, replaceSession, tokensSettled]);
 
   const signOut = useCallback((): Promise<void> => {
     const existing = signOutInFlight.current;
@@ -151,11 +224,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     const attempt = (async () => {
       try {
-        // A renewal replaces the refresh token; revoke the live one, not the spent one.
-        const pendingRenewal = renewal.current;
-        if (pendingRenewal !== null) {
-          await pendingRenewal.catch(() => undefined);
-        }
+        // A renewal or a password change replaces the refresh token; revoke the live one, not
+        // the spent one.
+        await tokensSettled();
         const current = sessionRef.current;
         if (current !== null) {
           await logoutSession(current.refreshToken);
@@ -170,11 +241,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     signOutInFlight.current = attempt;
     return attempt;
-  }, [replaceSession]);
+  }, [replaceSession, tokensSettled]);
 
   const value = useMemo(
-    () => ({ session, startDemoSession, signIn, authorizedRequest, signOut }),
-    [session, startDemoSession, signIn, authorizedRequest, signOut],
+    () => ({
+      session,
+      startDemoSession,
+      signIn,
+      authorizedRequest,
+      signOut,
+      signOutAll,
+      changePassword,
+    }),
+    [session, startDemoSession, signIn, authorizedRequest, signOut, signOutAll, changePassword],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

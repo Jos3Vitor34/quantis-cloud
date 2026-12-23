@@ -141,6 +141,26 @@ export const en = {
     passwordLetter: "Include a letter.",
     passwordNumber: "Include a number.",
     passwordRules: "At least 8 characters, with a letter and a number.",
+    currentPasswordRequired: "Enter your current password.",
+    currentPasswordIncorrect: "The current password is incorrect.",
+    passwordUnchanged: "Choose a password different from your current one.",
+    confirmationRequired: "Enter the new password again.",
+    confirmationDiffers: "The two new passwords don’t match.",
+  },
+  accountSecurity: {
+    heading: "Account security",
+    changeHeading: "Change password",
+    changeIntro: "Your other devices will be signed out. You stay signed in on this one.",
+    currentPassword: "Current password",
+    newPassword: "New password",
+    confirmPassword: "Confirm new password",
+    change: "Change password",
+    changing: "Changing password…",
+    changed: "Password changed. Your other devices were signed out.",
+    signOutAll: "Sign out of all devices",
+    signOutAllIntro:
+      "Ends every session of your account, including this one. Use it if you lost a device or signed in on one you don’t trust.",
+    signingOutAll: "Signing out of all devices…",
   },
   banner: {
     mode: "Evaluation mode.",
@@ -440,6 +460,7 @@ export const en = {
     },
     /** Codes the UI words itself; English shows the server's `detail` for the others. */
     codes: {
+      AUTH_DEMO_FORBIDDEN: "This isn’t available in a demo session. Create an account to use it.",
       AUDIT_JOB_NOT_COMPLETED:
         "The executive report and Excel export are available once the audit has completed.",
       AUDIT_REPORT_RATE_LIMITED: "You have generated too many executive reports. Try again later.",

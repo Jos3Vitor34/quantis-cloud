@@ -1127,6 +1127,45 @@ async def test_a_replay_issues_no_new_token(
     assert await count_rows(db_session, RefreshToken) == 2
 
 
+async def test_a_replay_ends_the_renewed_session_but_not_another_sign_in(
+    client: httpx.AsyncClient,
+) -> None:
+    laptop = await registered_login(client)
+    phone = await login(client)
+    renewed = (await refresh_with(client, laptop["refresh_token"])).json()
+
+    await refresh_with(client, laptop["refresh_token"])
+
+    refused = await refresh_with(client, renewed["refresh_token"])
+    assert refused.status_code == 401
+    assert refused.json()["error_code"] == "AUTH_TOKEN_REVOKED"
+    assert (await refresh_with(client, phone["refresh_token"])).status_code == 200
+
+
+async def test_a_sign_in_starts_a_session_of_thirty_days(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await registered_login(client)
+
+    row = (await db_session.scalars(select(RefreshToken))).one()
+    assert row.token_hash == digest(session["refresh_token"])
+    assert row.family_id is not None
+    assert row.session_expires_at is not None
+    assert row.session_expires_at - row.expires_at == timedelta(days=23)
+
+
+async def test_a_demo_session_is_one_family_that_ends_with_its_hour(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+
+    row = (await db_session.scalars(select(RefreshToken))).one()
+    user = await db_session.get(User, uuid.UUID(demo["user"]["id"]))
+    assert user is not None
+    assert row.family_id is not None
+    assert row.session_expires_at == user.created_at + timedelta(hours=1)
+
+
 async def test_refresh_rejects_an_unknown_token(client: httpx.AsyncClient) -> None:
     response = await refresh_with(client, "u" * 64)
 
@@ -1299,6 +1338,449 @@ async def test_a_demo_session_can_log_out(client: httpx.AsyncClient) -> None:
     assert (await refresh_with(client, demo["refresh_token"])).status_code == 401
 
 
+# --- feature 008: POST /api/v1/auth/logout-all (T008) -------------------------------------------
+
+LOGOUT_ALL_PATH = "/api/v1/auth/logout-all"
+LOGGED_OUT_EVERYWHERE = {"message": "All sessions terminated successfully."}
+
+
+async def logout_everywhere(client: httpx.AsyncClient, session: dict[str, Any]) -> httpx.Response:
+    return await client.post(LOGOUT_ALL_PATH, headers=bearer(session["access_token"]))
+
+
+async def error_codes_of(client: httpx.AsyncClient, session: dict[str, Any]) -> list[str | None]:
+    """What the session's access and refresh tokens are refused with, or None for a good one."""
+    answers = [
+        await client.get(ME_PATH, headers=bearer(session["access_token"])),
+        await refresh_with(client, session["refresh_token"]),
+    ]
+    return [answer.json().get("error_code") for answer in answers]
+
+
+async def test_logout_all_ends_every_session_of_the_user_at_once(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    laptop = await registered_login(client)
+    phone = await login(client)
+    tablet = await login(client)
+    renewed = (await refresh_with(client, tablet["refresh_token"])).json()
+
+    response = await logout_everywhere(client, laptop)
+
+    assert response.status_code == 200
+    assert response.json() == LOGGED_OUT_EVERYWHERE
+    for session in (laptop, phone, renewed):
+        assert await error_codes_of(client, session) == ["AUTH_TOKEN_REVOKED"] * 2
+    rows = (await db_session.scalars(select(RefreshToken))).all()
+    assert len(rows) == 4
+    assert all(row.revoked_at is not None for row in rows)
+    user = await db_session.get(User, uuid.UUID(laptop["user"]["id"]))
+    assert user is not None
+    assert user.token_version == 1
+
+
+async def test_logout_all_leaves_other_users_signed_in(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+    await register(client, email="other@quantis.io")
+    other = await login(client, email="other@quantis.io")
+
+    assert (await logout_everywhere(client, session)).status_code == 200
+
+    assert await error_codes_of(client, other) == [None, None]
+
+
+async def test_signing_in_right_after_logout_all_works(client: httpx.AsyncClient) -> None:
+    # Within the same second as the revocation: a version has no clock to disagree with.
+    await logout_everywhere(client, await registered_login(client))
+
+    again = await login(client)
+
+    assert decode_access_token(again["access_token"]).ver == 1
+    assert await error_codes_of(client, again) == [None, None]
+
+
+async def test_a_demo_user_can_log_out_everywhere(client: httpx.AsyncClient) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+
+    response = await logout_everywhere(client, demo)
+
+    assert response.status_code == 200
+    assert await error_codes_of(client, demo) == ["AUTH_TOKEN_REVOKED"] * 2
+
+
+async def test_logout_all_keeps_the_time_of_earlier_revocations(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    first = await registered_login(client)
+    second = await login(client)
+    await logout_with(client, first["refresh_token"])
+    by_hash = select(RefreshToken).where(RefreshToken.token_hash == digest(first["refresh_token"]))
+    before = (await db_session.scalars(by_hash)).one().revoked_at
+
+    assert (await logout_everywhere(client, second)).status_code == 200
+
+    refreshed = by_hash.execution_options(populate_existing=True)
+    assert (await db_session.scalars(refreshed)).one().revoked_at == before
+
+
+async def test_logout_all_needs_a_valid_access_token(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await registered_login(client)
+    user_id = uuid.UUID(session["user"]["id"])
+    expired = create_access_token(
+        user_id=user_id, email=EMAIL, is_demo=False, now=datetime.now(UTC) - timedelta(hours=1)
+    )
+
+    missing = await client.post(LOGOUT_ALL_PATH)
+    refused = [
+        await client.post(LOGOUT_ALL_PATH, headers=bearer(token))
+        for token in ("not-a-jwt", session["refresh_token"], expired)
+    ]
+    await logout_everywhere(client, session)
+    revoked = await logout_everywhere(client, session)
+
+    answers = [missing, *refused, revoked]
+    assert [answer.status_code for answer in answers] == [401] * 5
+    assert [answer.json()["error_code"] for answer in answers] == [
+        "AUTH_TOKEN_INVALID",
+        "AUTH_TOKEN_INVALID",
+        "AUTH_TOKEN_INVALID",
+        "AUTH_TOKEN_EXPIRED",
+        "AUTH_TOKEN_REVOKED",
+    ]
+    assert {answer.headers["WWW-Authenticate"] for answer in answers} == {"Bearer"}
+    user = await db_session.get(User, user_id)
+    assert user is not None
+    assert user.token_version == 1  # only the accepted request counted
+
+
+async def test_logout_all_has_no_rate_limit(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+    user_id = uuid.UUID(session["user"]["id"])
+
+    statuses = [
+        (
+            await client.post(
+                LOGOUT_ALL_PATH,
+                headers=bearer(
+                    create_access_token(
+                        user_id=user_id, email=EMAIL, is_demo=False, token_version=version
+                    )
+                ),
+            )
+        ).status_code
+        for version in range(70)  # more than any budget on /auth
+    ]
+
+    assert statuses == [200] * 70
+
+
+# --- feature 008: POST /api/v1/auth/change-password (T010) --------------------------------------
+
+CHANGE_PASSWORD_PATH = "/api/v1/auth/change-password"
+NEW_PASSWORD = "R0tatedPassword"
+WRONG_CURRENT_PASSWORD = {
+    "detail": "Current password is incorrect.",
+    "error_code": "AUTH_INVALID_CREDENTIALS",
+}
+
+
+async def change_password(
+    client: httpx.AsyncClient,
+    session: dict[str, Any],
+    *,
+    current: str = PASSWORD,
+    new: str = NEW_PASSWORD,
+    **headers: str,
+) -> httpx.Response:
+    return await client.post(
+        CHANGE_PASSWORD_PATH,
+        json={"current_password": current, "new_password": new},
+        headers={**bearer(session["access_token"]), **headers},
+    )
+
+
+async def test_changing_the_password_replaces_it(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await registered_login(client)
+
+    response = await change_password(client, session)
+
+    assert response.status_code == 200
+    assert "hashed_password" not in response.text
+    assert (await attempt_login(client)).json() == INVALID_CREDENTIALS
+    assert (await attempt_login(client, password=NEW_PASSWORD)).status_code == 200
+    user = await db_session.get(User, uuid.UUID(session["user"]["id"]))
+    assert user is not None
+    assert user.hashed_password.startswith("$argon2id$")
+    assert verify_password(NEW_PASSWORD, user.hashed_password)
+    assert user.token_version == 1
+
+
+async def test_changing_the_password_keeps_this_device_and_signs_out_the_others(
+    client: httpx.AsyncClient,
+) -> None:
+    laptop = await registered_login(client)
+    phone = await login(client)
+
+    fresh = (await change_password(client, laptop)).json()
+
+    assert set(fresh) == {"access_token", "refresh_token", "token_type", "expires_in", "user"}
+    assert fresh["expires_in"] == 900
+    assert decode_access_token(fresh["access_token"]).ver == 1
+    for session in (laptop, phone):
+        assert await error_codes_of(client, session) == ["AUTH_TOKEN_REVOKED"] * 2
+    # The spent tokens above belong to other families, so replaying them left this one alone.
+    assert await error_codes_of(client, fresh) == [None, None]
+
+
+async def test_the_new_session_is_another_family_with_thirty_days_of_its_own(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    old = await registered_login(client)
+    aged = (await db_session.scalars(select(RefreshToken))).one()
+    aged.session_expires_at = datetime.now(UTC) + timedelta(days=1)
+    await db_session.commit()
+
+    fresh = (await change_password(client, old)).json()
+
+    rows = {row.token_hash: row for row in (await db_session.scalars(select(RefreshToken))).all()}
+    new = rows[digest(fresh["refresh_token"])]
+    assert new.family_id not in {None, aged.family_id}
+    assert new.session_expires_at is not None
+    assert new.session_expires_at > datetime.now(UTC) + timedelta(days=29)
+
+
+async def test_the_profile_in_the_answer_is_the_stored_one(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+
+    fresh = (await change_password(client, session)).json()
+
+    profile = await client.get(ME_PATH, headers=bearer(fresh["access_token"]))
+    assert profile.json() == fresh["user"]
+    assert fresh["user"]["updated_at"] > session["user"]["updated_at"]
+
+
+async def test_changing_the_password_leaves_other_users_alone(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+    await register(client, email="other@quantis.io")
+    other = await login(client, email="other@quantis.io")
+
+    assert (await change_password(client, session)).status_code == 200
+
+    assert await error_codes_of(client, other) == [None, None]
+    assert (await attempt_login(client, email="other@quantis.io")).status_code == 200
+
+
+async def test_a_wrong_current_password_is_a_403_that_changes_nothing(
+    client: httpx.AsyncClient,
+) -> None:
+    session = await registered_login(client)
+
+    # The same new password as well: whether it repeats the current one is not for a guesser.
+    responses = [
+        await change_password(client, session, current=WRONG_PASSWORD),
+        await change_password(client, session, current=WRONG_PASSWORD, new=WRONG_PASSWORD),
+    ]
+
+    for response in responses:
+        # Not a 401, which would make the page renew its session and try again.
+        assert response.status_code == 403
+        assert response.json() == WRONG_CURRENT_PASSWORD
+        assert "WWW-Authenticate" not in response.headers
+    assert (await attempt_login(client)).status_code == 200
+    assert await error_codes_of(client, session) == [None, None]
+
+
+async def test_the_new_password_must_differ_from_the_current_one(
+    client: httpx.AsyncClient,
+) -> None:
+    session = await registered_login(client)
+
+    response = await change_password(client, session, new=PASSWORD)
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "detail": "New password must differ from the current password.",
+        "error_code": "VALIDATION_ERROR",
+    }
+    assert await error_codes_of(client, session) == [None, None]
+
+
+async def test_a_demo_account_cannot_change_its_password(client: httpx.AsyncClient) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+
+    response = await change_password(client, demo)
+
+    assert response.status_code == 403
+    assert response.json() == {
+        "detail": "Demo accounts cannot change passwords.",
+        "error_code": "AUTH_DEMO_FORBIDDEN",
+    }
+    assert await error_codes_of(client, demo) == [None, None]
+
+
+NEW_PASSWORD_RULE = "body.new_password: Must contain at least one letter and one number."
+
+
+@pytest.mark.parametrize(
+    ("payload", "detail"),
+    [
+        pytest.param(
+            {"current_password": PASSWORD, "new_password": "onlyletters"},
+            NEW_PASSWORD_RULE,
+            id="no-digit",
+        ),
+        pytest.param(
+            {"current_password": PASSWORD, "new_password": "1234567890"},
+            NEW_PASSWORD_RULE,
+            id="no-letter",
+        ),
+        pytest.param(
+            {"current_password": PASSWORD, "new_password": "Ab1"},
+            "body.new_password: String should have at least 8 characters",
+            id="short",
+        ),
+        pytest.param(
+            {"current_password": PASSWORD, "new_password": "Ab1" * 43},
+            "body.new_password: String should have at most 128 characters",
+            id="long",
+        ),
+        pytest.param(
+            {"current_password": "", "new_password": NEW_PASSWORD},
+            "body.current_password: String should have at least 1 character",
+            id="empty-current",
+        ),
+        pytest.param(
+            {"current_password": PASSWORD}, "body.new_password: Field required", id="missing"
+        ),
+        pytest.param(
+            {"current_password": PASSWORD, "new_password": NEW_PASSWORD, "email": EMAIL},
+            "body.email: Extra inputs are not permitted",
+            id="extra",
+        ),
+    ],
+)
+async def test_an_invalid_password_change_is_a_422_in_plain_words(
+    payload: dict[str, str], detail: str, client: httpx.AsyncClient
+) -> None:
+    session = await registered_login(client)
+
+    response = await client.post(
+        CHANGE_PASSWORD_PATH, json=payload, headers=bearer(session["access_token"])
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": detail, "error_code": "VALIDATION_ERROR"}
+    assert (await attempt_login(client)).status_code == 200
+
+
+async def test_changing_the_password_needs_a_valid_access_token(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+    body = {"current_password": PASSWORD, "new_password": NEW_PASSWORD}
+
+    missing = await client.post(CHANGE_PASSWORD_PATH, json=body)
+    malformed = await client.post(CHANGE_PASSWORD_PATH, json=body, headers=bearer("not-a-jwt"))
+    await logout_everywhere(client, session)
+    revoked = await change_password(client, session)
+
+    answers = [missing, malformed, revoked]
+    assert [answer.status_code for answer in answers] == [401] * 3
+    assert [answer.json()["error_code"] for answer in answers] == [
+        "AUTH_TOKEN_INVALID",
+        "AUTH_TOKEN_INVALID",
+        "AUTH_TOKEN_REVOKED",
+    ]
+    assert (await attempt_login(client)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("same_network", "other_network"),
+    [
+        pytest.param(["198.51.100.1"] * 6, "198.51.100.2", id="ipv4"),
+        pytest.param(
+            [f"2001:db8:abcd:12::{n}" for n in range(1, 7)], "2001:db8:abcd:13::1", id="ipv6-64"
+        ),
+    ],
+)
+async def test_a_network_gets_five_password_changes_an_hour(
+    same_network: list[str],
+    other_network: str,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configure(monkeypatch, ENV="staging")
+
+    async with client_for(db_session) as client:
+        session = await registered_login(client)
+        spent = [
+            await change_password(
+                client, session, current=WRONG_PASSWORD, **{"X-Forwarded-For": ip}
+            )
+            for ip in same_network
+        ]
+        elsewhere = await change_password(client, session, **{"X-Forwarded-For": other_network})
+
+    assert [response.status_code for response in spent] == [403] * 5 + [429]
+    assert spent[-1].json() == {
+        "detail": "Too many password change attempts. Try again later.",
+        "error_code": "AUTH_RATE_LIMITED",
+    }
+    assert 3590 <= int(spent[-1].headers["Retry-After"]) <= 3600
+    assert elsewhere.status_code == 200
+
+
+async def test_requests_without_a_valid_token_do_not_spend_the_password_budget(
+    client: httpx.AsyncClient,
+) -> None:
+    # The page renews an expired token and repeats the request, and nobody who shares the
+    # network may keep the owner of an account from changing the password.
+    session = await registered_login(client)
+
+    strangers = [await change_password(client, {"access_token": "not-a-jwt"}) for _ in range(6)]
+
+    assert [response.status_code for response in strangers] == [401] * 6
+    assert (await change_password(client, session)).status_code == 200
+
+
+async def test_a_password_change_waits_for_a_password_slot_like_a_sign_in(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, PASSWORD_OP_TIMEOUT_SECONDS="0.1")
+
+    async with client_for(db_session) as client:
+        session = await registered_login(client)
+        async with saturated_password_pool(monkeypatch):
+            response = await change_password(client, session)
+
+        assert response.status_code == 429
+        assert response.headers["Retry-After"] == "5"
+        assert response.json() == {
+            "detail": "The server is busy. Try again later.",
+            "error_code": "AUTH_RATE_LIMITED",
+        }
+        assert await error_codes_of(client, session) == [None, None]
+
+
+async def test_changing_the_password_reopens_an_account_closed_by_failed_sign_ins(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging", LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="1")
+
+    async with client_for(db_session) as client:
+        session = await registered_login(client)
+        await attempt_login(client, password=WRONG_PASSWORD)
+        closed = await attempt_login(client)
+        await change_password(client, session, current=WRONG_PASSWORD)
+        still_closed = await attempt_login(client)
+        await change_password(client, session)
+        reopened = await attempt_login(client, password=NEW_PASSWORD)
+
+    assert [r.status_code for r in (closed, still_closed, reopened)] == [429, 429, 200]
+
+
 # --- feature 007: security events ---------------------------------------------------------------
 
 CLIENT_IP = "198.51.100.77"
@@ -1383,12 +1865,15 @@ async def test_renewals_and_replays_are_logged_with_the_account_they_belong_to(
     user_id = session["user"]["id"]
     security_log.records.clear()
 
-    await refresh_with(visitor, session["refresh_token"])
-    await refresh_with(visitor, session["refresh_token"])
+    for _ in range(3):
+        await refresh_with(visitor, session["refresh_token"])
     await refresh_with(visitor, "u" * 64)
 
     assert security_log.events == [
         info("auth.refresh.succeeded", user_id=user_id),
+        # The first replay ends a live session; the second finds nothing left to revoke.
+        warning("auth.refresh.family_revoked", user_id=user_id),
+        warning("auth.refresh.failed", reason="token_revoked", user_id=user_id),
         warning("auth.refresh.failed", reason="token_revoked", user_id=user_id),
         warning("auth.refresh.failed", reason="token_invalid"),
     ]
@@ -1439,6 +1924,62 @@ async def test_sign_outs_are_logged(visitor: httpx.AsyncClient, security_log: Se
     ]
 
 
+async def test_signing_out_everywhere_is_logged(
+    visitor: httpx.AsyncClient, security_log: SecurityLog
+) -> None:
+    session = await registered_login(visitor)
+    security_log.records.clear()
+
+    await logout_everywhere(visitor, session)
+    await logout_everywhere(visitor, session)  # refused: the token is revoked
+
+    assert security_log.events == [info("auth.logout_all.succeeded", user_id=session["user"]["id"])]
+
+
+async def test_password_changes_are_logged(
+    visitor: httpx.AsyncClient, security_log: SecurityLog
+) -> None:
+    session = await registered_login(visitor)
+    demo = (await visitor.post(DEMO_PATH)).json()
+    user_id, demo_id = session["user"]["id"], demo["user"]["id"]
+    security_log.records.clear()
+
+    await change_password(visitor, demo)
+    await change_password(visitor, session, current=WRONG_PASSWORD)
+    await change_password(visitor, session, new=PASSWORD)  # refused by a rule, not a guess
+    await change_password(visitor, session)
+
+    failed = "auth.password_change.failed"
+    assert security_log.events == [
+        warning(failed, reason="demo_account", user_id=demo_id),
+        warning(failed, reason="invalid_credentials", user_id=user_id),
+        info("auth.password_change.succeeded", user_id=user_id),
+    ]
+
+
+async def test_a_refused_burst_of_password_changes_is_logged(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, security_log: SecurityLog
+) -> None:
+    configure(monkeypatch, ENV="staging", PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR="1")
+
+    async with client_for(db_session) as client:
+        client.headers["X-Forwarded-For"] = CLIENT_IP
+        session = await registered_login(client)
+        await change_password(client, session, current=WRONG_PASSWORD)
+        security_log.records.clear()
+        refused = await change_password(client, session)
+
+    assert security_log.events == [
+        warning(
+            "rate_limit.rejected",
+            scope="ip",
+            limiter="password_change",
+            error_code="AUTH_RATE_LIMITED",
+            retry_after=int(refused.headers["Retry-After"]),
+        )
+    ]
+
+
 async def test_refusals_say_whether_the_network_or_the_account_was_spent(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, security_log: SecurityLog
 ) -> None:
@@ -1482,7 +2023,8 @@ async def test_no_event_holds_an_address_a_password_or_a_token(
         LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="1",
         REGISTER_RATE_LIMIT_PER_HOUR="2",
     )
-    private = [EMAIL, "quantis.io", PASSWORD, WRONG_PASSWORD, CLIENT_IP, "demo.quantis.local"]
+    private = [EMAIL, "quantis.io", CLIENT_IP, "demo.quantis.local"]
+    private += [PASSWORD, WRONG_PASSWORD, NEW_PASSWORD]
 
     async with client_for(db_session) as client:
         client.headers["X-Forwarded-For"] = CLIENT_IP
@@ -1495,9 +2037,12 @@ async def test_no_event_holds_an_address_a_password_or_a_token(
             await refresh_with(client, token)
         await logout_with(client, renewed["refresh_token"])
         await logout_with(client, "u" * 64)
+        await change_password(client, session, current=WRONG_PASSWORD)
+        changed = (await change_password(client, session)).json()
+        await logout_everywhere(client, changed)
         for _ in range(2):
             await attempt_login(client, password=WRONG_PASSWORD)
-        for tokens in (demo, session, renewed):
+        for tokens in (demo, session, renewed, changed):
             private += [tokens["access_token"], tokens["refresh_token"]]
             private.append(digest(tokens["refresh_token"]))
 
@@ -1509,8 +2054,12 @@ async def test_no_event_holds_an_address_a_password_or_a_token(
         "auth.login.failed",
         "auth.refresh.succeeded",
         "auth.refresh.failed",
+        "auth.refresh.family_revoked",
         "auth.logout.succeeded",
         "auth.logout.failed",
+        "auth.logout_all.succeeded",
+        "auth.password_change.succeeded",
+        "auth.password_change.failed",
         "rate_limit.rejected",
     }
     written = "\n".join(security_log.lines).lower()

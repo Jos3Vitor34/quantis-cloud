@@ -1,4 +1,14 @@
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, String, Table, Uuid
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Table,
+    Uuid,
+)
 
 from app.models import Base, RefreshToken, User
 
@@ -41,6 +51,22 @@ def test_user_email_is_unique_and_indexed() -> None:
     assert "ix_users_is_demo" in _index_names(table)
 
 
+def test_the_token_version_of_a_user_starts_at_zero_and_is_never_negative() -> None:
+    table = _table("users")
+    column = table.c.token_version
+
+    assert isinstance(column.type, Integer)
+    assert column.nullable is False
+    assert column.default is not None
+    # The revision that is live during the migration inserts users without this column.
+    assert column.server_default is not None
+    assert "ck_users_token_version_non_negative" in {
+        constraint.name
+        for constraint in table.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+
+
 def test_user_defaults_are_applied_python_side() -> None:
     user = User(email="a@b.co", hashed_password="$argon2id$x")
 
@@ -63,6 +89,18 @@ def test_refresh_token_table_columns_match_data_model() -> None:
     assert _is_timestamptz(columns.revoked_at)
     assert columns.created_at.nullable is False
     assert "updated_at" not in columns
+
+
+def test_a_refresh_token_knows_its_family_and_the_end_of_its_session() -> None:
+    table = _table("refresh_tokens")
+    columns = table.c
+
+    assert isinstance(columns.family_id.type, Uuid)
+    assert _is_timestamptz(columns.session_expires_at)
+    # Rows from before the migration, and from the revision that is live during it, have neither.
+    assert columns.family_id.nullable is True
+    assert columns.session_expires_at.nullable is True
+    assert _index_names(table)["ix_refresh_tokens_family_id"] is False
 
 
 def test_refresh_token_hash_is_unique_and_indexed() -> None:

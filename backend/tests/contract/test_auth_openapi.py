@@ -1,8 +1,9 @@
 """Contract tests for the feature 001 slice of the API (`/api/v1/auth/*`).
 
 Live responses must conform to `specs/001-auth-and-demo-session/contracts/openapi.yaml`, which
-must be the exact `/api/v1/auth/*` subset of the canonical `specs/openapi.yaml`. Later features'
-operations (`/api/v1/audits*`) are checked in their own contract modules.
+must be the exact `/api/v1/auth/*` subset of the canonical `specs/openapi.yaml` before feature 008
+added two more operations there. Later features' operations are checked in their own contract
+modules.
 """
 
 import asyncio
@@ -20,11 +21,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.services import auth_service
 from tests.contract.openapi_helpers import (
+    FEATURE_008_OPERATIONS,
     error_code_enum,
     generated_spec,
     normalize_schema,
     operations,
     referenced_schemas,
+    without_error_code_enum,
 )
 from tests.utils import build_app
 
@@ -487,11 +490,12 @@ def test_the_auth_contract_declares_only_auth_paths() -> None:
     assert all(path.startswith(AUTH_PATH_PREFIX) for path in SPEC["paths"])
 
 
-def test_the_auth_contract_paths_are_exactly_the_auth_paths_of_the_canonical_spec() -> None:
+def test_the_auth_contract_paths_are_the_canonical_auth_paths_before_feature_008() -> None:
+    later = {path for path, _ in FEATURE_008_OPERATIONS}
     canonical_auth_paths = {
         path: item
         for path, item in CANONICAL_SPEC["paths"].items()
-        if path.startswith(AUTH_PATH_PREFIX)
+        if path.startswith(AUTH_PATH_PREFIX) and path not in later
     }
 
     assert SPEC["paths"] == canonical_auth_paths
@@ -511,13 +515,6 @@ def test_the_auth_contract_declares_exactly_the_schemas_its_paths_reference() ->
 
 def test_auth_component_schemas_equal_the_canonical_ones_apart_from_the_error_code_enum() -> None:
     canonical = CANONICAL_SPEC["components"]["schemas"]
-
-    def without_error_code_enum(schema: dict[str, Any]) -> dict[str, Any]:
-        properties = dict(schema["properties"])
-        properties["error_code"] = {
-            key: value for key, value in properties["error_code"].items() if key != "enum"
-        }
-        return {**schema, "properties": properties}
 
     for name, schema in SPEC["components"]["schemas"].items():
         if name == "ErrorResponse":
@@ -543,11 +540,11 @@ def test_auth_error_codes_are_a_subset_of_the_backend_error_code_enum() -> None:
 # The generated /openapi.json vs the auth slice ------------------------------------------------
 
 
-def test_generated_openapi_declares_the_same_auth_operations_as_the_spec() -> None:
+def test_generated_openapi_declares_the_auth_operations_of_the_spec() -> None:
     generated = auth_operations(generated_spec())
     documented = auth_operations(SPEC)
 
-    assert set(generated) == set(documented)
+    assert set(documented) == set(generated) - FEATURE_008_OPERATIONS
     for key, operation in documented.items():
         assert generated[key]["operationId"] == operation["operationId"], key
 

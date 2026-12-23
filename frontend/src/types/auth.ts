@@ -38,6 +38,11 @@ export interface LogoutRequest {
   refresh_token: string;
 }
 
+export interface ChangePasswordRequest {
+  current_password: string;
+  new_password: string;
+}
+
 export interface MessageResponse {
   message: string;
 }
@@ -51,6 +56,7 @@ export type ErrorCode =
   | "AUTH_DEMO_SESSION_EXPIRED"
   | "AUTH_DEMO_RATE_LIMITED"
   | "AUTH_RATE_LIMITED"
+  | "AUTH_DEMO_FORBIDDEN"
   | "AUDIT_FILE_TOO_LARGE"
   | "AUDIT_FILE_INVALID"
   | "AUDIT_JOB_NOT_FOUND"

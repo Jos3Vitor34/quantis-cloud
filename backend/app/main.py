@@ -23,6 +23,7 @@ from app.core.rate_limit import (
     DEMO_RATE_LIMIT_WINDOW_SECONDS,
     EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS,
     LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
     REFRESH_RATE_LIMIT_WINDOW_SECONDS,
     REGISTER_RATE_LIMIT_WINDOW_SECONDS,
     SlidingWindowRateLimiter,
@@ -73,6 +74,7 @@ GENERIC_INVALID_MESSAGE = "Invalid value."
 # What a failed `pattern` means to a person, by field name (the last `loc` segment).
 PATTERN_MISMATCH_MESSAGES = {
     "password": "Must contain at least one letter and one number.",
+    "new_password": "Must contain at least one letter and one number.",
     "email": "Enter a valid email address.",
 }
 GENERIC_PATTERN_MISMATCH_MESSAGE = "Invalid format."
@@ -223,6 +225,10 @@ def create_app() -> FastAPI:
     app.state.refresh_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.REFRESH_RATE_LIMIT_PER_HOUR,
         window_seconds=REFRESH_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    app.state.password_change_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR,
+        window_seconds=PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS,
     )
     app.state.audit_upload_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.AUDIT_UPLOAD_RATE_LIMIT_PER_HOUR,
