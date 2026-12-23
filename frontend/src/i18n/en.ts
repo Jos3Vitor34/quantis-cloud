@@ -440,6 +440,7 @@ export const en = {
     },
     /** Codes the UI words itself; English shows the server's `detail` for the others. */
     codes: {
+      AUTH_DEMO_FORBIDDEN: "This isn’t available in a demo session. Create an account to use it.",
       AUDIT_JOB_NOT_COMPLETED:
         "The executive report and Excel export are available once the audit has completed.",
       AUDIT_REPORT_RATE_LIMITED: "You have generated too many executive reports. Try again later.",

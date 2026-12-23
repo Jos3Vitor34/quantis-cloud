@@ -1,5 +1,6 @@
 import { API_BASE_URL } from "../types/auth";
 import type {
+  ChangePasswordRequest,
   ErrorCode,
   ErrorResponse,
   LogoutRequest,
@@ -23,6 +24,7 @@ export const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
   AUTH_DEMO_SESSION_EXPIRED: true,
   AUTH_DEMO_RATE_LIMITED: true,
   AUTH_RATE_LIMITED: true,
+  AUTH_DEMO_FORBIDDEN: true,
   AUDIT_FILE_TOO_LARGE: true,
   AUDIT_FILE_INVALID: true,
   AUDIT_JOB_NOT_FOUND: true,
@@ -146,10 +148,18 @@ export function createDemoSession(): Promise<TokenResponse> {
   return request<TokenResponse>("/demo", { method: "POST" });
 }
 
-function postJson<T>(path: string, body: unknown): Promise<T> {
+function bearer(accessToken: string): Record<string, string> {
+  return { Authorization: `Bearer ${accessToken}` };
+}
+
+function postJson<T>(
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Promise<T> {
   return request<T>(path, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
     body: JSON.stringify(body),
   });
 }
@@ -175,9 +185,22 @@ export function logoutSession(refreshToken: string): Promise<MessageResponse> {
   return postJson<MessageResponse>("/logout", body);
 }
 
-export function getCurrentUser(accessToken: string): Promise<UserResponse> {
-  return request<UserResponse>("/me", {
-    method: "GET",
-    headers: { Authorization: `Bearer ${accessToken}` },
+/** Revokes every access and refresh token of the account, on every device. */
+export function logoutAllSessions(accessToken: string): Promise<MessageResponse> {
+  return request<MessageResponse>("/logout-all", {
+    method: "POST",
+    headers: bearer(accessToken),
   });
+}
+
+/** Changes the password. Every older token is revoked; the reply holds this device's new ones. */
+export function changePassword(
+  accessToken: string,
+  change: ChangePasswordRequest,
+): Promise<TokenResponse> {
+  return postJson<TokenResponse>("/change-password", change, bearer(accessToken));
+}
+
+export function getCurrentUser(accessToken: string): Promise<UserResponse> {
+  return request<UserResponse>("/me", { method: "GET", headers: bearer(accessToken) });
 }

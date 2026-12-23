@@ -421,6 +421,8 @@ export const ptBR: Messages = {
       AUTH_DEMO_RATE_LIMITED:
         "Muitas sessões de demonstração foram iniciadas desta rede. Tente novamente mais tarde.",
       AUTH_RATE_LIMITED: "Muitas tentativas. Tente novamente mais tarde.",
+      AUTH_DEMO_FORBIDDEN:
+        "Isso não está disponível em uma sessão de demonstração. Crie uma conta para usar.",
       AUDIT_FILE_TOO_LARGE: "A planilha excede o tamanho máximo permitido para a sua conta.",
       AUDIT_FILE_INVALID: "O arquivo não é uma planilha CSV ou XLSX válida.",
       AUDIT_JOB_NOT_FOUND: "Esta auditoria não foi encontrada.",

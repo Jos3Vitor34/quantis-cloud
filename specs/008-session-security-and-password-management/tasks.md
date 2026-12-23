@@ -63,7 +63,7 @@
 
 ## Phase 5: Frontend Account Security Panel (`US5`)
 
-- [ ] T014 [US5] Update `frontend/src/types/auth.ts`, `frontend/src/services/authApi.ts`, `frontend/src/services/describeError.ts`, `frontend/src/i18n/{messages,en,ptBR}.ts`, and `frontend/src/context/AuthContext.tsx` to add `AUTH_DEMO_FORBIDDEN`, `ChangePasswordRequest`, `changePassword`, `logoutAllSessions`, immediate session clear on `401 AUTH_TOKEN_REVOKED`, and `signOutAll()`. Add Vitest tests covering `authApi`, `describeError`, and `AuthContext`.
+- [x] T014 [US5] Update `frontend/src/types/auth.ts`, `frontend/src/services/authApi.ts`, `frontend/src/services/describeError.ts`, `frontend/src/i18n/{messages,en,ptBR}.ts`, and `frontend/src/context/AuthContext.tsx` to add `AUTH_DEMO_FORBIDDEN`, `ChangePasswordRequest`, `changePassword`, `logoutAllSessions`, immediate session clear on `401 AUTH_TOKEN_REVOKED`, and `signOutAll()`. Add Vitest tests covering `authApi`, `describeError`, and `AuthContext`.
 - [ ] T015 [US5] Implement the bilingual Account Security panel (`SlideOver` triggered from `WorkspacePage` for standard users only, hidden for demo users) with Change Password (validation + confirmation + feedback) and Sign Out of All Devices controls, with Vitest component tests in both EN and pt-BR.
 
 ---
