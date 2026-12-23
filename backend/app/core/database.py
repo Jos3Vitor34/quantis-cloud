@@ -17,6 +17,7 @@ def get_engine() -> AsyncEngine:
         get_settings().DATABASE_URL,
         pool_pre_ping=True,
         # Errors end up in the logs: without this they quote e-mails, hashes and ledger values.
+        # PostgreSQL's own DETAIL line still quotes the row that breaks a constraint.
         hide_parameters=True,
     )
 

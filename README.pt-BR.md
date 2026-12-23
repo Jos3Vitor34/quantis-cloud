@@ -161,7 +161,7 @@ Lotes de pagamentos passam pelas mesmas três etapas (regras, modelo e conferên
 
 - **Injeção de fórmulas:** células que começam com `=`, `+`, `-` ou `@` são sinalizadas e salvas como texto (números com sinal e fórmulas comuns em XLSX, como `=SUM(...)`, não são sinalizados), e a exportação em Excel nunca contém uma fórmula ativa. O conteúdo das fórmulas não é enviado ao modelo.
 - **Sessões:** senhas com Argon2id, access tokens de 15 minutos e refresh tokens de uso único, guardados só como hash.
-- **Isolamento:** dados de outro usuário retornam `404`, e há limites de requisições por endereço IP.
+- **Isolamento:** dados de outro usuário retornam `404`, e há limites de requisições por endereço IP (por rede `/64` no IPv6). Dez logins errados em 15 minutos bloqueiam novas tentativas naquela conta, venham de onde vierem.
 - **Custo de IA:** o projeto inteiro tem um teto diário de chamadas ao modelo, contado no PostgreSQL para valer entre as instâncias. Uma chamada que não pode ser contada não é feita, e o motor de regras escreve o relatório.
 - **Memória:** todo corpo de requisição tem um limite de tamanho aplicado antes da leitura do conteúdo, e arquivos XLSX também são limitados enquanto são lidos, porque um arquivo pequeno pode se expandir a ponto de derrubar o servidor.
 

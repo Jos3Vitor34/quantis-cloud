@@ -59,7 +59,7 @@ Load run (`backend/`, ~3 min, only Docker and Python): `docker build -t quantis-
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
 ## 6. Current State (2026-12-23)
-Features 001–006 and all the work after them are merged, signed off by `agy` and in production, and the repository is public. Nothing is in progress.
+Features 001–006 and all the work after them are merged, signed off by `agy` and in production, and the repository is public. Feature 007 is on `feat/007-auth-rate-limit-and-audit-logging`, waiting for `agy`'s sign-off; its log metrics and alerts (`monitoring.md`) are created by hand after the deployment.
 
 | Work | Design docs | Key modules |
 | :--- | :--- | :--- |
@@ -69,6 +69,7 @@ Features 001–006 and all the work after them are merged, signed off by `agy` a
 | 004 CI/CD & batch anomalies | `specs/004-*` | `ci.yml`, `cd.yml`, `batch_anomaly_service`, `endpoints/batches`, `BatchAnomalyPanel` |
 | 005 Operational hardening | `specs/005-*` | `maintenance_service`, `endpoints/maintenance`, `test_migration_safety.py` |
 | 006 Engine & tasks hardening | `specs/006-*` | `executive_report_service._prose_figures`, `batch_ground_truth_figures`, `task_dispatcher._CachedCertsRequest` |
+| 007 Sign-in limits & security log | `specs/007-*` | `core/rate_limit`, `core/audit_log`, `endpoints/auth`, `cd.yml` (`quantis-web-runner`) |
 
 The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
@@ -99,7 +100,9 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - Email `strip().lower()` everywhere. Password 8–128, ≥1 letter and ≥1 digit (`^(?=.*[A-Za-z])(?=.*\d).{8,128}$`, needs `regex_engine="python-re"`). `hashed_password` never leaves the service layer.
 - Access claims: `sub`, `email`, `is_demo`, `iat`, `exp`, `jti`, `type="access"`. Refresh valid iff `revoked_at IS NULL and now < expires_at`; rotation revokes and inserts in one transaction under `SELECT ... FOR UPDATE`. Logout of an already-revoked token is 200 (idempotent, first `revoked_at` kept); only an unknown token is 401.
 - Demo users: `demo-<uuid>@demo.quantis.local`, locked hash, hard TTL `created_at + 1h` (access `exp` and refresh `expires_at` capped to it), never allowed on `/login`. Login failures are non-enumerating (`AUTH_INVALID_CREDENTIALS`).
-- Rate limits (in-memory `SlidingWindowRateLimiter`, `max_keys=10_000`, key `sha256(f"{ip}:{JWT_SECRET_KEY}")`, up to 2× burst across 2 instances accepted): `/demo` 10/h, `/register` 10/h, `/login` 10/min, `/refresh` 60/h, uploads 20/h, executive reports 10/h, exports 10/h (after authentication), batches 10/h; `/logout` has none on purpose (a refusal would leave a valid token behind); Argon2 semaphore wait 2 s → 429 `Retry-After: 5`. Client IP = `TRUSTED_PROXY_HOPS`-th entry from the right of `X-Forwarded-For` on Cloud Run; `ENV=local` uses the socket peer.
+- Rate limits (in-memory `SlidingWindowRateLimiter`, `max_keys=10_000`, key `sha256(f"{network}:{JWT_SECRET_KEY}")`, where the network is the IPv4 address or the IPv6 `/64`, up to 2× burst across 2 instances accepted): `/demo` 10/h, `/register` 10/h, `/login` 10/min, `/refresh` 60/h, uploads 20/h, executive reports 10/h, exports 10/h (after authentication), batches 10/h; `/logout` has none on purpose (a refusal would leave a valid token behind); Argon2 semaphore wait 2 s → 429 `Retry-After: 5`. Client IP = `TRUSTED_PROXY_HOPS`-th entry from the right of `X-Forwarded-For` on Cloud Run; `ENV=local` uses the socket peer.
+- Failed sign-ins per account (`login_account_rate_limiter`): 10 per 15 min from any network, then 429 before any query or password work. Only `AUTH_INVALID_CREDENTIALS` counts, a success resets it, and unknown and demo addresses are counted alike. Anyone can therefore keep a known address blocked; the spec accepts that.
+- Security events: `emit_security_event` (`core/audit_log.py`) writes one JSON line per sign-in outcome and per 429 of a limiter to `app.security`. Never an e-mail, IP, password or token: only `user_id` and the first 16 characters of the limiters' digests (`client_key`, `account_key`). `AppError.log_user_id` reaches the log, never the response.
 
 **Audits**: visibility is own jobs plus `is_sample` rows for demo users; anything else is 404 `AUDIT_JOB_NOT_FOUND`. Caps (standard / demo): 100,000 / 25,000 rows, 100 / 50 columns, 250,000 / 62,500 physical rows. No formula is ever written to an export: risky text is `'`-prefixed with `data_type="s"`. Formula payloads are withheld from prompts (`[formula payload withheld: N characters]`). Signed export URLs last 60 s.
 
@@ -123,6 +126,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Test harness
 - `tests/conftest.py` recreates `quantis_test` per run; each test runs in an outer transaction rolled back at teardown (`join_transaction_mode="create_savepoint"`), so services may `commit()`. Fixtures: `db_session`, `app`, `client`. `db_session` also patches `get_sessionmaker` in `audit_service`, `batch_anomaly_service` and `vertex_usage_service`.
+- `app.security` does not propagate: read its events with `SecurityLog.capture()` (`tests/utils.py`), not `caplog`.
 - Races need real connections: `committed_db` (conftest) commits and truncates every table afterwards; `live_app` (`test_concurrency.py`) runs the app on its own pool. Hold a worker mid-job with `HeldCall`.
 - Never run two pytest processes that use `db_session` at once (shared test DB). `tests/unit` must stay DB-free.
 - `conftest.py` sets `ENV`/`DATABASE_URL`/`JWT_SECRET_KEY` at import, since `app.main` builds `app` on import. `get_settings()`, `get_engine()`, `get_sessionmaker()` are `lru_cache`d — `cache_clear()` after changing env.
