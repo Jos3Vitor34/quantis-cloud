@@ -9,6 +9,7 @@ tests need several real connections, so they commit and clean up after themselve
 
 import asyncio
 import hashlib
+import threading
 import uuid
 from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
@@ -21,9 +22,21 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.exceptions import AppError
-from app.core.security import JWT_ALGORITHM, hash_refresh_token
+from app.core.security import (
+    JWT_ALGORITHM,
+    hash_password,
+    hash_refresh_token,
+    verify_password,
+)
 from app.models import RefreshToken, User
-from app.schemas.auth import ErrorCode, LogoutRequest, RefreshRequest, TokenResponse
+from app.schemas.auth import (
+    ChangePasswordRequest,
+    ErrorCode,
+    LogoutRequest,
+    RefreshRequest,
+    TokenResponse,
+    UserLoginRequest,
+)
 from app.services import auth_service
 
 NOW = datetime(2026, 10, 30, 12, 0, tzinfo=UTC)
@@ -686,3 +699,110 @@ async def test_simultaneous_sign_outs_everywhere_each_raise_the_version(
         stored = await session.get(User, user.id)
     assert stored is not None
     assert stored.token_version == 5
+
+
+# --- feature 008: password changes racing other requests ----------------------------------------
+
+OLD_PASSWORD = "Passw0rd1"
+NEW_PASSWORD = "R0tatedPassword"
+
+
+async def add_registered_user(db: CommittedDb) -> User:
+    user = standard_user()
+    user.hashed_password = hash_password(OLD_PASSWORD)
+    async with db() as session:
+        session.add(user)
+        await session.commit()
+    return user
+
+
+async def sign_in(session: AsyncSession, user: User) -> TokenResponse:
+    credentials = UserLoginRequest(email=user.email, password=OLD_PASSWORD)
+    return await auth_service.authenticate_user(session, credentials)
+
+
+async def change_password(
+    session: AsyncSession, user_id: uuid.UUID, *, new: str = NEW_PASSWORD
+) -> TokenResponse:
+    """One request: the user is loaded first, as `get_current_user` does."""
+    user = await session.get(User, user_id)
+    assert user is not None
+    body = ChangePasswordRequest(current_password=OLD_PASSWORD, new_password=new)
+    return await auth_service.change_password(session, user, body)
+
+
+async def live_tokens_of(db: CommittedDb, user: User) -> list[str]:
+    return [row.token_hash for row in await tokens_of(db, user) if row.revoked_at is None]
+
+
+async def test_a_password_change_also_ends_a_sign_in_that_is_about_to_commit(
+    committed_db: CommittedDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = await add_registered_user(committed_db)
+
+    async with committed_db() as signing_in, committed_db() as changing:
+        held = HeldCommit(signing_in, monkeypatch)
+        intruder = asyncio.create_task(sign_in(signing_in, user))
+        await held.reached()
+        change = asyncio.create_task(change_password(changing, user.id))
+        await a_query_waits_for_a_lock(committed_db)
+        held.release()
+        await intruder
+        fresh = await change
+
+    assert await live_tokens_of(committed_db, user) == [hash_refresh_token(fresh.refresh_token)]
+
+
+async def test_a_sign_in_that_checked_the_old_password_before_the_change_is_refused(
+    committed_db: CommittedDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = await add_registered_user(committed_db)
+    checked, resume = threading.Event(), threading.Event()
+
+    def held_verification(password: str, hashed_password: str) -> bool:
+        verified = verify_password(password, hashed_password)
+        checked.set()
+        assert resume.wait(10)
+        return verified
+
+    async with committed_db() as signing_in, committed_db() as changing:
+        with monkeypatch.context() as patched:
+            patched.setattr(auth_service, "verify_password", held_verification)
+            intruder = asyncio.create_task(sign_in(signing_in, user))
+            assert await asyncio.to_thread(checked.wait, 10)
+        try:
+            fresh = await change_password(changing, user.id)
+        finally:
+            resume.set()
+        error = await failure_of(intruder)
+
+    assert error.error_code == ErrorCode.AUTH_INVALID_CREDENTIALS
+    assert (error.status_code, error.detail) == (401, "Invalid email or password.")
+    assert await live_tokens_of(committed_db, user) == [hash_refresh_token(fresh.refresh_token)]
+
+
+async def test_of_two_simultaneous_password_changes_only_one_succeeds(
+    committed_db: CommittedDb,
+) -> None:
+    user = await add_registered_user(committed_db)
+
+    async def change(session: AsyncSession, new: str) -> TokenResponse | AppError:
+        try:
+            return await change_password(session, user.id, new=new)
+        except AppError as exc:
+            return exc
+
+    async with committed_db() as first, committed_db() as second:
+        outcomes = await asyncio.gather(
+            change(first, "FirstPassw0rd"), change(second, "SecondPassw0rd")
+        )
+
+    (winner,) = (o for o in outcomes if isinstance(o, TokenResponse))
+    (loser,) = (o for o in outcomes if isinstance(o, AppError))
+    assert loser.error_code == ErrorCode.AUTH_INVALID_CREDENTIALS
+    assert (loser.status_code, loser.detail) == (403, "Current password is incorrect.")
+    assert await live_tokens_of(committed_db, user) == [hash_refresh_token(winner.refresh_token)]
+    async with committed_db() as session:
+        stored = await session.get(User, user.id)
+    assert stored is not None
+    assert stored.token_version == 1
