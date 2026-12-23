@@ -206,7 +206,7 @@ O [`.env.example`](.env.example) explica cada variável. Para usar o Gemini, def
 
 ## Testes, qualidade e CI/CD
 
-| 2.895 | 555 | ≥ 93% | 19 |
+| ~2.900 | 555 | ≥ 93% | 19 |
 | :---: | :---: | :---: | :---: |
 | testes no backend, com um PostgreSQL real | testes no frontend, mais um tour de ponta a ponta no navegador | de cobertura no backend, ou o build falha | operações da API conferidas com o contrato OpenAPI |
 

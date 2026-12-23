@@ -206,7 +206,7 @@ npm run dev
 
 ## Tests, quality and CI/CD
 
-| 2,895 | 555 | ≥ 93% | 19 |
+| ~2,900 | 555 | ≥ 93% | 19 |
 | :---: | :---: | :---: | :---: |
 | backend tests, with a real PostgreSQL | frontend tests, plus an end-to-end tour in a browser | backend coverage, or the build fails | API operations checked against the OpenAPI contract |
 
