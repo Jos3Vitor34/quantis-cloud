@@ -322,6 +322,8 @@ describe("MasterDetail", () => {
 describe("SlideOver", () => {
   function Drawer() {
     const [open, setOpen] = useState(false);
+    // Held here, so each key renders the drawer again, as a poll in the workspace does.
+    const [text, setText] = useState("");
     return (
       <>
         <button
@@ -340,7 +342,13 @@ describe("SlideOver", () => {
             setOpen(false);
           }}
         >
-          <input aria-label="Inside" />
+          <input
+            aria-label="Inside"
+            value={text}
+            onChange={(event) => {
+              setText(event.target.value);
+            }}
+          />
         </SlideOver>
       </>
     );

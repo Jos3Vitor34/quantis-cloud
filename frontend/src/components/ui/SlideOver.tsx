@@ -1,4 +1,4 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 
 import { Button } from "./Button";
@@ -12,11 +12,26 @@ export interface SlideOverProps {
 }
 
 /**
- * Accessible slide-over drawer for secondary creation workflows (+ New audit, + New batch),
- * keeping the workspace rail focused on switching between processed items.
+ * Accessible slide-over drawer for secondary workflows (+ New audit, + New batch, account
+ * security), keeping the workspace rail focused on switching between processed items. It takes
+ * the focus when it opens and gives it back when it closes.
  */
 export function SlideOver({ open, title, closeLabel, onClose, children }: SlideOverProps) {
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const opener = document.activeElement;
+    dialogRef.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement) {
+        opener.focus();
+      }
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -45,10 +60,12 @@ export function SlideOver({ open, title, closeLabel, onClose, children }: SlideO
         className="fixed inset-0 bg-ink/35 backdrop-blur-[2px] transition-opacity duration-200 motion-reduce:transition-none"
       />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-rule bg-surface shadow-panel-hover"
+        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-rule bg-surface shadow-panel-hover outline-none"
       >
         <div className="flex items-center justify-between gap-4 border-b border-rule px-5 py-4">
           <h2 id={titleId} className="font-display text-h2 font-semibold">

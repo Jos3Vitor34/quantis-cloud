@@ -90,6 +90,34 @@ function validateNewPassword(password: string): FieldMessage | undefined {
   return /\d/.test(password) ? undefined : { key: "passwordNumber" };
 }
 
+export type PasswordChangeField = "currentPassword" | "newPassword" | "confirmation";
+
+export type PasswordChangeErrors = Partial<Record<PasswordChangeField, FieldMessage>>;
+
+/** Mirrors the `ChangePasswordRequest` rules in specs/openapi.yaml, plus the confirmation. */
+export function validatePasswordChange(
+  currentPassword: string,
+  newPassword: string,
+  confirmation: string,
+): PasswordChangeErrors {
+  const errors: PasswordChangeErrors = {};
+  if (currentPassword === "") {
+    errors.currentPassword = { key: "currentPasswordRequired" };
+  }
+  const weakness = validateNewPassword(newPassword);
+  if (weakness !== undefined) {
+    errors.newPassword = weakness;
+  } else if (newPassword === currentPassword) {
+    errors.newPassword = { key: "passwordUnchanged" };
+  }
+  if (confirmation === "") {
+    errors.confirmation = { key: "confirmationRequired" };
+  } else if (confirmation !== newPassword) {
+    errors.confirmation = { key: "confirmationDiffers" };
+  }
+  return errors;
+}
+
 /** Mirrors the `UserRegisterRequest` rules in specs/openapi.yaml; the server stays the authority. */
 export function validateRegistration(email: string, password: string): FieldErrors {
   return collect(validateEmail(email, REGISTER_EMAIL), validateNewPassword(password));
@@ -100,18 +128,41 @@ export function validateRegistration(email: string, password: string): FieldErro
  * matched by the last segment of `loc` ("body.password" -> password), never by message text.
  * Only the first message per field is kept. The text is the server's, shown as is.
  */
-export function fieldErrorsFromDetail(detail: string): FieldErrors {
-  const errors: FieldErrors = {};
+function errorsByField<Field extends string>(
+  detail: string,
+  fields: ReadonlyMap<string, Field>,
+): Partial<Record<Field, FieldMessage>> {
+  const errors: Partial<Record<Field, FieldMessage>> = {};
   for (const part of detail.split("; ")) {
     const separator = part.indexOf(": ");
     if (separator === -1) {
       continue;
     }
-    const field = part.slice(0, separator).split(".").at(-1);
+    const field = fields.get(part.slice(0, separator).split(".").at(-1) ?? "");
     const message = part.slice(separator + 2).trim();
-    if ((field === "email" || field === "password") && message !== "") {
+    if (field !== undefined && message !== "") {
       errors[field] ??= { server: message };
     }
   }
   return errors;
+}
+
+const CREDENTIAL_FIELDS: ReadonlyMap<string, CredentialField> = new Map([
+  ["email", "email"],
+  ["password", "password"],
+]);
+
+const PASSWORD_CHANGE_FIELDS: ReadonlyMap<string, PasswordChangeField> = new Map([
+  ["current_password", "currentPassword"],
+  ["new_password", "newPassword"],
+]);
+
+/** The fields of the sign-in and registration forms that a 422 `detail` names. */
+export function fieldErrorsFromDetail(detail: string): FieldErrors {
+  return errorsByField(detail, CREDENTIAL_FIELDS);
+}
+
+/** The fields of the password change form that a 422 `detail` names. */
+export function passwordChangeErrorsFromDetail(detail: string): PasswordChangeErrors {
+  return errorsByField(detail, PASSWORD_CHANGE_FIELDS);
 }
