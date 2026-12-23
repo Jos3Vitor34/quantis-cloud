@@ -1,0 +1,34 @@
+{
+  "displayName": "Quantis API - Rate-Limit Rejection Spike",
+  "documentation": {
+    "content": "quantis-api emitted 20 or more rate-limit 429 rejections (jsonPayload.event=\"rate_limit.rejected\") within 5 minutes. Inspect Cloud Logging filtered by jsonPayload.logger=\"app.security\" AND jsonPayload.event=\"rate_limit.rejected\" to inspect scope (ip vs account) and limiter.",
+    "mimeType": "text/markdown"
+  },
+  "combiner": "OR",
+  "enabled": true,
+  "severity": "WARNING",
+  "alertStrategy": {
+    "autoClose": "1800s"
+  },
+  "conditions": [
+    {
+      "displayName": "Rate-limit rejections >= 20 in 5m",
+      "conditionThreshold": {
+        "filter": "metric.type=\"logging.googleapis.com/user/quantis_rate_limit_rejected\" AND resource.type=\"cloud_run_revision\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "300s",
+            "perSeriesAligner": "ALIGN_SUM",
+            "crossSeriesReducer": "REDUCE_SUM"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 19,
+        "duration": "0s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ]
+}

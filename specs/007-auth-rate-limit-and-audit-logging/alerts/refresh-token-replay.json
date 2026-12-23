@@ -1,0 +1,34 @@
+{
+  "displayName": "Quantis API - Revoked Refresh Token Replay",
+  "documentation": {
+    "content": "quantis-api recorded 3 or more replay attempts using already-revoked refresh tokens (jsonPayload.event=\"auth.refresh.failed\" AND jsonPayload.reason=\"token_revoked\") within 5 minutes. Investigate suspected session hijacking using user_id and ip_hash in Cloud Logging.",
+    "mimeType": "text/markdown"
+  },
+  "combiner": "OR",
+  "enabled": true,
+  "severity": "CRITICAL",
+  "alertStrategy": {
+    "autoClose": "1800s"
+  },
+  "conditions": [
+    {
+      "displayName": "Revoked refresh token replays >= 3 in 5m",
+      "conditionThreshold": {
+        "filter": "metric.type=\"logging.googleapis.com/user/quantis_refresh_token_replay\" AND resource.type=\"cloud_run_revision\"",
+        "aggregations": [
+          {
+            "alignmentPeriod": "300s",
+            "perSeriesAligner": "ALIGN_SUM",
+            "crossSeriesReducer": "REDUCE_SUM"
+          }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 2,
+        "duration": "0s",
+        "trigger": {
+          "count": 1
+        }
+      }
+    }
+  ]
+}

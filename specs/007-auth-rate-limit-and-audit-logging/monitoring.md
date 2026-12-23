@@ -5,14 +5,14 @@
 ## Prerequisites
 
 1. Feature 007 (`feat/007-auth-rate-limit-and-audit-logging`) merged and deployed to `quantis-api` so `app.security` emits structured JSON lines to stderr (ingested by Cloud Run as `jsonPayload`).
-2. One Email **Notification Channel** created in Cloud Monitoring (`Monitoring -> Alerting -> Edit notification channels -> Email`) — note its resource ID:
+2. One Email **Notification Channel** created in Cloud Monitoring (`Monitoring -> Alerting -> Edit notification channels -> Email`) — note its full resource name:
    `projects/quantis-cloud-jvf/notificationChannels/<CHANNEL_ID>`.
 
 ---
 
 ## 1. Log-Based Counter Metrics (Cloud Logging — Free Tier)
 
-All four metrics filter strictly on `quantis-api` Cloud Run logs (`jsonPayload.logger="app.security"`). Counter metrics have no high-cardinality labels (never label by `ip_hash`, `account_hash`, or `user_id`) so time-series volume stays near zero ($0 cost).
+All three security metrics filter strictly on `quantis-api` Cloud Run logs (`jsonPayload.logger="app.security"`). Counter metrics have no high-cardinality labels (never label by `ip_hash`, `account_hash`, or `user_id`) so time-series volume stays near zero ($0 cost).
 
 | Metric ID | Filter | Purpose |
 | :--- | :--- | :--- |
@@ -43,14 +43,33 @@ gcloud logging metrics create quantis_refresh_token_replay \
 
 ## 2. Cloud Monitoring Alerting Policies (Free Tier)
 
-Apply via `gcloud monitoring policies create --project=quantis-cloud-jvf --policy-from-file=<policy.json>` after substituting `<CHANNEL_ID>`.
+Ready-to-apply Cloud Monitoring v3 `AlertPolicy` definitions live under `specs/007-auth-rate-limit-and-audit-logging/alerts/`:
 
-| Policy Name | Metric | Condition | Severity |
+| Policy File | Metric | Condition | Severity |
 | :--- | :--- | :--- | :--- |
-| **Quantis API — Login Brute-Force Spike** | `logging.googleapis.com/user/quantis_auth_login_failed` | `>= 25` failed logins in `5 minutes` (`ALIGN_SUM`) | `WARNING` |
-| **Quantis API — Rate-Limit Rejection Spike** | `logging.googleapis.com/user/quantis_rate_limit_rejected` | `>= 20` rejections in `5 minutes` (`ALIGN_SUM`) | `WARNING` |
-| **Quantis API — Revoked Refresh Token Replay** | `logging.googleapis.com/user/quantis_refresh_token_replay` | `>= 3` replays in `5 minutes` (`ALIGN_SUM`) | `CRITICAL` |
-| **Quantis API — Server 5xx Error Spike** | `run.googleapis.com/request_count` (`response_code_class="5xx"`, `service_name="quantis-api"`) | `>= 5` 5xx responses in `5 minutes` (`ALIGN_SUM`) | `CRITICAL` |
+| `alerts/login-brute-force.json` | `logging.googleapis.com/user/quantis_auth_login_failed` | `>= 25` failed logins in `5 minutes` (`ALIGN_SUM` + `REDUCE_SUM`) | `WARNING` |
+| `alerts/rate-limit-spike.json` | `logging.googleapis.com/user/quantis_rate_limit_rejected` | `>= 20` rejections in `5 minutes` (`ALIGN_SUM` + `REDUCE_SUM`) | `WARNING` |
+| `alerts/refresh-token-replay.json` | `logging.googleapis.com/user/quantis_refresh_token_replay` | `>= 3` replays in `5 minutes` (`ALIGN_SUM` + `REDUCE_SUM`) | `CRITICAL` |
+| `alerts/api-5xx-spike.json` | `run.googleapis.com/request_count` (`response_code_class="5xx"`, `service_name="quantis-api"`) | `>= 5` 5xx responses in `5 minutes` (`ALIGN_SUM` + `REDUCE_SUM`) | `CRITICAL` |
+
+### Creation Commands (`gcloud`, GA)
+
+Run after creating the 3 log-based metrics above (substituting `<CHANNEL_ID>` with your email Notification Channel ID):
+
+```bash
+CHANNEL="projects/quantis-cloud-jvf/notificationChannels/<CHANNEL_ID>"
+
+for policy in \
+  specs/007-auth-rate-limit-and-audit-logging/alerts/login-brute-force.json \
+  specs/007-auth-rate-limit-and-audit-logging/alerts/rate-limit-spike.json \
+  specs/007-auth-rate-limit-and-audit-logging/alerts/refresh-token-replay.json \
+  specs/007-auth-rate-limit-and-audit-logging/alerts/api-5xx-spike.json; do
+  gcloud monitoring policies create \
+    --project=quantis-cloud-jvf \
+    --notification-channels="$CHANNEL" \
+    --policy-from-file="$policy"
+done
+```
 
 ### Post-Deploy Cleanup (after `cd.yml` pins `quantis-web-runner`)
 

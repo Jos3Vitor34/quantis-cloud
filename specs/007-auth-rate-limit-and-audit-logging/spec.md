@@ -39,6 +39,7 @@ As a standard user of Quantis Cloud, I want repeated failed password attempts ag
   - Malformed requests (`422`) MUST NOT touch the account limiter.
 - **AC-2.5 (Anti-enumeration parity)**: Failed attempts against unrecognized emails and `@demo.quantis.local` emails MUST record hits and enforce `429` identically to registered standard accounts, revealing nothing about account existence.
 - **AC-2.6 (Case & whitespace normalization)**: `"  Analyst@Quantis.IO "` and `"analyst@quantis.io"` MUST share the exact same per-account bucket.
+- **Accepted trade-off (Targeted lockout)**: Without CAPTCHA, trusted-device cookies, or email unlock, an attacker who knows a user's email can keep the 15-minute window full by retrying as slots reopen. This is accepted over distributed password-spraying immunity and bounded by the short sliding window, `/64` IP throttling, and Cloud Monitoring alerting.
 
 ### US3 — Structured Zero-PII Security Audit Logging & SQL Parameter Redaction (Priority: P1)
 As a security operator monitoring `quantis-api` in Google Cloud Logging, I want every authentication lifecycle outcome and rate-limit rejection logged as structured JSON without leaking PII or credentials, and I want database exceptions to omit bound SQL parameters.
@@ -58,7 +59,7 @@ As a security operator monitoring `quantis-api` in Google Cloud Logging, I want 
 - **AC-3.3 (Zero-PII & correlation-safe hashes)**:
   - Security audit logs MUST NEVER contain plaintext email addresses, raw IP addresses, passwords, JWTs, or refresh tokens.
   - `ip_hash` and `account_hash` MUST be the first **16 hex characters** of the salted SHA-256 digest (`hash_client_ip(...)[:16]`, `hash_account_key(...)[:16]`).
-- **AC-3.4 (SQLAlchemy `hide_parameters=True`)**: `create_async_engine` in `backend/app/core/database.py` MUST pass `hide_parameters=True` so bound SQL parameters (emails, hashes, financial values) are replaced by `[SQL parameters hidden due to hide_parameters=True]` in `StatementError` exceptions and SQL logs.
+- **AC-3.4 (SQLAlchemy `hide_parameters=True`)**: `create_async_engine` in `backend/app/core/database.py` MUST pass `hide_parameters=True` so SQLAlchemy replaces bound SQL parameters with `[SQL parameters hidden due to hide_parameters=True]` in `StatementError` exceptions and SQL logs (noting that PostgreSQL server-generated `DETAIL:` lines on unhandled constraint violations remain outside SQLAlchemy's parameter formatter).
 
 ### US4 — CD `quantis-web` Service Account Pinning & Alerting Specification (Priority: P2)
 As a platform operator maintaining least-privilege GCP deployments, I want `.github/workflows/cd.yml` to pin the dedicated zero-privilege `quantis-web-runner` service account on every `quantis-web` deployment and to have a concrete, Free-Tier Cloud Monitoring alerting specification ready to apply after deploy.
