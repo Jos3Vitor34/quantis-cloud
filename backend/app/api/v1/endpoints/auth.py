@@ -1,16 +1,20 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.api.v1.responses import body_too_large_response, rate_limited_response
 from app.core.database import get_db_session
+from app.core.exceptions import AppError, ErrorCode
 from app.core.rate_limit import (
+    check_login_account_rate_limit,
     enforce_demo_rate_limit,
     enforce_login_rate_limit,
     enforce_refresh_rate_limit,
     enforce_register_rate_limit,
+    record_failed_login_attempt,
+    reset_failed_login_attempts,
 )
 from app.models import User
 from app.schemas.auth import (
@@ -73,10 +77,22 @@ async def register_user(
     },
 )
 async def login_user(
+    request: Request,
     payload: UserLoginRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> TokenResponse:
-    return await auth_service.authenticate_user(session, payload)
+    # The session opens no connection until its first query, so a refusal here costs neither a
+    # query nor a password verification.
+    check_login_account_rate_limit(request, payload.email)
+    try:
+        response = await auth_service.authenticate_user(session, payload)
+    except AppError as exc:
+        # A busy server (429) says nothing about the password, so it does not count.
+        if exc.error_code == ErrorCode.AUTH_INVALID_CREDENTIALS:
+            record_failed_login_attempt(request, payload.email)
+        raise
+    reset_failed_login_attempts(request, payload.email)
+    return response
 
 
 @router.post(
