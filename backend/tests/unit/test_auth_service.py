@@ -16,6 +16,7 @@ import pytest
 from pydantic import ValidationError
 from starlette.requests import Request
 
+from app.core import rate_limit
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.core.rate_limit import SlidingWindowRateLimiter, hash_client_ip, resolve_client_ip
@@ -275,6 +276,64 @@ def test_client_ip_hash_is_a_salted_sha256_hex_digest() -> None:
     assert digest == hashlib.sha256(b"203.0.113.7:pepper").hexdigest()
     assert "203.0.113.7" not in digest
     assert digest != hash_client_ip("203.0.113.7", secret="other")
+
+
+# The feature 007 names are reached as module attributes, so each test fails on its own until
+# they exist.
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        pytest.param("2001:db8:abcd:12::1", id="compressed"),
+        pytest.param("2001:0db8:abcd:0012:ffff:ffff:ffff:ffff", id="expanded"),
+        pytest.param("2001:DB8:ABCD:12::dead:beef", id="uppercase"),
+        pytest.param("[2001:db8:abcd:12::7]", id="bracketed"),
+        pytest.param("2001:db8:abcd:12::9%eth0", id="zone-id"),
+        pytest.param(" [2001:db8:abcd:12::a%1] ", id="padded-bracketed-zone-id"),
+    ],
+)
+def test_ipv6_addresses_of_one_64_network_share_a_bucket(address: str) -> None:
+    assert rate_limit.normalize_client_ip(address) == "2001:db8:abcd:12::/64"
+    assert hash_client_ip(address, secret="pepper") == hash_client_ip(
+        "2001:db8:abcd:12::1", secret="pepper"
+    )
+
+
+def test_ipv6_addresses_of_different_64_networks_keep_their_own_buckets() -> None:
+    assert rate_limit.normalize_client_ip("2001:db8:abcd:13::1") == "2001:db8:abcd:13::/64"
+    assert hash_client_ip("2001:db8:abcd:12::1", secret="pepper") != hash_client_ip(
+        "2001:db8:abcd:13::1", secret="pepper"
+    )
+
+
+@pytest.mark.parametrize("mapped", ["::ffff:198.51.100.1", "::ffff:c633:6401"])
+def test_an_ipv4_mapped_ipv6_address_is_its_ipv4_address(mapped: str) -> None:
+    # Masked to /64 instead, every mapped IPv4 client would share one bucket.
+    assert rate_limit.normalize_client_ip(mapped) == "198.51.100.1"
+    assert hash_client_ip(mapped, secret="pepper") == hash_client_ip(
+        "198.51.100.1", secret="pepper"
+    )
+    assert hash_client_ip(mapped, secret="pepper") != hash_client_ip(
+        "::ffff:198.51.100.2", secret="pepper"
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "bucket"),
+    [
+        pytest.param("203.0.113.7", "203.0.113.7", id="ipv4"),
+        pytest.param(" 203.0.113.7 ", "203.0.113.7", id="padded-ipv4"),
+        pytest.param("unknown", "unknown", id="unknown"),
+        pytest.param(" testclient ", "testclient", id="not-an-address"),
+        pytest.param("", "unknown", id="empty"),
+        pytest.param("   ", "unknown", id="blank"),
+        pytest.param("[]", "unknown", id="empty-brackets"),
+        pytest.param("%eth0", "unknown", id="zone-id-alone"),
+    ],
+)
+def test_ipv4_addresses_and_fallbacks_are_kept(raw: str, bucket: str) -> None:
+    assert rate_limit.normalize_client_ip(raw) == bucket
 
 
 def test_locally_the_socket_address_is_used_and_forwarded_headers_are_ignored() -> None:
