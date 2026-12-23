@@ -21,6 +21,8 @@ BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS = 3600
 # Bounds memory against rotating (spoofed) client IPs: each key is a 64-char digest plus a deque.
 DEFAULT_MAX_KEYS = 10_000
 UNKNOWN_CLIENT = "unknown"
+# The same words for a spent network and a spent account.
+LOGIN_RATE_LIMITED_DETAIL = "Too many sign-in attempts. Try again later."
 # One home or cloud customer gets at least a /64, and may use any address in it.
 IPV6_CLIENT_PREFIX = 64
 
@@ -29,7 +31,10 @@ class SlidingWindowRateLimiter:
     """In-memory, per-instance sliding window (no Redis: see research.md section 5).
 
     State is not shared between Cloud Run instances, so the effective budget can reach
-    `limit * max-instances`. `hit` never awaits, so it is atomic on the event loop.
+    `limit * max-instances`. No method awaits, so each is atomic on the event loop.
+
+    `hit` checks and counts a request in one step. Where only some outcomes count, as with failed
+    sign-ins, `retry_after` checks first and `record` counts afterwards.
 
     At most `max_keys` clients are tracked: a new client arriving at the cap evicts the
     oldest-tracked one, which then starts over with a fresh budget. That trades a bypass for
@@ -58,6 +63,43 @@ class SlidingWindowRateLimiter:
     def hit(self, key: str) -> int | None:
         """Record a request. Returns None if allowed, else whole seconds until a slot frees."""
         now = self._clock()
+        hits = self._track(key, now)
+        retry_after = self._wait(hits, now)
+        if retry_after is None:
+            # Rejected attempts are not recorded, so hammering cannot extend the lockout.
+            hits.append(now)
+        return retry_after
+
+    def retry_after(self, key: str) -> int | None:
+        """What `hit` would answer, without recording anything."""
+        hits = self._hits.get(key)
+        if hits is None:
+            return None
+        now = self._clock()
+        self._expire(hits, now)
+        if not hits:
+            del self._hits[key]
+            return None
+        return self._wait(hits, now)
+
+    def record(self, key: str) -> None:
+        """Count one event. Past the limit it is dropped, so a burst that got through the check
+        together cannot extend the lockout.
+        """
+        self.hit(key)
+
+    def reset(self, key: str) -> None:
+        """Forget the key, which starts over with a whole budget."""
+        self._hits.pop(key, None)
+
+    def refund(self, key: str) -> None:
+        """Give back the newest recorded hit, e.g. for work that turned out to be unneeded."""
+        hits = self._hits.get(key)
+        if hits:
+            hits.pop()
+
+    def _track(self, key: str, now: float) -> deque[float]:
+        """The key's hits within the window, tracking it from now on."""
         self._sweep(now)
         hits = self._hits.get(key)
         if hits is None:
@@ -65,19 +107,15 @@ class SlidingWindowRateLimiter:
                 del self._hits[next(iter(self._hits))]  # dicts iterate in insertion order
             hits = self._hits[key] = deque()
         self._expire(hits, now)
-        if len(hits) >= self._limit:
-            # Rejected attempts are not recorded, so hammering cannot extend the lockout.
-            # Subtract first: `hits[0] - now` is exact for close floats, while adding the window
-            # to a large clock reading first can round up past it (3601 s for a 3600 s window).
-            return math.ceil((hits[0] - now) + self._window)
-        hits.append(now)
-        return None
+        return hits
 
-    def refund(self, key: str) -> None:
-        """Give back the newest recorded hit, e.g. for work that turned out to be unneeded."""
-        hits = self._hits.get(key)
-        if hits:
-            hits.pop()
+    def _wait(self, hits: deque[float], now: float) -> int | None:
+        """Whole seconds until a slot frees, or None if one is free."""
+        if len(hits) < self._limit:
+            return None
+        # Subtract first: `hits[0] - now` is exact for close floats, while adding the window
+        # to a large clock reading first can round up past it (3601 s for a 3600 s window).
+        return math.ceil((hits[0] - now) + self._window)
 
     def _expire(self, hits: deque[float], now: float) -> None:
         while hits and hits[0] <= now - self._window:
@@ -122,6 +160,13 @@ def hash_client_ip(ip: str, *, secret: str) -> str:
     return hashlib.sha256(f"{normalize_client_ip(ip)}:{secret}".encode()).hexdigest()
 
 
+def hash_account_key(email: str, *, secret: str) -> str:
+    """Salted SHA-256 digest of a normalized e-mail address, so none is held in memory or logs.
+    The prefix keeps it apart from the digests of client addresses.
+    """
+    return hashlib.sha256(f"account:{email.strip().lower()}:{secret}".encode()).hexdigest()
+
+
 def resolve_client_ip(request: Request) -> str:
     # Behind Cloud Run the socket peer is the Google front end. It keeps whatever
     # X-Forwarded-For the client sent and appends the address it observed, so only the entries
@@ -139,6 +184,10 @@ def resolve_client_ip(request: Request) -> str:
 
 def _client_key(request: Request) -> str:
     return hash_client_ip(resolve_client_ip(request), secret=get_settings().JWT_SECRET_KEY)
+
+
+def _account_key(email: str) -> str:
+    return hash_account_key(email, secret=get_settings().JWT_SECRET_KEY)
 
 
 def _enforce(
@@ -185,8 +234,34 @@ def enforce_login_rate_limit(request: Request) -> None:
         request,
         request.app.state.login_rate_limiter,
         error_code=ErrorCode.AUTH_RATE_LIMITED,
-        detail="Too many sign-in attempts. Try again later.",
+        detail=LOGIN_RATE_LIMITED_DETAIL,
     )
+
+
+def check_login_account_rate_limit(request: Request, email: str) -> None:
+    """Refuse a sign-in once the account has spent its failures, whichever networks they came
+    from (domain.md section 2.11). `POST /auth/login` calls it before any query or password work.
+
+    Every address is counted, registered or not, so the refusal does not say which it is.
+    """
+    limiter: SlidingWindowRateLimiter = request.app.state.login_account_rate_limiter
+    retry_after = limiter.retry_after(_account_key(email))
+    if retry_after is not None:
+        raise AppError(
+            ErrorCode.AUTH_RATE_LIMITED,
+            LOGIN_RATE_LIMITED_DETAIL,
+            status_code=429,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+def record_failed_login_attempt(request: Request, email: str) -> None:
+    request.app.state.login_account_rate_limiter.record(_account_key(email))
+
+
+def reset_failed_login_attempts(request: Request, email: str) -> None:
+    """After a successful sign-in, so a few typos never add up over the day."""
+    request.app.state.login_account_rate_limiter.reset(_account_key(email))
 
 
 def enforce_refresh_rate_limit(request: Request) -> None:

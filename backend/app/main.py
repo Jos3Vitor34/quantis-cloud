@@ -206,6 +206,11 @@ def create_app() -> FastAPI:
         limit=settings.LOGIN_RATE_LIMIT_PER_MINUTE,
         window_seconds=LOGIN_RATE_LIMIT_WINDOW_SECONDS,
     )
+    # Feature 007: failed sign-ins per account, from any network.
+    app.state.login_account_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW,
+        window_seconds=settings.LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS,
+    )
     app.state.refresh_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.REFRESH_RATE_LIMIT_PER_HOUR,
         window_seconds=REFRESH_RATE_LIMIT_WINDOW_SECONDS,
