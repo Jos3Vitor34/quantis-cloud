@@ -1,4 +1,5 @@
 import hashlib
+import ipaddress
 import math
 import time
 from collections import deque
@@ -20,6 +21,8 @@ BATCH_EVALUATION_RATE_LIMIT_WINDOW_SECONDS = 3600
 # Bounds memory against rotating (spoofed) client IPs: each key is a 64-char digest plus a deque.
 DEFAULT_MAX_KEYS = 10_000
 UNKNOWN_CLIENT = "unknown"
+# One home or cloud customer gets at least a /64, and may use any address in it.
+IPV6_CLIENT_PREFIX = 64
 
 
 class SlidingWindowRateLimiter:
@@ -91,9 +94,32 @@ class SlidingWindowRateLimiter:
                 del self._hits[key]
 
 
+def normalize_client_ip(ip: str) -> str:
+    """The network a client is counted as: its IPv4 address, or the /64 of its IPv6 address.
+
+    An IPv4-mapped IPv6 address is its IPv4 address: masked to /64, all of them would be one
+    client. Text that is not an address is kept, so it still has a bucket.
+    """
+    cleaned = ip.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1].strip()
+    cleaned = cleaned.split("%", 1)[0]  # an IPv6 zone id, as in fe80::1%eth0
+    try:
+        address = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return cleaned or UNKNOWN_CLIENT
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.IPv6Network((address, IPV6_CLIENT_PREFIX), strict=False))
+
+
 def hash_client_ip(ip: str, *, secret: str) -> str:
-    """Salted SHA-256 digest, so raw client IPs are never held in memory or logs."""
-    return hashlib.sha256(f"{ip}:{secret}".encode()).hexdigest()
+    """Salted SHA-256 digest of the client's network (see `normalize_client_ip`), so raw client
+    IPs are never held in memory or logs.
+    """
+    return hashlib.sha256(f"{normalize_client_ip(ip)}:{secret}".encode()).hexdigest()
 
 
 def resolve_client_ip(request: Request) -> str:
