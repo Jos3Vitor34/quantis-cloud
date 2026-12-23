@@ -1,100 +1,164 @@
 {
-  "description": "Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing and AI financial reports. Feature 001 defines Authentication, Users & 1-Click Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the Deterministic Statistical Auditing Engine. Feature 003 defines Vertex AI Executive Financial Reporting, Highlighted Excel Export & Production Cloud Task Integration. Feature 004 defines Automated Quality & Cloud Delivery, Service Health Readiness & Intelligent Financial Transaction Batch Anomaly Detection. Feature 005 defines Operational Hardening, Serverless Lifecycle Maintenance, Signed-URL JSON Export Delivery & Migration Safety.",
+  "info": {
+    "description": "Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing and AI financial reports. Feature 001 defines Authentication, Users & 1-Click Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the Deterministic Statistical Auditing Engine. Feature 003 defines Vertex AI Executive Financial Reporting, Highlighted Excel Export & Production Cloud Task Integration. Feature 004 defines Automated Quality & Cloud Delivery, Service Health Readiness & Intelligent Financial Transaction Batch Anomaly Detection. Feature 005 defines Operational Hardening, Serverless Lifecycle Maintenance, Signed-URL JSON Export Delivery & Migration Safety."
+  },
   "operations": {
     "createAuditJob": {
-      "description": "Accepts a `.csv` or `.xlsx` spreadsheet via `multipart/form-data`, enforces tiered size limits (25 MB for standard users, 5 MB for demo sessions), synchronously validates binary magic bytes and ZIP container safety, stores the file via the environment storage provider, creates an `AuditJob` record, and dispatches asynchronous statistical auditing.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Accepts a `.csv` or `.xlsx` spreadsheet via `multipart/form-data`, enforces tiered size limits (25 MB for standard users, 5 MB for demo sessions), synchronously validates binary magic bytes and ZIP container safety, stores the file via the environment storage provider, creates an `AuditJob` record, and dispatches asynchronous statistical auditing."
+      }
     },
     "createDemoSession": {
-      "description": "Creates an isolated temporary demo user (`is_demo = true`) with a hard 1-hour session TTL and returns a standard `TokenResponse` (`access_token` and `refresh_token` capped at 1 hour from demo user creation). Unlocks preloaded audit samples via `is_demo = true`. Rate-limited to 10 requests per hour per client IP.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Creates an isolated temporary demo user (`is_demo = true`) with a hard 1-hour session TTL and returns a standard `TokenResponse` (`access_token` and `refresh_token` capped at 1 hour from demo user creation). Unlocks preloaded audit samples via `is_demo = true`. Rate-limited to 10 requests per hour per client IP."
+      }
     },
     "createTransactionBatchEvaluation": {
-      "description": "Evaluates a batch of 1 to 1,000 financial transactions using the deterministic statistical/rule-based pre-scorer and Vertex AI intelligent risk enrichment (with bounded exponential backoff retries and deterministic fallback degradation), clamping the batch risk score to `[0.0, 100.0]` and entry confidence scores to `[0.0, 1.0]`. Persists the `TransactionBatchEvaluation` and `FlaggedTransactionAnomaly` records per tenant. When `sync=true` (default), returns `201 Created` with the completed evaluation; when `sync=false`, enqueues asynchronous evaluation via Cloud Tasks (or local BackgroundTasks) and returns `202 Accepted`. Rate-limited to 10 requests per hour per client IP.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Evaluates a batch of 1 to 1,000 financial transactions using the deterministic statistical/rule-based pre-scorer and Vertex AI intelligent risk enrichment (with bounded exponential backoff retries and deterministic fallback degradation), clamping the batch risk score to `[0.0, 100.0]` and entry confidence scores to `[0.0, 1.0]`. Persists the `TransactionBatchEvaluation` and `FlaggedTransactionAnomaly` records per tenant. When `sync=true` (default), returns `201 Created` with the completed evaluation; when `sync=false`, enqueues asynchronous evaluation via Cloud Tasks (or local BackgroundTasks) and returns `202 Accepted`. Rate-limited to 10 requests per hour per client IP."
+      }
     },
     "executeAuditJobTask": {
-      "description": "Internal worker endpoint invoked by Google Cloud Tasks in `ENV=production`. Verifies the GCP Service Account OIDC Bearer token in the `Authorization` header (issuer, audience, and service account email) before running `process_audit_job(job_id)` idempotently.",
       "parameters": {
-        "job_id": "Identifier of the audit job."
+        "job_id": {
+          "description": "Identifier of the audit job."
+        }
+      },
+      "prose": {
+        "description": "Internal worker endpoint invoked by Google Cloud Tasks in `ENV=production`. Verifies the GCP Service Account OIDC Bearer token in the `Authorization` header (issuer, audience, and service account email) before running `process_audit_job(job_id)` idempotently."
       }
     },
     "executeBatchEvaluationTask": {
-      "description": "Internal worker endpoint invoked by Google Cloud Tasks in `ENV=production` when a transaction batch is submitted with `sync=false`. Verifies the GCP Service Account OIDC Bearer token in the `Authorization` header before executing `process_batch_evaluation(batch_id)` idempotently.",
       "parameters": {
-        "batch_id": "Identifier of the batch evaluation."
+        "batch_id": {
+          "description": "Identifier of the batch evaluation."
+        }
+      },
+      "prose": {
+        "description": "Internal worker endpoint invoked by Google Cloud Tasks in `ENV=production` when a transaction batch is submitted with `sync=false`. Verifies the GCP Service Account OIDC Bearer token in the `Authorization` header before executing `process_batch_evaluation(batch_id)` idempotently."
       }
     },
     "exportAuditWorkbook": {
-      "description": "Generates (or retrieves from storage cache) a 3-sheet OpenPyXL `.xlsx` workbook (`Executive KPI Dashboard`, `Highlighted Audited Data`, and `Anomaly Findings Log`) with conditional severity cell/row fills, borders, embedded audit comments across all 7 anomaly classes, and strict formula injection neutralization (`'=cmd`). In `ENV=local`, streams the binary `.xlsx` response directly (`200 OK`). In `ENV=production` and `ENV=staging`, returns `200 OK` (`application/json`) containing a 60-second GCS Signed URL v4 (`AuditExportSignedUrlResponse`) so the frontend can initiate a direct browser download without cross-origin redirects or bucket CORS. Rate-limited to 10 requests per hour per client IP, counted after authentication.",
       "parameters": {
-        "job_id": "Identifier of the audit job."
+        "job_id": {
+          "description": "Identifier of the audit job."
+        }
+      },
+      "prose": {
+        "description": "Generates (or retrieves from storage cache) a 3-sheet OpenPyXL `.xlsx` workbook (`Executive KPI Dashboard`, `Highlighted Audited Data`, and `Anomaly Findings Log`) with conditional severity cell/row fills, borders, embedded audit comments across all 7 anomaly classes, and strict formula injection neutralization (`'=cmd`). In `ENV=local`, streams the binary `.xlsx` response directly (`200 OK`). In `ENV=production` and `ENV=staging`, returns `200 OK` (`application/json`) containing a 60-second GCS Signed URL v4 (`AuditExportSignedUrlResponse`) so the frontend can initiate a direct browser download without cross-origin redirects or bucket CORS. Rate-limited to 10 requests per hour per client IP, counted after authentication."
       }
     },
     "getAuditJobReport": {
-      "description": "Returns the `AuditJob` summary, complete `metadata_summary` (column profiles, Benford's Law Chi-square distributions, and aggregate anomaly counts), and paginated/filtered relational `Anomaly` records. Enforces strict tenant isolation.",
       "parameters": {
-        "anomaly_type": "Return only findings of this class.",
-        "job_id": "Identifier of the audit job.",
-        "limit": "Page size, from 1 to 1,000.",
-        "offset": "Number of matching findings to skip. Past the last one, the page is empty.",
-        "severity": "Return only findings of this severity."
+        "anomaly_type": {
+          "description": "Return only findings of this class."
+        },
+        "job_id": {
+          "description": "Identifier of the audit job."
+        },
+        "limit": {
+          "description": "Page size, from 1 to 1,000."
+        },
+        "offset": {
+          "description": "Number of matching findings to skip. Past the last one, the page is empty."
+        },
+        "severity": {
+          "description": "Return only findings of this severity."
+        }
+      },
+      "prose": {
+        "description": "Returns the `AuditJob` summary, complete `metadata_summary` (column profiles, Benford's Law Chi-square distributions, and aggregate anomaly counts), and paginated/filtered relational `Anomaly` records. Enforces strict tenant isolation."
       }
     },
     "getAuditJobStatus": {
-      "description": "Fast polling endpoint returning the lifecycle status (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`) and high-level counts of an `AuditJob` owned by the authenticated user (or a preloaded sample job when `is_demo = true`).",
       "parameters": {
-        "job_id": "Identifier of the audit job."
+        "job_id": {
+          "description": "Identifier of the audit job."
+        }
+      },
+      "prose": {
+        "description": "Fast polling endpoint returning the lifecycle status (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`) and high-level counts of an `AuditJob` owned by the authenticated user (or a preloaded sample job when `is_demo = true`)."
       }
     },
     "getCurrentUserProfile": {
-      "description": "Validates the Bearer JWT `access_token` (including checking the hard 1-hour TTL for `is_demo = true` users) and returns the current user's profile.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Validates the Bearer JWT `access_token` (including checking the hard 1-hour TTL for `is_demo = true` users) and returns the current user's profile."
+      }
     },
     "getExecutiveReport": {
-      "description": "Returns the structured executive financial risk synthesis for a `COMPLETED` `AuditJob` owned by the authenticated user (or one of the 2 preloaded sample audits when `is_demo = true`). When `force=false` (default), returns the cached report from PostgreSQL (`200 OK`) if already generated, or synthesizes, reconciles 1:1 against `metadata_summary`, caches, and returns it on first request. When `force=true`, bypasses cache and regenerates the report (rate-limited to 10 requests per hour per client IP), except that the AI-written report of a shared sample audit is returned as saved.",
       "parameters": {
-        "force": "When `true`, writes the report again instead of returning the saved one. This counts towards the hourly limit.",
-        "job_id": "Identifier of the audit job."
+        "force": {
+          "description": "When `true`, writes the report again instead of returning the saved one. This counts towards the hourly limit."
+        },
+        "job_id": {
+          "description": "Identifier of the audit job."
+        }
+      },
+      "prose": {
+        "description": "Returns the structured executive financial risk synthesis for a `COMPLETED` `AuditJob` owned by the authenticated user (or one of the 2 preloaded sample audits when `is_demo = true`). When `force=false` (default), returns the cached report from PostgreSQL (`200 OK`) if already generated, or synthesizes, reconciles 1:1 against `metadata_summary`, caches, and returns it on first request. When `force=true`, bypasses cache and regenerates the report (rate-limited to 10 requests per hour per client IP), except that the AI-written report of a shared sample audit is returned as saved."
       }
     },
     "getServiceHealth": {
-      "description": "Lightweight unauthenticated readiness and post-deployment smoke verification endpoint returning service status, active environment, and API version.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Lightweight unauthenticated readiness and post-deployment smoke verification endpoint returning service status, active environment, and API version."
+      }
     },
     "getTransactionBatchEvaluation": {
-      "description": "Returns the persisted `TransactionBatchEvaluation` and its ordered list of `FlaggedTransactionAnomaly` entries (including severity levels, clamped confidence scores in `[0.0, 1.0]`, and plain-English explanatory audit flags). Enforces strict tenant isolation (`404 BATCH_EVALUATION_NOT_FOUND` on unknown or cross-tenant batch IDs).",
       "parameters": {
-        "batch_id": "Identifier of the batch evaluation."
+        "batch_id": {
+          "description": "Identifier of the batch evaluation."
+        }
+      },
+      "prose": {
+        "description": "Returns the persisted `TransactionBatchEvaluation` and its ordered list of `FlaggedTransactionAnomaly` entries (including severity levels, clamped confidence scores in `[0.0, 1.0]`, and plain-English explanatory audit flags). Enforces strict tenant isolation (`404 BATCH_EVALUATION_NOT_FOUND` on unknown or cross-tenant batch IDs)."
       }
     },
     "listAuditJobs": {
-      "description": "Returns the authenticated user's uploaded audit jobs ordered newest first. For 1-Click Recruiter Demo users (`is_demo = true`), also includes the preloaded read-only sample audit jobs (`is_sample = true`).",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Returns the authenticated user's uploaded audit jobs ordered newest first. For 1-Click Recruiter Demo users (`is_demo = true`), also includes the preloaded read-only sample audit jobs (`is_sample = true`)."
+      }
     },
     "listTransactionBatchEvaluations": {
-      "description": "Returns the authenticated user's persisted transaction batch evaluations ordered newest first. For 1-Click Recruiter Demo users (`is_demo = true`), also includes the preloaded read-only sample batch evaluations (`is_sample = true`).",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Returns the authenticated user's persisted transaction batch evaluations ordered newest first. For 1-Click Recruiter Demo users (`is_demo = true`), also includes the preloaded read-only sample batch evaluations (`is_sample = true`)."
+      }
     },
     "loginUser": {
-      "description": "Verifies normalized email and password against stored Argon2id hash for non-demo accounts (`is_demo = false`). Issues a short-lived JWT `access_token` (15 minutes default) and a single-use revocable `refresh_token` (7 days validity) in the JSON response payload.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Verifies normalized email and password against stored Argon2id hash for non-demo accounts (`is_demo = false`). Issues a short-lived JWT `access_token` (15 minutes default) and a single-use revocable `refresh_token` (7 days validity) in the JSON response payload."
+      }
     },
     "logoutSession": {
-      "description": "Accepts a `refresh_token` in the JSON request body and marks its database record as revoked (`revoked_at = now()`), preventing any future session renewals with that token. This operation is idempotent: if the token is already revoked, it returns `200 OK` and preserves the original `revoked_at` timestamp. Only an unrecognized token returns `401`.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Accepts a `refresh_token` in the JSON request body and marks its database record as revoked (`revoked_at = now()`), preventing any future session renewals with that token. This operation is idempotent: if the token is already revoked, it returns `200 OK` and preserves the original `revoked_at` timestamp. Only an unrecognized token returns `401`."
+      }
     },
     "refreshSession": {
-      "description": "Accepts a `refresh_token` in the JSON request body, verifies its SHA-256 hash against active unrevoked tokens in PostgreSQL, enforces the hard 1-hour TTL for demo users (`is_demo = true`), immediately revokes the used refresh token, and issues a new `access_token` and rotated `refresh_token`.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Accepts a `refresh_token` in the JSON request body, verifies its SHA-256 hash against active unrevoked tokens in PostgreSQL, enforces the hard 1-hour TTL for demo users (`is_demo = true`), immediately revokes the used refresh token, and issues a new `access_token` and rotated `refresh_token`."
+      }
     },
     "registerUser": {
-      "description": "Registers a new non-demo user (`is_demo = false`) after normalizing email (trimmed and lowercased), checking email uniqueness, validating password complexity (8–128 characters), and hashing the password with Argon2id. Does not issue session tokens; client must subsequently call `/api/v1/auth/login`.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Registers a new non-demo user (`is_demo = false`) after normalizing email (trimmed and lowercased), checking email uniqueness, validating password complexity (8–128 characters), and hashing the password with Argon2id. Does not issue session tokens; client must subsequently call `/api/v1/auth/login`."
+      }
     },
     "runMaintenanceSweep": {
-      "description": "Internal maintenance endpoint invoked periodically by Google Cloud Scheduler (OIDC Bearer token verified against `CLOUD_TASKS_OIDC_AUDIENCE` and `CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL`). Recovers stranded `AuditJob` and `TransactionBatchEvaluation` records, prunes expired demo users (cascading their rows), prunes terminal standard-account (`is_demo = false`) audit jobs and batch evaluations by age (`30` days), per-account cap (`25`), and global cap (`200`), prunes stale `RefreshToken` records, and sweeps expired local storage files in `ENV=local`.",
-      "parameters": {}
+      "parameters": {},
+      "prose": {
+        "description": "Internal maintenance endpoint invoked periodically by Google Cloud Scheduler (OIDC Bearer token verified against `CLOUD_TASKS_OIDC_AUDIENCE` and `CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL`). Recovers stranded `AuditJob` and `TransactionBatchEvaluation` records, prunes expired demo users (cascading their rows), prunes terminal standard-account (`is_demo = false`) audit jobs and batch evaluations by age (`30` days), per-account cap (`25`), and global cap (`200`), prunes stale `RefreshToken` records, and sweeps expired local storage files in `ENV=local`."
+      }
     }
   },
   "schemas": {

@@ -11,35 +11,35 @@ from typing import Any
 
 import yaml
 
-from app.core.openapi_docs import DOCS_PATH
+from app.core.openapi_docs import DOCS_PATH, HTTP_METHODS
 
 CONTRACT_PATH = Path(__file__).resolve().parents[2] / "specs" / "openapi.yaml"
-METHODS = ("get", "post", "put", "patch", "delete")
-FIELD_KEYS = ("description", "example")
+PROSE_KEYS = ("description", "example")
+
+
+def _prose(node: dict[str, Any]) -> dict[str, Any]:
+    return {key: node[key] for key in PROSE_KEYS if key in node}
 
 
 def collect_docs(spec: dict[str, Any]) -> dict[str, Any]:
-    """Every description (and field example) of an OpenAPI document, by operation and schema."""
+    """Every description and example of an OpenAPI document, by operation and schema."""
     return {
-        "description": spec["info"].get("description"),
-        "tags": spec.get("tags"),
+        "info": _prose(spec["info"]),
+        "tags": spec.get("tags", []),
         "operations": {
             operation["operationId"]: {
-                "description": operation.get("description"),
+                "prose": _prose(operation),
                 "parameters": {
-                    parameter["name"]: parameter.get("description")
+                    parameter["name"]: _prose(parameter)
                     for parameter in operation.get("parameters", [])
                 },
             }
             for item in spec["paths"].values()
             for method, operation in item.items()
-            if method in METHODS
+            if method in HTTP_METHODS
         },
         "schemas": {
-            name: {
-                field: {key: definition[key] for key in FIELD_KEYS if key in definition}
-                for field, definition in schema["properties"].items()
-            }
+            name: {field: _prose(node) for field, node in schema["properties"].items()}
             for name, schema in spec["components"]["schemas"].items()
             if "properties" in schema
         },

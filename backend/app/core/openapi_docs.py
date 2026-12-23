@@ -6,48 +6,48 @@ to `openapi_docs.json`, which ships with the app because `specs/` does not.
 
 import json
 from collections.abc import Callable
-from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI
 
 DOCS_PATH = Path(__file__).resolve().parents[1] / "openapi_docs.json"
+# A path item may also hold keys that are not operations, such as `parameters`.
+HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete"})
 
 
-@lru_cache
-def _load_docs() -> dict[str, Any]:
-    docs: dict[str, Any] = json.loads(DOCS_PATH.read_text(encoding="utf-8"))
-    return docs
-
-
-def apply_docs(document: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any]:
-    """Only what the contract names is described: `ErrorCode`, for one, exists only in the app."""
-    document["info"]["description"] = docs["description"]
+def apply_docs(document: dict[str, Any], docs: dict[str, Any]) -> None:
+    """Describe what the contract names. `ErrorCode`, for one, exists only in the app."""
+    document["info"].update(docs["info"])
     document["tags"] = docs["tags"]
     for path_item in document["paths"].values():
-        for operation in path_item.values():
-            prose = docs["operations"].get(operation["operationId"])
-            if prose is None:
+        for method, operation in path_item.items():
+            if method not in HTTP_METHODS:
                 continue
-            operation["description"] = prose["description"]
+            described = docs["operations"].get(operation["operationId"])
+            if described is None:
+                continue
+            operation.update(described["prose"])
             for parameter in operation.get("parameters", []):
-                if parameter["name"] in prose["parameters"]:
-                    parameter["description"] = prose["parameters"][parameter["name"]]
+                parameter.update(described["parameters"].get(parameter["name"], {}))
     for name, schema in document["components"]["schemas"].items():
-        described = docs["schemas"].get(name, {})
+        fields = docs["schemas"].get(name, {})
         for field, definition in schema.get("properties", {}).items():
-            definition.update(described.get(field, {}))
-    return document
+            definition.update(fields.get(field, {}))
 
 
 def describe_api(app: FastAPI) -> None:
     """Make `app.openapi()`, and so `/openapi.json` and `/docs`, carry the contract's prose."""
     generate: Callable[[], dict[str, Any]] = app.openapi
+    described: dict[str, Any] | None = None
 
     def openapi() -> dict[str, Any]:
-        # FastAPI caches the document and rebuilds it if the routes change; applying the same
-        # prose again changes nothing.
-        return apply_docs(generate(), _load_docs())
+        nonlocal described
+        document = generate()
+        # FastAPI caches the document, and builds a new one when the routes change.
+        if document is not described:
+            apply_docs(document, json.loads(DOCS_PATH.read_text(encoding="utf-8")))
+            described = document
+        return document
 
     app.openapi = openapi  # type: ignore[method-assign]
