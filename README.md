@@ -102,22 +102,22 @@ flowchart LR
     ar --> api
 ```
 
-What happens to a file, from upload to report:
+What happens to a spreadsheet, from upload to report:
 
 ```mermaid
 flowchart TD
     S1["1. Ingestion & Validation"]
     S2["2. Deterministic Rules Engine"]
-    G1{"Vertex AI enabled<br/>and anomalies found?"}
+    G1{"Vertex AI enabled?"}
     S3["3. Vertex AI Enrichment"]
     S4{"4. Numeric Consistency Guard<br/>all numerals verified?"}
     AI["AI-Enriched Report<br/>model prose + engine figures"]
     FB["Deterministic Fallback Report<br/>rules-engine prose + figures"]
-    DB[("PostgreSQL 16<br/>findings, report, evaluation")]
+    DB[("PostgreSQL 16<br/>findings, report")]
 
     S1 --> S2 --> G1
     G1 -->|Yes| S3 --> S4
-    G1 -->|"No, or clean batch"| FB
+    G1 -->|No| FB
     S3 -.->|"timeout, error, invalid JSON"| FB
     S4 -->|Pass| AI
     S4 -->|"Unverified figure"| FB
@@ -129,6 +129,8 @@ flowchart TD
 2. **Rules engine.** Runs in a background job. Findings and totals go to PostgreSQL.
 3. **Gemini.** Receives a summary of the top findings, never the file, and must answer in a fixed JSON schema.
 4. **Number check.** One figure that does not match the engine's results discards the whole reply.
+
+Payment batches go through the same three stages (rules, model, number check), with rules of their own. A batch with no findings skips the model.
 
 ### Main technologies
 
@@ -157,7 +159,7 @@ flowchart TD
 
 ### Security
 
-- **Formula injection:** cells that start with `=`, `+`, `-` or `@` are flagged and stored as text (signed numbers and ordinary formulas such as `=SUM(...)` are not flagged), and the Excel export never contains a live formula. Formula contents are not sent to the model.
+- **Formula injection:** cells that start with `=`, `+`, `-` or `@` are flagged and stored as text (signed numbers and ordinary XLSX formulas such as `=SUM(...)` are not flagged), and the Excel export never contains a live formula. Formula contents are not sent to the model.
 - **Sessions:** Argon2id passwords, 15-minute access tokens, and single-use refresh tokens stored only as hashes.
 - **Isolation:** another user's data returns `404`, and request limits apply per IP address.
 - **AI cost:** the whole project has a daily cap on model calls, counted in PostgreSQL so that it holds across instances. A call that cannot be counted is not made, and the rules engine writes the report.
@@ -208,7 +210,7 @@ npm run dev
 
 ## Tests, quality and CI/CD
 
-| ~2,900 | 555 | ≥ 93% | 19 |
+| ~2,900 | ~550 | ≥ 93% | 19 |
 | :---: | :---: | :---: | :---: |
 | backend tests, with a real PostgreSQL | frontend tests, plus an end-to-end tour in a browser | backend coverage, or the build fails | API operations checked against the OpenAPI contract |
 

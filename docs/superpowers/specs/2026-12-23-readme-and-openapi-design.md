@@ -17,8 +17,8 @@ In `specs/openapi.yaml` all 19 operations are described, but most response field
    tests and CI/CD, roadmap. The GIF, screenshots and diagrams stay. The Python and coverage badges
    read `backend/pyproject.toml` on `main`, so they need no service and cannot go stale; the coverage
    badge shows the floor CI enforces, not the measured value.
-2. **OpenAPI**, in its own pull request: a description for every field and parameter, in the contract
-   and in the Pydantic models that generate `/openapi.json`. `specs/` belongs to `agy`, so that pull
+2. **OpenAPI**, in its own pull request: a description for every field and parameter, written only
+   in the contract. A script copies them to a JSON file that the app adds to `/openapi.json`. `specs/` belongs to `agy`, so that pull
    request is a proposal and waits for their approval. Prose only: no type, name or constraint changes.
 
 ## Not chosen

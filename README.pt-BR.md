@@ -16,7 +16,7 @@ Um motor em Python audita planilhas e lotes de pagamentos em busca das duplicida
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2FJos3Vitor34%2Fquantis-cloud%2Fmain%2Fbackend%2Fpyproject.toml&label=python)](backend/pyproject.toml)
 [![Licença: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
-<img src="docs/screenshots/demo-tour.gif" alt="Um tour pela demonstração: a tela inicial, a auditoria de contas a pagar do Q3 com o resumo executivo e a exposição de $283,900.00, o gráfico da Lei de Benford, a tabela de achados com uma fórmula HYPERLINK neutralizada e o lote de transferências com pontuação de risco 92.55 de 100" width="880">
+<img src="docs/screenshots/demo-tour.gif" alt="Um tour pela demonstração: a tela inicial, a auditoria de contas a pagar do Q3 com o resumo executivo e a exposição de US$ 283.900,00, o gráfico da Lei de Benford, a tabela de achados com uma fórmula HYPERLINK neutralizada e o lote de transferências com pontuação de risco 92,55 de 100" width="880">
 
 [Problema e solução](#o-problema-e-a-solução) ·
 [Telas](#telas) ·
@@ -102,22 +102,22 @@ flowchart LR
     ar --> api
 ```
 
-O que acontece com um arquivo, do envio ao relatório:
+O que acontece com uma planilha, do envio ao relatório:
 
 ```mermaid
 flowchart TD
     S1["1. Ingestão e Validação"]
     S2["2. Motor Determinístico de Regras"]
-    G1{"Vertex AI ativado<br/>e anomalias encontradas?"}
+    G1{"Vertex AI ativado?"}
     S3["3. Enriquecimento com Vertex AI"]
     S4{"4. Numeric Consistency Guard<br/>todos os numerais verificados?"}
     AI["Relatório Enriquecido por IA<br/>prosa do modelo + valores do motor"]
     FB["Relatório Determinístico de Fallback<br/>prosa e valores do motor de regras"]
-    DB[("PostgreSQL 16<br/>achados, relatório, avaliação")]
+    DB[("PostgreSQL 16<br/>achados, relatório")]
 
     S1 --> S2 --> G1
     G1 -->|Sim| S3 --> S4
-    G1 -->|"Não, ou lote limpo"| FB
+    G1 -->|Não| FB
     S3 -.->|"timeout, erro, JSON inválido"| FB
     S4 -->|Aprovado| AI
     S4 -->|"Valor não verificado"| FB
@@ -129,6 +129,8 @@ flowchart TD
 2. **Motor de regras.** Roda em um job em segundo plano. Os achados e totais vão para o PostgreSQL.
 3. **Gemini.** Recebe um resumo dos principais achados, nunca o arquivo, e precisa responder em um esquema JSON fixo.
 4. **Conferência dos números.** Um único valor que não bata com os resultados do motor descarta a resposta inteira.
+
+Lotes de pagamentos passam pelas mesmas três etapas (regras, modelo e conferência dos números), com regras próprias. Um lote sem achados não passa pelo modelo.
 
 ### Principais tecnologias
 
@@ -157,7 +159,7 @@ flowchart TD
 
 ### Segurança
 
-- **Injeção de fórmulas:** células que começam com `=`, `+`, `-` ou `@` são sinalizadas e salvas como texto (números com sinal e fórmulas comuns, como `=SUM(...)`, não são sinalizados), e a exportação em Excel nunca contém uma fórmula ativa. O conteúdo das fórmulas não é enviado ao modelo.
+- **Injeção de fórmulas:** células que começam com `=`, `+`, `-` ou `@` são sinalizadas e salvas como texto (números com sinal e fórmulas comuns em XLSX, como `=SUM(...)`, não são sinalizados), e a exportação em Excel nunca contém uma fórmula ativa. O conteúdo das fórmulas não é enviado ao modelo.
 - **Sessões:** senhas com Argon2id, access tokens de 15 minutos e refresh tokens de uso único, guardados só como hash.
 - **Isolamento:** dados de outro usuário retornam `404`, e há limites de requisições por endereço IP.
 - **Custo de IA:** o projeto inteiro tem um teto diário de chamadas ao modelo, contado no PostgreSQL para valer entre as instâncias. Uma chamada que não pode ser contada não é feita, e o motor de regras escreve o relatório.
@@ -208,7 +210,7 @@ O [`.env.example`](.env.example) explica cada variável. Para usar o Gemini, def
 
 ## Testes, qualidade e CI/CD
 
-| ~2.900 | 555 | ≥ 93% | 19 |
+| ~2.900 | ~550 | ≥ 93% | 19 |
 | :---: | :---: | :---: | :---: |
 | testes no backend, com um PostgreSQL real | testes no frontend, mais um tour de ponta a ponta no navegador | de cobertura no backend, ou o build falha | operações da API conferidas com o contrato OpenAPI |
 
