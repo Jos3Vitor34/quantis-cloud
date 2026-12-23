@@ -248,6 +248,33 @@ async def logout_session(
     return MessageResponse(message="Session terminated successfully.")
 
 
+@router.post(
+    "/logout-all",
+    operation_id="logoutAllSessions",
+    summary="Terminate every active session for the authenticated user across all devices",
+    response_model=MessageResponse,
+    # No rate limit, for the reason `/logout` has none: a refusal would leave a stolen session
+    # working.
+    responses={
+        **BODY_TOO_LARGE_RESPONSE,
+        401: {"model": ErrorResponse, "description": "Missing, invalid, expired or revoked token."},
+    },
+)
+async def logout_all_sessions(
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> MessageResponse:
+    await auth_service.logout_all_sessions(session, user.id)
+    emit_security_event(
+        event="auth.logout_all.succeeded",
+        severity="INFO",
+        ip_hash=client_key(request),
+        user_id=user.id,
+    )
+    return MessageResponse(message="All sessions terminated successfully.")
+
+
 @router.get(
     "/me",
     operation_id="getCurrentUserProfile",

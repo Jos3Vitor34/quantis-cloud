@@ -32,13 +32,13 @@
 
 ## Phase 3: `POST /api/v1/auth/logout-all` & `POST /api/v1/auth/change-password` (`US3`, `US4`)
 
-- [ ] T008 [US3] Write failing integration tests in `backend/tests/integration/test_auth_endpoints.py` for `POST /api/v1/auth/logout-all`:
+- [x] T008 [US3] Write failing integration tests in `backend/tests/integration/test_auth_endpoints.py` for `POST /api/v1/auth/logout-all`:
   - Requires `BearerAuth` (`401` when missing/invalid/expired/revoked).
   - Increments `users.token_version` and revokes every unrevoked refresh token for the caller across multiple devices/families.
   - Immediately invalidates all previously issued access JWTs (`401 AUTH_TOKEN_REVOKED` on `/auth/me`, even within the same second!) and refresh tokens (`401 AUTH_TOKEN_REVOKED` on `/auth/refresh`), while leaving other users' sessions untouched.
   - Logging in immediately afterwards issues a valid token with the incremented `ver`.
   - Emits `auth.logout_all.succeeded` (`INFO`, `user_id`, `ip_hash`, zero PII) and is not rate-limited.
-- [ ] T009 [US3] Implement `logout_all_sessions` in `backend/app/services/auth_service.py` and `POST /logout-all` (`operation_id="logoutAllSessions"`) in `backend/app/api/v1/endpoints/auth.py` to turn T008 Green.
+- [x] T009 [US3] Implement `logout_all_sessions` in `backend/app/services/auth_service.py` and `POST /logout-all` (`operation_id="logoutAllSessions"`) in `backend/app/api/v1/endpoints/auth.py` to turn T008 Green.
 - [ ] T010 [US4] Write failing unit & integration tests in `backend/tests/unit/test_auth_service.py` and `backend/tests/integration/test_auth_endpoints.py` for `POST /api/v1/auth/change-password`:
   - Schema validation (`ChangePasswordRequest` rejects extra fields, empty `current_password`, weak `new_password` with friendly non-regex message `"Must contain at least one letter and one number."`).
   - Demo user receives `403 AUTH_DEMO_FORBIDDEN` and emits `auth.password_change.failed` (`reason="demo_account"`).

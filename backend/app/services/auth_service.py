@@ -16,6 +16,7 @@ from app.core.security import (
     generate_refresh_token,
     hash_password,
     hash_refresh_token,
+    unauthorized,
     verify_password,
 )
 from app.models import RefreshToken, User
@@ -437,3 +438,28 @@ async def logout_session(
         row.revoked_at = now or datetime.now(UTC)
         await session.commit()
     return row.user_id
+
+
+# --- account security (sign out everywhere / change password) -----------------------------------
+
+
+async def _end_every_session(session: AsyncSession, locked_user: User, *, now: datetime) -> None:
+    """Revoke every access and refresh token of a user locked by `_lock_user`; does not commit."""
+    locked_user.token_version += 1
+    await session.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == locked_user.id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+
+
+async def logout_all_sessions(
+    session: AsyncSession, user_id: uuid.UUID, *, now: datetime | None = None
+) -> None:
+    """Sign the user out of every device, the calling one included."""
+    user = await _lock_user(session, user_id)
+    if user is None:
+        # Deleted since the request was authenticated (the sweep removes finished demo users).
+        raise unauthorized(ErrorCode.AUTH_TOKEN_INVALID, "Invalid access token.")
+    await _end_every_session(session, user, now=now or datetime.now(UTC))
+    await session.commit()
