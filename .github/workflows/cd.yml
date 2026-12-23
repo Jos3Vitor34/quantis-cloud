@@ -35,6 +35,9 @@ env:
   # Optional: the public web URL, for absolute Open Graph link-preview tags.
   SITE_URL: ${{ vars.SITE_URL }}
   API_RUNTIME_SERVICE_ACCOUNT: quantis-api-runner@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+  # Holds no role: nginx calls no Google API. Without it the service would run as the project's
+  # default account.
+  WEB_RUNTIME_SERVICE_ACCOUNT: quantis-web-runner@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
   # Secret Manager secret holding a direct (unpooled) connection URL for DDL. It is separate
   # from the runtime DATABASE_URL, which may point at Neon's PgBouncer endpoint.
   MIGRATION_DATABASE_URL_SECRET: quantis-migration-database-url
@@ -133,6 +136,7 @@ jobs:
           gcloud run deploy quantis-web \
             --image="$WEB_IMAGE" \
             --region=us-central1 \
+            --service-account="$WEB_RUNTIME_SERVICE_ACCOUNT" \
             --memory=256Mi \
             --cpu=1 \
             --cpu-throttling \
