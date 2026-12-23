@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import type {
+  ChangePasswordRequest,
   ErrorCode,
   ErrorResponse,
   LogoutRequest,
@@ -39,6 +40,10 @@ describe("auth types mirror specs/openapi.yaml", () => {
     expectTypeOf<UserLoginRequest>().toEqualTypeOf<{ email: string; password: string }>();
     expectTypeOf<RefreshRequest>().toEqualTypeOf<{ refresh_token: string }>();
     expectTypeOf<LogoutRequest>().toEqualTypeOf<{ refresh_token: string }>();
+    expectTypeOf<ChangePasswordRequest>().toEqualTypeOf<{
+      current_password: string;
+      new_password: string;
+    }>();
   });
 
   it("MessageResponse is a single human-readable message", () => {
@@ -55,6 +60,7 @@ describe("auth types mirror specs/openapi.yaml", () => {
       | "AUTH_DEMO_SESSION_EXPIRED"
       | "AUTH_DEMO_RATE_LIMITED"
       | "AUTH_RATE_LIMITED"
+      | "AUTH_DEMO_FORBIDDEN"
       | "AUDIT_FILE_TOO_LARGE"
       | "AUDIT_FILE_INVALID"
       | "AUDIT_JOB_NOT_FOUND"

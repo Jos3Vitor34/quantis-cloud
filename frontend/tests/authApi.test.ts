@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ApiError,
+  changePassword,
   createDemoSession,
   getCurrentUser,
   loginUser,
+  logoutAllSessions,
   logoutSession,
   refreshSession,
   registerUser,
@@ -398,6 +400,53 @@ describe("authApi", () => {
 
       expect(error.status).toBe(401);
       expect(error.errorCode).toBe("AUTH_TOKEN_INVALID");
+    });
+  });
+
+  describe("logoutAllSessions", () => {
+    it("POSTs to /api/v1/auth/logout-all with the bearer token and no body", async () => {
+      const answer = { message: "All sessions terminated successfully." };
+      fetchMock.mockResolvedValue(json(answer));
+
+      await expect(logoutAllSessions("access")).resolves.toEqual(answer);
+
+      const [url, init] = fetchMock.mock.calls[0] ?? [];
+      expect(url).toBe(`${API_BASE_URL}/api/v1/auth/logout-all`);
+      expect(init?.method).toBe("POST");
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer access");
+      expect(init?.body).toBeUndefined();
+    });
+  });
+
+  describe("changePassword", () => {
+    const change = { current_password: "Passw0rd1", new_password: "N3wPassword" };
+
+    it("POSTs both passwords as JSON with the bearer token and returns the new tokens", async () => {
+      fetchMock.mockResolvedValue(json(tokenResponse));
+
+      await expect(changePassword("access", change)).resolves.toEqual(tokenResponse);
+
+      const [url, init] = fetchMock.mock.calls[0] ?? [];
+      expect(url).toBe(`${API_BASE_URL}/api/v1/auth/change-password`);
+      expect(init?.method).toBe("POST");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Content-Type")).toBe("application/json");
+      expect(headers.get("Authorization")).toBe("Bearer access");
+      expect(sentJson(init)).toEqual(change);
+    });
+
+    it("surfaces a demo account's refusal with its error code", async () => {
+      fetchMock.mockResolvedValue(
+        json(
+          { detail: "Demo accounts cannot change passwords.", error_code: "AUTH_DEMO_FORBIDDEN" },
+          { status: 403 },
+        ),
+      );
+
+      const error = await rejectionOf(changePassword("access", change));
+
+      expect(error.status).toBe(403);
+      expect(error.errorCode).toBe("AUTH_DEMO_FORBIDDEN");
     });
   });
 });
