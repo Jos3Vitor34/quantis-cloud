@@ -83,7 +83,9 @@ paths:
         Verifies normalized email and password against stored Argon2id hash for
         non-demo accounts (`is_demo = false`). Issues a short-lived JWT `access_token`
         (15 minutes default) and a single-use revocable `refresh_token`
-        (7 days validity) in the JSON response payload.
+        (7 days validity) in the JSON response payload. Rate-limited both per
+        client network (IPv4 address or IPv6 `/64` prefix) and per target account
+        on failed sign-in attempts.
       operationId: loginUser
       requestBody:
         required: true
@@ -117,7 +119,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "429":
-          description: Rate limit exceeded for login attempts from this client IP, or password verification concurrency slots saturated.
+          description: Rate limit exceeded for login attempts from this client network (IPv4 address or IPv6 /64 prefix) or target account, or password verification concurrency slots saturated.
           headers:
             Retry-After:
               description: Seconds remaining until the client may retry.
