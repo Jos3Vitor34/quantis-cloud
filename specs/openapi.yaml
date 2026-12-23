@@ -571,7 +571,7 @@ paths:
             format: uuid
         - name: force
           in: query
-          description: When `true`, writes the report again instead of returning the saved one. This counts towards the hourly limit.
+          description: When `true`, generates the report again, which counts towards the hourly limit. A shared sample that already has an AI-written report returns it as saved, without counting. A saved AI-written report is also kept when the new attempt falls back to the rules engine.
           required: false
           schema:
             type: boolean
