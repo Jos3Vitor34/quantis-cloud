@@ -1338,6 +1338,144 @@ async def test_a_demo_session_can_log_out(client: httpx.AsyncClient) -> None:
     assert (await refresh_with(client, demo["refresh_token"])).status_code == 401
 
 
+# --- feature 008: POST /api/v1/auth/logout-all (T008) -------------------------------------------
+
+LOGOUT_ALL_PATH = "/api/v1/auth/logout-all"
+LOGGED_OUT_EVERYWHERE = {"message": "All sessions terminated successfully."}
+
+
+async def logout_everywhere(client: httpx.AsyncClient, session: dict[str, Any]) -> httpx.Response:
+    return await client.post(LOGOUT_ALL_PATH, headers=bearer(session["access_token"]))
+
+
+async def error_codes_of(client: httpx.AsyncClient, session: dict[str, Any]) -> list[str | None]:
+    """What the session's access and refresh tokens are refused with, or None for a good one."""
+    answers = [
+        await client.get(ME_PATH, headers=bearer(session["access_token"])),
+        await refresh_with(client, session["refresh_token"]),
+    ]
+    return [answer.json().get("error_code") for answer in answers]
+
+
+async def test_logout_all_ends_every_session_of_the_user_at_once(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    laptop = await registered_login(client)
+    phone = await login(client)
+    tablet = await login(client)
+    renewed = (await refresh_with(client, tablet["refresh_token"])).json()
+
+    response = await logout_everywhere(client, laptop)
+
+    assert response.status_code == 200
+    assert response.json() == LOGGED_OUT_EVERYWHERE
+    for session in (laptop, phone, renewed):
+        assert await error_codes_of(client, session) == ["AUTH_TOKEN_REVOKED"] * 2
+    rows = (await db_session.scalars(select(RefreshToken))).all()
+    assert len(rows) == 4
+    assert all(row.revoked_at is not None for row in rows)
+    user = await db_session.get(User, uuid.UUID(laptop["user"]["id"]))
+    assert user is not None
+    assert user.token_version == 1
+
+
+async def test_logout_all_leaves_other_users_signed_in(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+    await register(client, email="other@quantis.io")
+    other = await login(client, email="other@quantis.io")
+
+    assert (await logout_everywhere(client, session)).status_code == 200
+
+    assert await error_codes_of(client, other) == [None, None]
+
+
+async def test_signing_in_right_after_logout_all_works(client: httpx.AsyncClient) -> None:
+    # Within the same second as the revocation: a version has no clock to disagree with.
+    await logout_everywhere(client, await registered_login(client))
+
+    again = await login(client)
+
+    assert decode_access_token(again["access_token"]).ver == 1
+    assert await error_codes_of(client, again) == [None, None]
+
+
+async def test_a_demo_user_can_log_out_everywhere(client: httpx.AsyncClient) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+
+    response = await logout_everywhere(client, demo)
+
+    assert response.status_code == 200
+    assert await error_codes_of(client, demo) == ["AUTH_TOKEN_REVOKED"] * 2
+
+
+async def test_logout_all_keeps_the_time_of_earlier_revocations(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    first = await registered_login(client)
+    second = await login(client)
+    await logout_with(client, first["refresh_token"])
+    by_hash = select(RefreshToken).where(RefreshToken.token_hash == digest(first["refresh_token"]))
+    before = (await db_session.scalars(by_hash)).one().revoked_at
+
+    assert (await logout_everywhere(client, second)).status_code == 200
+
+    refreshed = by_hash.execution_options(populate_existing=True)
+    assert (await db_session.scalars(refreshed)).one().revoked_at == before
+
+
+async def test_logout_all_needs_a_valid_access_token(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await registered_login(client)
+    user_id = uuid.UUID(session["user"]["id"])
+    expired = create_access_token(
+        user_id=user_id, email=EMAIL, is_demo=False, now=datetime.now(UTC) - timedelta(hours=1)
+    )
+
+    missing = await client.post(LOGOUT_ALL_PATH)
+    refused = [
+        await client.post(LOGOUT_ALL_PATH, headers=bearer(token))
+        for token in ("not-a-jwt", session["refresh_token"], expired)
+    ]
+    await logout_everywhere(client, session)
+    revoked = await logout_everywhere(client, session)
+
+    answers = [missing, *refused, revoked]
+    assert [answer.status_code for answer in answers] == [401] * 5
+    assert [answer.json()["error_code"] for answer in answers] == [
+        "AUTH_TOKEN_INVALID",
+        "AUTH_TOKEN_INVALID",
+        "AUTH_TOKEN_INVALID",
+        "AUTH_TOKEN_EXPIRED",
+        "AUTH_TOKEN_REVOKED",
+    ]
+    assert {answer.headers["WWW-Authenticate"] for answer in answers} == {"Bearer"}
+    user = await db_session.get(User, user_id)
+    assert user is not None
+    assert user.token_version == 1  # only the accepted request counted
+
+
+async def test_logout_all_has_no_rate_limit(client: httpx.AsyncClient) -> None:
+    session = await registered_login(client)
+    user_id = uuid.UUID(session["user"]["id"])
+
+    statuses = [
+        (
+            await client.post(
+                LOGOUT_ALL_PATH,
+                headers=bearer(
+                    create_access_token(
+                        user_id=user_id, email=EMAIL, is_demo=False, token_version=version
+                    )
+                ),
+            )
+        ).status_code
+        for version in range(70)  # more than any budget on /auth
+    ]
+
+    assert statuses == [200] * 70
+
+
 # --- feature 007: security events ---------------------------------------------------------------
 
 CLIENT_IP = "198.51.100.77"
@@ -1481,6 +1619,18 @@ async def test_sign_outs_are_logged(visitor: httpx.AsyncClient, security_log: Se
     ]
 
 
+async def test_signing_out_everywhere_is_logged(
+    visitor: httpx.AsyncClient, security_log: SecurityLog
+) -> None:
+    session = await registered_login(visitor)
+    security_log.records.clear()
+
+    await logout_everywhere(visitor, session)
+    await logout_everywhere(visitor, session)  # refused: the token is revoked
+
+    assert security_log.events == [info("auth.logout_all.succeeded", user_id=session["user"]["id"])]
+
+
 async def test_refusals_say_whether_the_network_or_the_account_was_spent(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, security_log: SecurityLog
 ) -> None:
@@ -1537,6 +1687,7 @@ async def test_no_event_holds_an_address_a_password_or_a_token(
             await refresh_with(client, token)
         await logout_with(client, renewed["refresh_token"])
         await logout_with(client, "u" * 64)
+        await logout_everywhere(client, session)
         for _ in range(2):
             await attempt_login(client, password=WRONG_PASSWORD)
         for tokens in (demo, session, renewed):
@@ -1554,6 +1705,7 @@ async def test_no_event_holds_an_address_a_password_or_a_token(
         "auth.refresh.family_revoked",
         "auth.logout.succeeded",
         "auth.logout.failed",
+        "auth.logout_all.succeeded",
         "rate_limit.rejected",
     }
     written = "\n".join(security_log.lines).lower()

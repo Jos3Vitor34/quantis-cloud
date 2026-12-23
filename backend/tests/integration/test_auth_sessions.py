@@ -617,3 +617,72 @@ async def test_a_replay_also_ends_the_token_a_renewal_in_flight_is_issuing(
     rows = await tokens_of(committed_db, user)
     assert len(rows) == 3
     assert [row for row in rows if row.revoked_at is None] == []
+
+
+async def test_signing_out_everywhere_also_ends_the_token_a_renewal_in_flight_is_issuing(
+    committed_db: CommittedDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without a common lock order this is a deadlock: the renewal holds its token and needs the
+    # user for the new row, the sign-out holds the user and needs the token.
+    user = standard_user()
+    token = await add_user_with_token(committed_db, user)
+
+    async with committed_db() as renewing, committed_db() as leaving:
+        held = HeldCommit(renewing, monkeypatch)
+        renewal = asyncio.create_task(refresh(renewing, token, now=datetime.now(UTC)))
+        await held.reached()
+        sign_out = asyncio.create_task(auth_service.logout_all_sessions(leaving, user.id))
+        await a_query_waits_for_a_lock(committed_db)
+        held.release()
+        response = await renewal
+        await sign_out
+
+    rows = await tokens_of(committed_db, user)
+    assert len(rows) == 2
+    assert [row for row in rows if row.revoked_at is None] == []
+    assert claims_of(response.access_token)["ver"] == 0  # the version that has just ended
+    async with committed_db() as session:
+        stored = await session.get(User, user.id)
+    assert stored is not None
+    assert stored.token_version == 1
+
+
+async def test_a_renewal_that_waited_for_a_sign_out_everywhere_is_refused(
+    committed_db: CommittedDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = standard_user()
+    token = await add_user_with_token(committed_db, user)
+
+    async with committed_db() as leaving:
+        held = HeldCommit(leaving, monkeypatch)
+        sign_out = asyncio.create_task(auth_service.logout_all_sessions(leaving, user.id))
+        await held.reached()
+        renewal = asyncio.create_task(
+            attempt(committed_db, token, "refresh", now=datetime.now(UTC))
+        )
+        await a_query_waits_for_a_lock(committed_db)
+        held.release()
+        await sign_out
+        outcome = await renewal
+
+    assert isinstance(outcome, AppError)
+    assert outcome.error_code == ErrorCode.AUTH_TOKEN_REVOKED
+    assert len(await tokens_of(committed_db, user)) == 1
+
+
+async def test_simultaneous_sign_outs_everywhere_each_raise_the_version(
+    committed_db: CommittedDb,
+) -> None:
+    user = standard_user()
+    await add_user_with_token(committed_db, user)
+
+    async def sign_out() -> None:
+        async with committed_db() as session:
+            await auth_service.logout_all_sessions(session, user.id)
+
+    await asyncio.gather(*(sign_out() for _ in range(5)))
+
+    async with committed_db() as session:
+        stored = await session.get(User, user.id)
+    assert stored is not None
+    assert stored.token_version == 5
