@@ -1,0 +1,799 @@
+{
+  "description": "Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing and AI financial reports. Feature 001 defines Authentication, Users & 1-Click Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the Deterministic Statistical Auditing Engine. Feature 003 defines Vertex AI Executive Financial Reporting, Highlighted Excel Export & Production Cloud Task Integration. Feature 004 defines Automated Quality & Cloud Delivery, Service Health Readiness & Intelligent Financial Transaction Batch Anomaly Detection. Feature 005 defines Operational Hardening, Serverless Lifecycle Maintenance, Signed-URL JSON Export Delivery & Migration Safety.",
+  "operations": {
+    "createAuditJob": {
+      "description": "Accepts a `.csv` or `.xlsx` spreadsheet via `multipart/form-data`, enforces tiered size limits (25 MB for standard users, 5 MB for demo sessions), synchronously validates binary magic bytes and ZIP container safety, stores the file via the environment storage provider, creates an `AuditJob` record, and dispatches asynchronous statistical auditing.",
+      "parameters": {}
+    },
+    "createDemoSession": {
+      "description": "Creates an isolated temporary demo user (`is_demo = true`) with a hard 1-hour session TTL and returns a standard `TokenResponse` (`access_token` and `refresh_token` capped at 1 hour from demo user creation). Unlocks preloaded audit samples via `is_demo = true`. Rate-limited to 10 requests per hour per client IP.",
+      "parameters": {}
+    },
+    "createTransactionBatchEvaluation": {
+      "description": "Evaluates a batch of 1 to 1,000 financial transactions using the deterministic statistical/rule-based pre-scorer and Vertex AI intelligent risk enrichment (with bounded exponential backoff retries and deterministic fallback degradation), clamping the batch risk score to `[0.0, 100.0]` and entry confidence scores to `[0.0, 1.0]`. Persists the `TransactionBatchEvaluation` and `FlaggedTransactionAnomaly` records per tenant. When `sync=true` (default), returns `201 Created` with the completed evaluation; when `sync=false`, enqueues asynchronous evaluation via Cloud Tasks (or local BackgroundTasks) and returns `202 Accepted`. Rate-limited to 10 requests per hour per client IP.",
+      "parameters": {}
+    },
+    "executeAuditJobTask": {
+      "description": "Internal worker endpoint invoked by Google Cloud Tasks in `ENV=production`. Verifies the GCP Service Account OIDC Bearer token in the `Authorization` header (issuer, audience, and service account email) before running `process_audit_job(job_id)` idempotently.",
+      "parameters": {
+        "job_id": "Identifier of the audit job."
+      }
+    },
+    "executeBatchEvaluationTask": {
+      "description": "Internal worker endpoint invoked by Google Cloud Tasks in `ENV=production` when a transaction batch is submitted with `sync=false`. Verifies the GCP Service Account OIDC Bearer token in the `Authorization` header before executing `process_batch_evaluation(batch_id)` idempotently.",
+      "parameters": {
+        "batch_id": "Identifier of the batch evaluation."
+      }
+    },
+    "exportAuditWorkbook": {
+      "description": "Generates (or retrieves from storage cache) a 3-sheet OpenPyXL `.xlsx` workbook (`Executive KPI Dashboard`, `Highlighted Audited Data`, and `Anomaly Findings Log`) with conditional severity cell/row fills, borders, embedded audit comments across all 7 anomaly classes, and strict formula injection neutralization (`'=cmd`). In `ENV=local`, streams the binary `.xlsx` response directly (`200 OK`). In `ENV=production` and `ENV=staging`, returns `200 OK` (`application/json`) containing a 60-second GCS Signed URL v4 (`AuditExportSignedUrlResponse`) so the frontend can initiate a direct browser download without cross-origin redirects or bucket CORS. Rate-limited to 10 requests per hour per client IP, counted after authentication.",
+      "parameters": {
+        "job_id": "Identifier of the audit job."
+      }
+    },
+    "getAuditJobReport": {
+      "description": "Returns the `AuditJob` summary, complete `metadata_summary` (column profiles, Benford's Law Chi-square distributions, and aggregate anomaly counts), and paginated/filtered relational `Anomaly` records. Enforces strict tenant isolation.",
+      "parameters": {
+        "anomaly_type": "Return only findings of this class.",
+        "job_id": "Identifier of the audit job.",
+        "limit": "Page size, from 1 to 1,000.",
+        "offset": "Number of matching findings to skip. Past the last one, the page is empty.",
+        "severity": "Return only findings of this severity."
+      }
+    },
+    "getAuditJobStatus": {
+      "description": "Fast polling endpoint returning the lifecycle status (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`) and high-level counts of an `AuditJob` owned by the authenticated user (or a preloaded sample job when `is_demo = true`).",
+      "parameters": {
+        "job_id": "Identifier of the audit job."
+      }
+    },
+    "getCurrentUserProfile": {
+      "description": "Validates the Bearer JWT `access_token` (including checking the hard 1-hour TTL for `is_demo = true` users) and returns the current user's profile.",
+      "parameters": {}
+    },
+    "getExecutiveReport": {
+      "description": "Returns the structured executive financial risk synthesis for a `COMPLETED` `AuditJob` owned by the authenticated user (or one of the 2 preloaded sample audits when `is_demo = true`). When `force=false` (default), returns the cached report from PostgreSQL (`200 OK`) if already generated, or synthesizes, reconciles 1:1 against `metadata_summary`, caches, and returns it on first request. When `force=true`, bypasses cache and regenerates the report (rate-limited to 10 requests per hour per client IP), except that the AI-written report of a shared sample audit is returned as saved.",
+      "parameters": {
+        "force": "When `true`, writes the report again instead of returning the saved one. This counts towards the hourly limit.",
+        "job_id": "Identifier of the audit job."
+      }
+    },
+    "getServiceHealth": {
+      "description": "Lightweight unauthenticated readiness and post-deployment smoke verification endpoint returning service status, active environment, and API version.",
+      "parameters": {}
+    },
+    "getTransactionBatchEvaluation": {
+      "description": "Returns the persisted `TransactionBatchEvaluation` and its ordered list of `FlaggedTransactionAnomaly` entries (including severity levels, clamped confidence scores in `[0.0, 1.0]`, and plain-English explanatory audit flags). Enforces strict tenant isolation (`404 BATCH_EVALUATION_NOT_FOUND` on unknown or cross-tenant batch IDs).",
+      "parameters": {
+        "batch_id": "Identifier of the batch evaluation."
+      }
+    },
+    "listAuditJobs": {
+      "description": "Returns the authenticated user's uploaded audit jobs ordered newest first. For 1-Click Recruiter Demo users (`is_demo = true`), also includes the preloaded read-only sample audit jobs (`is_sample = true`).",
+      "parameters": {}
+    },
+    "listTransactionBatchEvaluations": {
+      "description": "Returns the authenticated user's persisted transaction batch evaluations ordered newest first. For 1-Click Recruiter Demo users (`is_demo = true`), also includes the preloaded read-only sample batch evaluations (`is_sample = true`).",
+      "parameters": {}
+    },
+    "loginUser": {
+      "description": "Verifies normalized email and password against stored Argon2id hash for non-demo accounts (`is_demo = false`). Issues a short-lived JWT `access_token` (15 minutes default) and a single-use revocable `refresh_token` (7 days validity) in the JSON response payload.",
+      "parameters": {}
+    },
+    "logoutSession": {
+      "description": "Accepts a `refresh_token` in the JSON request body and marks its database record as revoked (`revoked_at = now()`), preventing any future session renewals with that token. This operation is idempotent: if the token is already revoked, it returns `200 OK` and preserves the original `revoked_at` timestamp. Only an unrecognized token returns `401`.",
+      "parameters": {}
+    },
+    "refreshSession": {
+      "description": "Accepts a `refresh_token` in the JSON request body, verifies its SHA-256 hash against active unrevoked tokens in PostgreSQL, enforces the hard 1-hour TTL for demo users (`is_demo = true`), immediately revokes the used refresh token, and issues a new `access_token` and rotated `refresh_token`.",
+      "parameters": {}
+    },
+    "registerUser": {
+      "description": "Registers a new non-demo user (`is_demo = false`) after normalizing email (trimmed and lowercased), checking email uniqueness, validating password complexity (8–128 characters), and hashing the password with Argon2id. Does not issue session tokens; client must subsequently call `/api/v1/auth/login`.",
+      "parameters": {}
+    },
+    "runMaintenanceSweep": {
+      "description": "Internal maintenance endpoint invoked periodically by Google Cloud Scheduler (OIDC Bearer token verified against `CLOUD_TASKS_OIDC_AUDIENCE` and `CLOUD_TASKS_SERVICE_ACCOUNT_EMAIL`). Recovers stranded `AuditJob` and `TransactionBatchEvaluation` records, prunes expired demo users (cascading their rows), prunes terminal standard-account (`is_demo = false`) audit jobs and batch evaluations by age (`30` days), per-account cap (`25`), and global cap (`200`), prunes stale `RefreshToken` records, and sweeps expired local storage files in `ENV=local`.",
+      "parameters": {}
+    }
+  },
+  "schemas": {
+    "AnomalyResponse": {
+      "anomaly_type": {
+        "description": "Finding class, one of the 7 the engine detects."
+      },
+      "audit_job_id": {
+        "description": "Audit job the finding belongs to."
+      },
+      "column_name": {
+        "description": "Sanitized column name. Null when the finding is about a whole row (`DUPLICATE_EXACT`)."
+      },
+      "created_at": {
+        "description": "UTC timestamp when the finding was recorded."
+      },
+      "details": {
+        "description": "Figures behind the finding. The keys depend on `anomaly_type`, for example `chi_square`, `iqr_upper` or `duplicate_row_indices`."
+      },
+      "expected_or_threshold": {
+        "description": "What the value was compared with: a limit, a critical value or the first row that had the same content."
+      },
+      "id": {
+        "description": "Unique identifier of the finding."
+      },
+      "observed_value": {
+        "description": "What was found: the cell's value, the repeated key or a statistic (formula-neutralized)."
+      },
+      "row_index": {
+        "description": "Data row of the finding, counted from 1 without the header. Null for findings about a whole column or a header."
+      },
+      "severity": {
+        "description": "Severity: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`."
+      }
+    },
+    "AuditExportSignedUrlResponse": {
+      "download_url": {
+        "description": "Time-limited (60-second expiration) Google Cloud Storage Signed URL v4 (`GET`) with attachment disposition."
+      },
+      "expires_at": {
+        "description": "ISO-8601 UTC expiration timestamp of the signed URL."
+      },
+      "filename": {
+        "description": "Sanitized attachment filename for the exported `.xlsx` workbook.",
+        "example": "Q3_2026_Accounts_Payable_Ledger_audit_report.xlsx"
+      }
+    },
+    "AuditJobListResponse": {
+      "items": {
+        "description": "Audit jobs visible to the user, newest first."
+      },
+      "total": {
+        "description": "Number of audit jobs in `items`."
+      }
+    },
+    "AuditJobResponse": {
+      "anomaly_count": {
+        "description": "Total number of anomalies detected across the dataset."
+      },
+      "column_count": {
+        "description": "Total columns parsed (populated when COMPLETED)."
+      },
+      "completed_at": {
+        "description": "UTC timestamp when processing finished (COMPLETED or FAILED)."
+      },
+      "created_at": {
+        "description": "UTC timestamp when the audit job was created."
+      },
+      "error_message": {
+        "description": "User-safe diagnostic failure message when status is FAILED."
+      },
+      "file_format": {
+        "description": "Validated spreadsheet file format."
+      },
+      "file_size_bytes": {
+        "description": "File size in bytes."
+      },
+      "filename": {
+        "description": "Sanitized display filename."
+      },
+      "id": {
+        "description": "Unique identifier for the audit job."
+      },
+      "is_sample": {
+        "description": "True if this is a preloaded read-only sample job visible to demo sessions."
+      },
+      "row_count": {
+        "description": "Total data rows parsed (populated when COMPLETED)."
+      },
+      "status": {
+        "description": "Current lifecycle state of the audit job."
+      },
+      "updated_at": {
+        "description": "UTC timestamp when the audit job was last updated."
+      },
+      "user_id": {
+        "description": "Owning user UUID (null for shared preloaded demo sample jobs)."
+      }
+    },
+    "AuditMetadataSummary": {
+      "anomaly_counts_by_severity": {
+        "description": "Exact number of findings of each severity, zeros included."
+      },
+      "anomaly_counts_by_type": {
+        "description": "Exact number of findings of each `anomaly_type`, zeros included."
+      },
+      "benford_analyses": {
+        "description": "Benford's Law result for each `NUMERIC` column."
+      },
+      "columns": {
+        "description": "Profile of each column, in file order."
+      },
+      "key_columns_used": {
+        "description": "Columns compared to find partial duplicates: the ones requested on upload, or the identifier columns the engine inferred. Empty when there are none."
+      },
+      "persisted_anomaly_count": {
+        "description": "Number of findings stored and available for paging (at most 1,000, the most severe first)."
+      },
+      "sanitized_headers": {
+        "description": "Column names after cleaning, in file order."
+      },
+      "sheet_name": {
+        "description": "Name of the audited worksheet. Null for CSV files."
+      },
+      "total_detected_anomalies": {
+        "description": "Exact number of findings in the whole file."
+      }
+    },
+    "AuditReportResponse": {
+      "anomalies": {
+        "description": "One page of stored findings that match the filters, the most severe first."
+      },
+      "job": {
+        "description": "The audit job this report belongs to."
+      },
+      "limit": {
+        "description": "Page size used."
+      },
+      "metadata_summary": {
+        "description": "Column profiles, Benford results and exact totals for the whole file. Null until the audit is `COMPLETED`."
+      },
+      "offset": {
+        "description": "Number of matching findings skipped before this page."
+      },
+      "total_anomalies": {
+        "description": "Number of stored findings that match the filters, on all pages. The exact total of the file is `metadata_summary.total_detected_anomalies`."
+      }
+    },
+    "BenfordColumnAnalysis": {
+      "chi_square": {
+        "description": "Chi-square statistic of the observed digits against Benford's Law. Null when not eligible."
+      },
+      "column_name": {
+        "description": "Sanitized name of the analyzed column."
+      },
+      "conforms": {
+        "description": "True when `chi_square` does not exceed `critical_value`. Null when not eligible."
+      },
+      "critical_value": {
+        "description": "Chi-square value above which the column is flagged (5% significance, 8 degrees of freedom)."
+      },
+      "digit_distribution": {
+        "description": "Observed and expected counts for the digits 1 to 9, in order."
+      },
+      "eligible": {
+        "description": "False when the test does not apply: fewer than 30 positive values, or a column of identifiers, dates or sequential numbers."
+      },
+      "p_value": {
+        "description": "Probability of a deviation at least this large if the column follows Benford's Law. Null when not eligible."
+      },
+      "sample_size": {
+        "description": "Number of positive values in the column."
+      },
+      "status": {
+        "description": "`CONFORMS`, `VIOLATION`, or `INSUFFICIENT_SAMPLE_SIZE` for every column that is not eligible."
+      }
+    },
+    "BenfordDigitStat": {
+      "digit": {
+        "description": "Leading digit, 1 to 9."
+      },
+      "expected_count": {
+        "description": "`expected_ratio` multiplied by the sample size."
+      },
+      "expected_ratio": {
+        "description": "Share that Benford's Law predicts for this digit: `log10(1 + 1/digit)`."
+      },
+      "observed_count": {
+        "description": "Number of values that start with this digit."
+      },
+      "observed_ratio": {
+        "description": "`observed_count` divided by the sample size, from 0 to 1."
+      }
+    },
+    "Body_createAuditJob": {
+      "file": {
+        "description": "Spreadsheet file (.csv or .xlsx) up to 25 MB for standard users or 5 MB for demo sessions."
+      },
+      "key_columns": {
+        "description": "Optional comma-separated list of column names to use for partial duplicate detection."
+      }
+    },
+    "ColumnProfile": {
+      "inferred_type": {
+        "description": "Type inferred from every value in the column. `EMPTY` when all values are missing."
+      },
+      "iqr": {
+        "description": "Interquartile range (`Q3 - Q1`), used by the outlier fences. Null when the column is not `NUMERIC`."
+      },
+      "mad": {
+        "description": "Median absolute deviation from the median, used by the Modified Z-score. Null when the column is not `NUMERIC`."
+      },
+      "max_value": {
+        "description": "Largest value. Null when the column is not `NUMERIC`."
+      },
+      "mean": {
+        "description": "Arithmetic mean. Null when the column is not `NUMERIC`."
+      },
+      "median": {
+        "description": "Median. Null when the column is not `NUMERIC`."
+      },
+      "min_value": {
+        "description": "Smallest value. Null when the column is not `NUMERIC`."
+      },
+      "missing_count": {
+        "description": "Number of empty cells and missing-value markers such as `N/A`."
+      },
+      "missing_ratio": {
+        "description": "`missing_count` divided by the number of data rows, from 0 to 1."
+      },
+      "name": {
+        "description": "Sanitized, deduplicated column identifier."
+      },
+      "non_null_count": {
+        "description": "Number of cells with a value."
+      },
+      "raw_name": {
+        "description": "Original header text before sanitization."
+      },
+      "std_dev": {
+        "description": "Sample standard deviation (`n - 1`). Null when the column is not `NUMERIC` or has a single value."
+      },
+      "unique_count": {
+        "description": "Number of distinct values, missing ones excluded."
+      }
+    },
+    "ErrorResponse": {
+      "detail": {
+        "description": "Human-readable error message safe for client display.",
+        "example": "Invalid email or password."
+      },
+      "error_code": {
+        "description": "Machine-readable error identifier.",
+        "example": "AUTH_INVALID_CREDENTIALS"
+      }
+    },
+    "ExecutiveKeyPattern": {
+      "affected_columns": {
+        "description": "Sanitized names of the columns involved."
+      },
+      "anomaly_count": {
+        "description": "Exact number of findings of this class, computed by the engine."
+      },
+      "anomaly_type": {
+        "description": "Finding class the pattern is about."
+      },
+      "financial_risk_impact": {
+        "description": "Possible financial or compliance consequence."
+      },
+      "headline": {
+        "description": "One-line summary of the pattern."
+      },
+      "narrative": {
+        "description": "What was found and why it matters."
+      },
+      "severity": {
+        "description": "Severity of the pattern: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`."
+      }
+    },
+    "ExecutiveRemediationAction": {
+      "action": {
+        "description": "Recommended step."
+      },
+      "control_area": {
+        "description": "Internal control the action strengthens, for example accounts payable approval."
+      },
+      "priority": {
+        "description": "When to act: `IMMEDIATE`, `SHORT_TERM` or `MEDIUM_TERM`."
+      }
+    },
+    "ExecutiveReportResponse": {
+      "executive_summary": {
+        "description": "Summary of the findings for a non-technical reader."
+      },
+      "exposure_column": {
+        "description": "First monetary column of the file, used for the exposure. Null when there is none."
+      },
+      "exposure_currency": {
+        "description": "Currency inferred from the name of `exposure_column` (`USD` when it names none)."
+      },
+      "generated_at": {
+        "description": "UTC timestamp when the report was generated."
+      },
+      "is_fallback": {
+        "description": "True when the rules engine wrote the report instead of Vertex AI."
+      },
+      "job_id": {
+        "description": "Audit job the report is about."
+      },
+      "key_patterns": {
+        "description": "Main risk patterns found."
+      },
+      "model_name": {
+        "description": "What wrote the report: a Vertex AI model name, or `deterministic-fallback-v1`."
+      },
+      "priority_remediation_actions": {
+        "description": "Recommended actions."
+      },
+      "severity_breakdown": {
+        "description": "Exact number of findings of each severity."
+      },
+      "total_anomalies": {
+        "description": "Exact number of findings in the whole file."
+      },
+      "total_calculated_financial_exposure": {
+        "description": "Sum of the absolute values of the stored outliers in `exposure_column`, each row counted once, rounded to 2 decimal places. Computed by the engine, never by the model."
+      }
+    },
+    "ExecutiveSeverityBreakdown": {
+      "CRITICAL": {
+        "description": "Number of `CRITICAL` findings in the whole file."
+      },
+      "HIGH": {
+        "description": "Number of `HIGH` findings in the whole file."
+      },
+      "LOW": {
+        "description": "Number of `LOW` findings in the whole file."
+      },
+      "MEDIUM": {
+        "description": "Number of `MEDIUM` findings in the whole file."
+      }
+    },
+    "FlaggedTransactionAnomalyResponse": {
+      "amount": {
+        "description": "Amount of the transaction, as submitted."
+      },
+      "anomaly_category": {
+        "description": "Main reason the transaction was flagged."
+      },
+      "audit_flags": {
+        "description": "Short codes for the checks that flagged the transaction, for example `ROUND_AMOUNT_ABOVE_TWICE_MEDIAN`."
+      },
+      "batch_evaluation_id": {
+        "description": "Batch evaluation the transaction belongs to."
+      },
+      "confidence_score": {
+        "description": "Clamped quantitative confidence score in `[0.0, 1.0]`."
+      },
+      "counterparty": {
+        "description": "Counterparty, vendor or merchant name (formula-neutralized)."
+      },
+      "created_at": {
+        "description": "UTC timestamp when the finding was recorded."
+      },
+      "explanation": {
+        "description": "Why the transaction was flagged and what to verify."
+      },
+      "id": {
+        "description": "Unique identifier of the flagged transaction."
+      },
+      "row_index": {
+        "description": "Position of the transaction in the submitted list, counted from 1."
+      },
+      "severity": {
+        "description": "Severity: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`."
+      },
+      "transaction_id": {
+        "description": "Transaction identifier sent by the caller (formula-neutralized)."
+      },
+      "transaction_timestamp": {
+        "description": "Transaction date or timestamp (formula-neutralized)."
+      }
+    },
+    "HealthResponse": {
+      "environment": {
+        "description": "Active runtime environment."
+      },
+      "service": {
+        "description": "Service identifier."
+      },
+      "status": {
+        "description": "Readiness health indicator."
+      },
+      "version": {
+        "description": "Deployed application version."
+      }
+    },
+    "LogoutRequest": {
+      "refresh_token": {
+        "description": "Active refresh token to revoke."
+      }
+    },
+    "MaintenanceSweepResponse": {
+      "deleted_audit_jobs": {
+        "description": "Number of terminal standard-account audit jobs pruned by age, per-account cap, or global cap (cascading their anomalies)."
+      },
+      "deleted_batch_evaluations": {
+        "description": "Number of terminal standard-account transaction batch evaluations pruned by age, per-account cap, or global cap (cascading their flagged anomalies)."
+      },
+      "deleted_demo_users": {
+        "description": "Number of expired demo users deleted (cascading their child records)."
+      },
+      "deleted_local_files": {
+        "description": "Number of expired local storage or staging files removed (`0` in GCS mode)."
+      },
+      "deleted_refresh_tokens": {
+        "description": "Number of expired or revoked refresh tokens pruned."
+      },
+      "executed_at": {
+        "description": "UTC timestamp when the maintenance sweep finished."
+      },
+      "recovered_audit_jobs": {
+        "description": "Number of stranded PENDING/PROCESSING audit jobs marked FAILED."
+      },
+      "recovered_batch_evaluations": {
+        "description": "Number of stranded QUEUED/RUNNING batch evaluations marked FAILED."
+      }
+    },
+    "MessageResponse": {
+      "message": {
+        "description": "Short confirmation of what was done.",
+        "example": "Session terminated successfully."
+      }
+    },
+    "RefreshRequest": {
+      "refresh_token": {
+        "description": "Active, unrevoked opaque refresh token previously issued by `/login`, `/demo`, or `/refresh`."
+      }
+    },
+    "TokenResponse": {
+      "access_token": {
+        "description": "Short-lived signed JWT access token (15 minutes validity) containing `sub`, `email`, and `is_demo` claims."
+      },
+      "expires_in": {
+        "description": "Access token lifetime in seconds (e.g., 900 for 15 minutes).",
+        "example": 900
+      },
+      "refresh_token": {
+        "description": "Opaque revocable refresh token (7 days for standard users; capped at 1 hour from user creation for demo users)."
+      },
+      "token_type": {
+        "description": "Token authorization scheme."
+      },
+      "user": {
+        "description": "Profile of the user the tokens belong to."
+      }
+    },
+    "TransactionBatchCreateRequest": {
+      "batch_name": {
+        "description": "Display name for the submitted financial transaction batch.",
+        "example": "Q4_2026_Wire_Disbursements_Batch"
+      },
+      "currency": {
+        "description": "ISO 4217 uppercase currency code for the batch.",
+        "example": "USD"
+      },
+      "sync": {
+        "description": "When `true` (default), evaluates the batch immediately and returns `201 Created`. When `false`, persists the batch as `QUEUED`, dispatches background evaluation via Cloud Tasks (or local BackgroundTasks), and returns `202 Accepted`."
+      },
+      "transactions": {
+        "description": "List of 1 to 1,000 financial transactions to evaluate for anomalies."
+      }
+    },
+    "TransactionBatchEvaluationListResponse": {
+      "items": {
+        "description": "Batch evaluations visible to the user, newest first, without their flagged transactions."
+      },
+      "total": {
+        "description": "Number of batch evaluations in `items`."
+      }
+    },
+    "TransactionBatchEvaluationResponse": {
+      "anomalies": {
+        "description": "The flagged transactions, in the order they were submitted."
+      },
+      "anomaly_count": {
+        "description": "Number of flagged transactions."
+      },
+      "batch_name": {
+        "description": "Display name of the batch, as submitted (formula-neutralized)."
+      },
+      "batch_risk_score": {
+        "description": "Clamped overall batch risk score in `[0.0, 100.0]`."
+      },
+      "completed_at": {
+        "description": "UTC timestamp when the evaluation finished (`COMPLETED` or `FAILED`). Null before that."
+      },
+      "created_at": {
+        "description": "UTC timestamp when the batch was submitted."
+      },
+      "currency": {
+        "description": "ISO 4217 currency code of every amount in the batch."
+      },
+      "error_message": {
+        "description": "Reason for the failure, safe to show to the user. Null unless `status` is `FAILED`."
+      },
+      "evaluation_mode": {
+        "description": "`INTELLIGENT` when Vertex AI wrote the text; `DETERMINISTIC_FALLBACK` when the rules engine did."
+      },
+      "id": {
+        "description": "Unique identifier of the batch evaluation."
+      },
+      "is_fallback": {
+        "description": "True when `evaluation_mode` is `DETERMINISTIC_FALLBACK`."
+      },
+      "is_sample": {
+        "description": "True for a preloaded read-only sample batch, visible to demo sessions."
+      },
+      "model_name": {
+        "description": "What wrote the text: a Vertex AI model name, or `deterministic-fallback-v1`."
+      },
+      "risk_tier": {
+        "description": "Tier of `batch_risk_score`: `LOW` below 20, `MODERATE` from 20, `ELEVATED` from 50, `CRITICAL` from 75."
+      },
+      "status": {
+        "description": "Lifecycle state: `QUEUED`, `RUNNING`, `COMPLETED` or `FAILED`."
+      },
+      "summary_narrative": {
+        "description": "Plain-English assessment of the batch's risk and main findings."
+      },
+      "total_anomalous_exposure": {
+        "description": "Sum of the absolute amounts of the flagged transactions, rounded to 2 decimal places."
+      },
+      "total_monetary_volume": {
+        "description": "Sum of the absolute amounts of all transactions, rounded to 2 decimal places."
+      },
+      "total_transactions": {
+        "description": "Number of transactions in the batch (1 to 1,000)."
+      },
+      "updated_at": {
+        "description": "UTC timestamp when the batch was last updated."
+      },
+      "user_id": {
+        "description": "Owner of the batch. Null for the shared demo samples."
+      }
+    },
+    "TransactionBatchEvaluationSummaryResponse": {
+      "anomaly_count": {
+        "description": "Number of flagged transactions."
+      },
+      "batch_name": {
+        "description": "Display name of the batch, as submitted (formula-neutralized)."
+      },
+      "batch_risk_score": {
+        "description": "Clamped overall batch risk score in `[0.0, 100.0]`."
+      },
+      "completed_at": {
+        "description": "UTC timestamp when the evaluation finished (`COMPLETED` or `FAILED`). Null before that."
+      },
+      "created_at": {
+        "description": "UTC timestamp when the batch was submitted."
+      },
+      "currency": {
+        "description": "ISO 4217 currency code of every amount in the batch."
+      },
+      "error_message": {
+        "description": "Reason for the failure, safe to show to the user. Null unless `status` is `FAILED`."
+      },
+      "evaluation_mode": {
+        "description": "`INTELLIGENT` when Vertex AI wrote the text; `DETERMINISTIC_FALLBACK` when the rules engine did."
+      },
+      "id": {
+        "description": "Unique identifier of the batch evaluation."
+      },
+      "is_fallback": {
+        "description": "True when `evaluation_mode` is `DETERMINISTIC_FALLBACK`."
+      },
+      "is_sample": {
+        "description": "True for a preloaded read-only sample batch, visible to demo sessions."
+      },
+      "model_name": {
+        "description": "What wrote the text: a Vertex AI model name, or `deterministic-fallback-v1`."
+      },
+      "risk_tier": {
+        "description": "Tier of `batch_risk_score`: `LOW` below 20, `MODERATE` from 20, `ELEVATED` from 50, `CRITICAL` from 75."
+      },
+      "status": {
+        "description": "Lifecycle state: `QUEUED`, `RUNNING`, `COMPLETED` or `FAILED`."
+      },
+      "summary_narrative": {
+        "description": "Plain-English assessment of the batch's risk and main findings."
+      },
+      "total_anomalous_exposure": {
+        "description": "Sum of the absolute amounts of the flagged transactions, rounded to 2 decimal places."
+      },
+      "total_monetary_volume": {
+        "description": "Sum of the absolute amounts of all transactions, rounded to 2 decimal places."
+      },
+      "total_transactions": {
+        "description": "Number of transactions in the batch (1 to 1,000)."
+      },
+      "updated_at": {
+        "description": "UTC timestamp when the batch was last updated."
+      },
+      "user_id": {
+        "description": "Owner of the batch. Null for the shared demo samples."
+      }
+    },
+    "TransactionItemInput": {
+      "amount": {
+        "description": "Monetary transaction amount (positive or negative finite number).",
+        "example": 48500.0
+      },
+      "category": {
+        "description": "Optional general ledger or expense category.",
+        "example": "Professional Services"
+      },
+      "counterparty": {
+        "description": "Counterparty, vendor, or merchant name (trimmed and formula-neutralized).",
+        "example": "Apex Global Consulting LLC"
+      },
+      "description": {
+        "description": "Optional transaction memo or description.",
+        "example": "Urgent wire override for Q4 advisory retainer"
+      },
+      "timestamp": {
+        "description": "Transaction date or ISO-8601 timestamp string.",
+        "example": "2026-10-15T14:22:00Z"
+      },
+      "transaction_id": {
+        "description": "Caller-assigned transaction identifier (trimmed and formula-neutralized).",
+        "example": "TXN-2026-0042"
+      }
+    },
+    "UserLoginRequest": {
+      "email": {
+        "description": "Registered user email address (trimmed and lowercased; uses lenient syntactic validation so reserved domains such as `.local` reach credential verification and yield 401 AUTH_INVALID_CREDENTIALS).",
+        "example": "analyst@quantis.io"
+      },
+      "password": {
+        "description": "User plaintext password.",
+        "example": "StrongAuditPass2026!"
+      }
+    },
+    "UserRegisterRequest": {
+      "email": {
+        "description": "User email address (automatically trimmed and lowercased).",
+        "example": "analyst@quantis.io"
+      },
+      "password": {
+        "description": "Strong plaintext password (8 to 128 characters, containing at least one letter and one digit); hashed with Argon2id before storage.",
+        "example": "StrongAuditPass2026!"
+      }
+    },
+    "UserResponse": {
+      "created_at": {
+        "description": "UTC timestamp when the user was created."
+      },
+      "email": {
+        "description": "Normalized user email address (standard RFC 5322 address or `demo-<uuid>@demo.quantis.local` reserved `.local` domain for demo sessions).",
+        "example": "analyst@quantis.io"
+      },
+      "id": {
+        "description": "Unique identifier for the user.",
+        "example": "550e8400-e29b-41d4-a716-446655440000"
+      },
+      "is_demo": {
+        "description": "True if this is a temporary 1-Click Recruiter Demo account; false otherwise.",
+        "example": false
+      },
+      "updated_at": {
+        "description": "UTC timestamp when the user was last updated."
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Service health, readiness, and post-deployment smoke verification endpoints.",
+      "name": "system"
+    },
+    {
+      "description": "User registration, JWT authentication, refresh rotation, logout, and 1-Click Recruiter Demo sessions.",
+      "name": "auth"
+    },
+    {
+      "description": "Tiered spreadsheet ingestion, asynchronous statistical auditing, status polling, tenant-isolated audit reports, Vertex AI executive synthesis, and highlighted Excel exports.",
+      "name": "audits"
+    },
+    {
+      "description": "Intelligent financial transaction batch risk scoring, anomaly detection, and tenant-isolated batch evaluation retrieval.",
+      "name": "batches"
+    },
+    {
+      "description": "Internal OIDC-authenticated Google Cloud Tasks worker endpoints for asynchronous audit job and transaction batch execution.",
+      "name": "tasks"
+    },
+    {
+      "description": "Internal OIDC-authenticated Google Cloud Scheduler maintenance endpoints for stranded job recovery and database/storage lifecycle sweeps.",
+      "name": "maintenance"
+    }
+  ]
+}

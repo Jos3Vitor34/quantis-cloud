@@ -14,6 +14,7 @@ from app.core.body_guard import BodyRule, LargeBodies, RequestBodyGuard, SizeLim
 from app.core.config import Settings, get_settings
 from app.core.database import get_engine
 from app.core.exceptions import AppError, ErrorCode
+from app.core.openapi_docs import describe_api
 from app.core.rate_limit import (
     AUDIT_EXPORT_RATE_LIMIT_WINDOW_SECONDS,
     AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS,
@@ -288,6 +289,7 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(api_router)
+    describe_api(app)
     return app
 
 
