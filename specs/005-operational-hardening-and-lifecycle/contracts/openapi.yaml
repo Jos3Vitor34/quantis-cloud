@@ -210,9 +210,12 @@ paths:
       summary: Rotate session credentials using a valid refresh token
       description: >-
         Accepts a `refresh_token` in the JSON request body, verifies its SHA-256 hash
-        against active unrevoked tokens in PostgreSQL, enforces the hard 1-hour TTL
-        for demo users (`is_demo = true`), immediately revokes the used refresh token,
-        and issues a new `access_token` and rotated `refresh_token`.
+        against active unrevoked tokens in PostgreSQL, enforces both the hard 1-hour
+        TTL for demo users (`is_demo = true`) and the immutable absolute session
+        lifetime (30 days default) for standard users, immediately revokes the used
+        refresh token, and issues a new `access_token` and rotated `refresh_token`
+        in the same token family. Replaying an already-revoked refresh token revokes
+        all active tokens in its family and returns `401 AUTH_TOKEN_REVOKED`.
       operationId: refreshSession
       requestBody:
         required: true
