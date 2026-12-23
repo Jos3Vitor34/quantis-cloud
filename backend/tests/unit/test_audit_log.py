@@ -83,7 +83,8 @@ def test_the_app_writes_security_events_as_bare_json_exactly_once() -> None:
     create_app()
 
     logger = logging.getLogger("app.security")
-    streams = [h for h in logger.handlers if isinstance(h, logging.StreamHandler)]
+    # The exact type: pytest adds its own subclasses to a logger that does not propagate.
+    streams = [h for h in logger.handlers if type(h) is logging.StreamHandler]
     assert len(streams) == 1
     # Through the `app` logger too, each event would be written twice, once with a text prefix.
     assert logger.propagate is False

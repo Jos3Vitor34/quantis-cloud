@@ -804,11 +804,10 @@ def network(index: int) -> dict[str, str]:
 def counted_work(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     """Every SQL statement sent and every password verified inside the block."""
     work: list[str] = []
-    verify = auth_service.verify_password
 
     def counting_verify(password: str, hashed_password: str) -> bool:
         work.append("argon2id")
-        return verify(password, hashed_password)
+        return verify_password(password, hashed_password)
 
     def on_statement(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
         work.append(statement)

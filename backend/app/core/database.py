@@ -13,7 +13,12 @@ from app.core.config import get_settings
 
 @lru_cache
 def get_engine() -> AsyncEngine:
-    return create_async_engine(get_settings().DATABASE_URL, pool_pre_ping=True)
+    return create_async_engine(
+        get_settings().DATABASE_URL,
+        pool_pre_ping=True,
+        # Errors end up in the logs: without this they quote e-mails, hashes and ledger values.
+        hide_parameters=True,
+    )
 
 
 @lru_cache
