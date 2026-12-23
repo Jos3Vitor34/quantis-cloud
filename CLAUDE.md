@@ -59,7 +59,7 @@ Load run (`backend/`, ~3 min, only Docker and Python): `docker build -t quantis-
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
 ## 6. Current State (2026-12-23)
-Features 001–006 and all the work after them are merged, signed off by `agy` and in production, and the repository is public. Feature 007 is on `feat/007-auth-rate-limit-and-audit-logging`, waiting for `agy`'s sign-off; its log metrics and alerts (`monitoring.md`) are created by hand after the deployment.
+Features 001–006 and all the work after them are merged, signed off by `agy` and in production, and the repository is public. Feature 007 is approved by `agy`; its log metrics and alerts (`specs/007-*/monitoring.md`) are created by hand after its deployment.
 
 | Work | Design docs | Key modules |
 | :--- | :--- | :--- |
