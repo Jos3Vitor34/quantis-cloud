@@ -3,7 +3,7 @@
 The contract is the only place where descriptions are written. `scripts/sync_openapi_docs.py`
 copies them to `app/openapi_docs.json`, because the production image does not hold `specs/`, and
 the app adds them to the document FastAPI generates. The structure is compared elsewhere
-(test_operational_hardening_openapi.py).
+(test_session_security_openapi.py).
 """
 
 from pathlib import Path

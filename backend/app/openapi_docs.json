@@ -1,8 +1,14 @@
 {
   "info": {
-    "description": "Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing and AI financial reports. Feature 001 defines Authentication, Users & 1-Click Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the Deterministic Statistical Auditing Engine. Feature 003 defines Vertex AI Executive Financial Reporting, Highlighted Excel Export & Production Cloud Task Integration. Feature 004 defines Automated Quality & Cloud Delivery, Service Health Readiness & Intelligent Financial Transaction Batch Anomaly Detection. Feature 005 defines Operational Hardening, Serverless Lifecycle Maintenance, Signed-URL JSON Export Delivery & Migration Safety. Feature 007 hardens rate limiting with IPv6 /64 network grouping, per-account failed-login throttling, and structured zero-PII security audit logging."
+    "description": "Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing and AI financial reports. Feature 001 defines Authentication, Users & 1-Click Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the Deterministic Statistical Auditing Engine. Feature 003 defines Vertex AI Executive Financial Reporting, Highlighted Excel Export & Production Cloud Task Integration. Feature 004 defines Automated Quality & Cloud Delivery, Service Health Readiness & Intelligent Financial Transaction Batch Anomaly Detection. Feature 005 defines Operational Hardening, Serverless Lifecycle Maintenance, Signed-URL JSON Export Delivery & Migration Safety. Feature 007 hardens rate limiting with IPv6 /64 network grouping, per-account failed-login throttling, and structured zero-PII security audit logging. Feature 008 adds password rotation, global session revocation (\"sign out of all devices\"), absolute maximum session lifetimes, and refresh-token family replay revocation."
   },
   "operations": {
+    "changePassword": {
+      "parameters": {},
+      "prose": {
+        "description": "Verifies the caller's `current_password` against their stored Argon2id hash, validates that `new_password` meets complexity rules (8–128 characters, at least one letter and one digit) and differs from `current_password`, updates the password hash, atomically increments `token_version`, revokes all prior refresh tokens across every device, resets the account's failed-login counter, and returns a fresh `TokenResponse` so the current device remains signed in. Forbidden for demo accounts (`is_demo = true`). Rate-limited per client network (5 requests/hour/IPv4 or IPv6 `/64`)."
+      }
+    },
     "createAuditJob": {
       "parameters": {},
       "prose": {
@@ -136,6 +142,12 @@
         "description": "Verifies normalized email and password against stored Argon2id hash for non-demo accounts (`is_demo = false`). Issues a short-lived JWT `access_token` (15 minutes default) and a single-use revocable `refresh_token` (7 days validity) in the JSON response payload. Rate-limited both per client network (IPv4 address or IPv6 `/64` prefix) and per target account on failed sign-in attempts."
       }
     },
+    "logoutAllSessions": {
+      "parameters": {},
+      "prose": {
+        "description": "Atomically increments the user's `token_version` (immediately invalidating all active access JWTs across every device) and revokes every unrevoked refresh token belonging to the authenticated user. Intentionally not rate-limited so emergency account recovery can never be blocked."
+      }
+    },
     "logoutSession": {
       "parameters": {},
       "prose": {
@@ -145,7 +157,7 @@
     "refreshSession": {
       "parameters": {},
       "prose": {
-        "description": "Accepts a `refresh_token` in the JSON request body, verifies its SHA-256 hash against active unrevoked tokens in PostgreSQL, enforces the hard 1-hour TTL for demo users (`is_demo = true`), immediately revokes the used refresh token, and issues a new `access_token` and rotated `refresh_token`."
+        "description": "Accepts a `refresh_token` in the JSON request body, verifies its SHA-256 hash against active unrevoked tokens in PostgreSQL, enforces both the hard 1-hour TTL for demo users (`is_demo = true`) and the immutable absolute session lifetime (30 days default) for standard users, immediately revokes the used refresh token, and issues a new `access_token` and rotated `refresh_token` in the same token family. Replaying an already-revoked refresh token revokes all active tokens in its family and returns `401 AUTH_TOKEN_REVOKED`."
       }
     },
     "registerUser": {
@@ -359,6 +371,16 @@
       },
       "key_columns": {
         "description": "Optional comma-separated list of column names to use for partial duplicate detection."
+      }
+    },
+    "ChangePasswordRequest": {
+      "current_password": {
+        "description": "Current plaintext password used to verify account ownership before rotation.",
+        "example": "StrongAuditPass2026!"
+      },
+      "new_password": {
+        "description": "New strong plaintext password (8 to 128 characters, containing at least one letter and one digit, distinct from `current_password`).",
+        "example": "RotatedAuditPass2026!"
       }
     },
     "ColumnProfile": {

@@ -5,6 +5,12 @@ from typing import Any
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
 # Documentation-only keys: FastAPI/Pydantic and the hand-written spec word these differently.
 PROSE_KEYS = frozenset({"title", "description", "example", "examples"})
+# What feature 008 added to the canonical spec. The copies of earlier features do not have it.
+FEATURE_008_OPERATIONS = frozenset(
+    {("/api/v1/auth/logout-all", "post"), ("/api/v1/auth/change-password", "post")}
+)
+FEATURE_008_SCHEMAS = frozenset({"ChangePasswordRequest"})
+FEATURE_008_ERROR_CODES = frozenset({"AUTH_DEMO_FORBIDDEN"})
 
 
 def generated_spec() -> dict[str, Any]:
@@ -42,6 +48,15 @@ def referenced_schemas(node: Any, components: dict[str, Any], found: set[str]) -
 def error_code_enum(spec: dict[str, Any]) -> list[str]:
     error_code = spec["components"]["schemas"]["ErrorResponse"]["properties"]["error_code"]
     return list(error_code["enum"])
+
+
+def without_error_code_enum(error_response: dict[str, Any]) -> dict[str, Any]:
+    """`ErrorResponse` with every rule but the list of codes, which grows with each feature."""
+    properties = dict(error_response["properties"])
+    properties["error_code"] = {
+        key: value for key, value in properties["error_code"].items() if key != "enum"
+    }
+    return {**error_response, "properties": properties}
 
 
 def normalize_schema(node: Any, components: dict[str, Any]) -> Any:

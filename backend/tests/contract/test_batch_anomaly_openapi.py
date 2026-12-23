@@ -15,8 +15,8 @@ runs with `VERTEX_AI_ENABLED=false`, so every evaluation is the deterministic on
 
 Feature 005 (T019) grew the canonical spec past the feature 004 copy: the maintenance sweep, two
 schemas, and a JSON `200` that supersedes the export's `307`. The feature 004 copy is therefore
-checked as the canonical spec before feature 005, and byte-identity with the canonical spec now
-lives in `test_operational_hardening_openapi.py`.
+checked as the canonical spec before features 005 and 008, and byte-identity with the canonical
+spec now lives in `test_session_security_openapi.py`.
 """
 
 import uuid
@@ -36,10 +36,14 @@ from app.core import database
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from tests.contract.openapi_helpers import (
+    FEATURE_008_ERROR_CODES,
+    FEATURE_008_OPERATIONS,
+    FEATURE_008_SCHEMAS,
     error_code_enum,
     generated_spec,
     normalize_schema,
     operations,
+    without_error_code_enum,
 )
 from tests.utils import build_app
 
@@ -637,7 +641,9 @@ EXPORT_PATH = "/api/v1/audits/{job_id}/export"
 
 
 def test_the_feature_004_contract_declares_the_canonical_operations_before_feature_005() -> None:
-    assert set(operations(CONTRACT_004)) == set(SPEC_OPERATIONS) - FEATURE_005_OPERATIONS
+    later = FEATURE_005_OPERATIONS | FEATURE_008_OPERATIONS
+
+    assert set(operations(CONTRACT_004)) == set(SPEC_OPERATIONS) - later
 
 
 def test_the_feature_004_contract_paths_equal_the_canonical_ones_but_the_superseded_export() -> (
@@ -663,13 +669,18 @@ def test_the_feature_004_contract_schemas_equal_the_canonical_ones_before_featur
     canonical = SPEC["components"]["schemas"]
     schemas = CONTRACT_004["components"]["schemas"]
 
-    assert set(schemas) == set(canonical) - FEATURE_005_SCHEMAS
+    assert set(schemas) == set(canonical) - FEATURE_005_SCHEMAS - FEATURE_008_SCHEMAS
     for name, schema in schemas.items():
-        assert schema == canonical[name], name
+        if name == "ErrorResponse":
+            assert without_error_code_enum(schema) == without_error_code_enum(canonical[name])
+        else:
+            assert schema == canonical[name], name
 
 
 def test_the_feature_004_contract_shares_the_canonical_error_codes_and_security() -> None:
-    assert error_code_enum(CONTRACT_004) == error_code_enum(SPEC)
+    assert error_code_enum(CONTRACT_004) == [
+        code for code in error_code_enum(SPEC) if code not in FEATURE_008_ERROR_CODES
+    ]
     assert CONTRACT_004["components"]["securitySchemes"] == SPEC["components"]["securitySchemes"]
     assert (CONTRACT_004["openapi"], CONTRACT_004["info"]["version"]) == (
         SPEC["openapi"],

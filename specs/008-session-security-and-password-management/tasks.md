@@ -53,11 +53,11 @@
 
 ## Phase 4: OpenAPI Contract Parity & Documentation Sync (`US3`, `US4`)
 
-- [ ] T012 [US3/US4] Create `backend/tests/contract/test_session_security_openapi.py` verifying:
+- [x] T012 [US3/US4] Create `backend/tests/contract/test_session_security_openapi.py` verifying:
   - `specs/008-session-security-and-password-management/contracts/openapi.yaml` is byte-identical to `specs/openapi.yaml`.
   - Canonical spec and generated `/openapi.json` declare exactly 21 operations and 19 `ErrorCode` values in order, structurally matching every operation, schema, and security scheme.
   - Live conformance of `POST /api/v1/auth/logout-all` (`200`, `401`) and `POST /api/v1/auth/change-password` (`200`, `401`, `403`, `422`, `429`).
-- [ ] T013 [US3/US4] Narrow `backend/tests/contract/test_operational_hardening_openapi.py` (to Feature 005's 19-operation / 18-error-code subset against `specs/openapi.yaml`) and `backend/tests/contract/test_auth_openapi.py` (to Feature 001's 6 `/auth/*` operations as a subset of generated `/auth/*`), then run `python -m scripts.sync_openapi_docs` from `backend/` so `backend/app/openapi_docs.json` and `tests/contract/test_openapi_docs.py` pass.
+- [x] T013 [US3/US4] Narrow `backend/tests/contract/test_operational_hardening_openapi.py` (to Feature 005's 19-operation / 18-error-code subset against `specs/openapi.yaml`) and `backend/tests/contract/test_auth_openapi.py` (to Feature 001's 6 `/auth/*` operations as a subset of generated `/auth/*`), then run `python -m scripts.sync_openapi_docs` from `backend/` so `backend/app/openapi_docs.json` and `tests/contract/test_openapi_docs.py` pass.
 
 ---
 
