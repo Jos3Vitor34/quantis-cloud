@@ -633,6 +633,73 @@ async def test_budgets_are_per_client_ip_behind_cloud_run(
     assert other.status_code != 429
 
 
+async def test_rotating_ipv6_addresses_in_one_64_network_does_not_reset_the_login_budget(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging")
+
+    async with client_for(db_session) as client:
+        # A different account each time, so only the network's budget is at stake.
+        rotated = [
+            await attempt_login(
+                client,
+                email=f"ghost-{index}@quantis.io",
+                **{"X-Forwarded-For": f"2001:db8:abcd:12::{index:x}"},
+            )
+            for index in range(1, 51)
+        ]
+        neighbour = await attempt_login(client, **{"X-Forwarded-For": "2001:db8:abcd:13::1"})
+
+    assert [r.status_code for r in rotated] == [401] * 10 + [429] * 40
+    assert rotated[-1].json()["error_code"] == "AUTH_RATE_LIMITED"
+    assert 0 < int(rotated[-1].headers["Retry-After"]) <= 60
+    assert neighbour.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("path", "setting"),
+    [
+        pytest.param(DEMO_PATH, "DEMO_RATE_LIMIT_PER_HOUR", id="demo"),
+        pytest.param(REGISTER_PATH, "REGISTER_RATE_LIMIT_PER_HOUR", id="register"),
+        pytest.param("/api/v1/auth/refresh", "REFRESH_RATE_LIMIT_PER_HOUR", id="refresh"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("first", "same_client", "other_client"),
+    [
+        pytest.param(
+            "2001:db8:abcd:12::1", "2001:db8:abcd:12::2", "2001:db8:abcd:13::1", id="ipv6-64"
+        ),
+        pytest.param(
+            "198.51.100.1", "::ffff:198.51.100.1", "::ffff:198.51.100.2", id="ipv4-mapped"
+        ),
+    ],
+)
+async def test_the_other_auth_budgets_are_per_network_too(
+    first: str,
+    same_client: str,
+    other_client: str,
+    path: str,
+    setting: str,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configure(monkeypatch, ENV="staging", **{setting: "1"})
+    payload = {"email": EMAIL, "password": PASSWORD}
+    if path.endswith("/refresh"):
+        payload = {"refresh_token": "x" * 64}
+
+    async with client_for(db_session) as client:
+        statuses = [
+            (await client.post(path, json=payload, headers={"X-Forwarded-For": ip})).status_code
+            for ip in (first, same_client, other_client)
+        ]
+
+    assert statuses[0] != 429
+    assert statuses[1] == 429
+    assert statuses[2] != 429
+
+
 async def test_malformed_login_requests_still_spend_the_budget(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

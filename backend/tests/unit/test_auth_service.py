@@ -10,7 +10,9 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -334,6 +336,36 @@ def test_an_ipv4_mapped_ipv6_address_is_its_ipv4_address(mapped: str) -> None:
 )
 def test_ipv4_addresses_and_fallbacks_are_kept(raw: str, bucket: str) -> None:
     assert rate_limit.normalize_client_ip(raw) == bucket
+
+
+@pytest.mark.parametrize(
+    ("limiter", "guard"),
+    [
+        ("demo_rate_limiter", rate_limit.enforce_demo_rate_limit),
+        ("register_rate_limiter", rate_limit.enforce_register_rate_limit),
+        ("login_rate_limiter", rate_limit.enforce_login_rate_limit),
+        ("refresh_rate_limiter", rate_limit.enforce_refresh_rate_limit),
+        ("audit_upload_rate_limiter", rate_limit.enforce_audit_upload_rate_limit),
+        ("executive_report_rate_limiter", rate_limit.check_executive_report_rate_limit),
+        ("audit_export_rate_limiter", rate_limit.check_audit_export_rate_limit),
+        ("batch_evaluation_rate_limiter", rate_limit.enforce_batch_evaluation_rate_limit),
+    ],
+)
+def test_every_limiter_counts_a_rotating_ipv6_client_once(
+    limiter: str, guard: Callable[[Request], None]
+) -> None:
+    state = SimpleNamespace(**{limiter: make_limiter(FakeClock(), limit=2)})
+
+    def call_from(host: str) -> None:
+        scope = {"type": "http", "headers": [], "client": (host, 5000)}
+        guard(Request({**scope, "app": SimpleNamespace(state=state)}))
+
+    call_from("2001:db8:abcd:12::1")
+    call_from("2001:db8:abcd:12::2")
+    with pytest.raises(AppError) as raised:
+        call_from("2001:db8:abcd:12:ffff::3")
+    assert raised.value.status_code == 429
+    call_from("2001:db8:abcd:13::1")  # another network has its own budget
 
 
 def test_locally_the_socket_address_is_used_and_forwarded_headers_are_ignored() -> None:
