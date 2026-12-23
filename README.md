@@ -6,70 +6,46 @@
 
 **Financial anomaly detection where every number is computed, never generated.**
 
-Upload a ledger or a batch of payments. A deterministic Python engine finds the duplicates, outliers, Benford's Law deviations, split payments and spreadsheet formula injection an auditor looks for first. Gemini then writes the executive summary, and it is never trusted with a single figure.
+A Python engine audits spreadsheets and payment batches for the duplicates, outliers, split payments and hidden formulas an auditor looks for first. Gemini only writes the summary, and any reply with a figure the engine did not compute is thrown away.
 
 ### [▶ Try the live demo](https://quantis-web-1025217367368.us-central1.run.app/) · one click, no sign-up
 
 [![CI](https://github.com/Jos3Vitor34/quantis-cloud/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Jos3Vitor34/quantis-cloud/actions/workflows/ci.yml)
 [![CD](https://github.com/Jos3Vitor34/quantis-cloud/actions/workflows/cd.yml/badge.svg?branch=main)](https://github.com/Jos3Vitor34/quantis-cloud/actions/workflows/cd.yml)
+[![Backend coverage floor](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FJos3Vitor34%2Fquantis-cloud%2Fmain%2Fbackend%2Fpyproject.toml&query=%24.tool.coverage.report.fail_under&prefix=%E2%89%A5%20&suffix=%25&label=coverage&color=brightgreen)](#tests-quality-and-cicd)
+[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2FJos3Vitor34%2Fquantis-cloud%2Fmain%2Fbackend%2Fpyproject.toml&label=python)](backend/pyproject.toml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 
 <img src="docs/screenshots/demo-tour.gif" alt="A tour of the demo: the landing page, the Q3 accounts-payable audit with its executive summary and $283,900.00 carried exposure, the Benford's Law chart, the findings table with a neutralized HYPERLINK formula, and the wire-disbursements batch scored 92.55 out of 100" width="880">
 
-**Python 3.12 · FastAPI · PostgreSQL 16 · React 18 + TypeScript · Tailwind CSS v4 · Google Cloud Run · Vertex AI (Gemini)**
-
-[Why it matters](#why-it-matters) ·
-[By the numbers](#by-the-numbers) ·
-[Live demo](#live-demo) ·
-[Interface](#interface) ·
-[Architecture](#architecture--audit-pipeline) ·
-[Engineering](#engineering-highlights) ·
+[Problem and solution](#the-problem-and-the-solution) ·
+[Screens](#screens) ·
+[Architecture](#architecture-and-data-flow) ·
+[Trade-offs](#technical-decisions-and-trade-offs) ·
 [Run it locally](#run-it-locally) ·
-[API](#api-surface) ·
-[Author](#author)
+[Tests and CI/CD](#tests-quality-and-cicd) ·
+[Roadmap](#roadmap)
 
 </div>
 
 ---
 
-## Why it matters
+## The problem and the solution
 
-- **AI that cannot invent a number.** Language models are good at explaining and bad at arithmetic. Here Python computes every count, total and score; Gemini only writes the prose around them, and any reply that states a figure the engine did not compute is thrown away and replaced by a rules-based report.
-- **Real audit techniques, end to end.** Benford's Law, Tukey's IQR fences, modified Z-scores, duplicate and split-payment detection, and spreadsheet formula-injection defence, from file upload to a highlighted Excel workpaper.
-- **Production-grade on a hobby budget.** Deployed on Google Cloud with keyless CI/CD, zero-downtime releases and scale-to-zero services, for under $10 a month.
+**The problem.** The entries an auditor needs to find look normal one at a time: an invoice paid twice, a purchase split to stay under an approval limit, a formula hidden in a memo field. A language model explains such findings well but does arithmetic badly, and an audit summary with one wrong total is worse than no summary.
 
-## By the numbers
+**The solution.** Quantis Cloud takes a ledger (CSV or XLSX) or a batch of payments and splits the work in two:
 
-| 2,895 | 555 | ≥ 93% | 19 | 0 | < $10 |
-| :---: | :---: | :---: | :---: | :---: | :---: |
-| backend tests (unit, contract, integration on real PostgreSQL) | frontend tests (Vitest + React Testing Library), plus a Playwright E2E tour | backend coverage gate in CI | API operations, each checked against an OpenAPI 3.1 contract | static cloud keys (GitHub OIDC + Workload Identity Federation) | monthly cloud budget (Cloud Run scales to zero) |
-
-## Live demo
-
-> **https://quantis-web-1025217367368.us-central1.run.app/**
->
-> Click **Explore 1-click demo**. No sign-up is needed: a one-hour demo session opens two preloaded spreadsheet audits and two transaction batches, and you can upload your own CSV or XLSX file.
->
-> **English and Portuguese, light and dark.** The interface follows the browser's language; switch anytime with **EN / PT** in the header. Interface text and the rules engine's output (reports, flags, severities, thresholds) are translated; text written by Gemini is shown as the model wrote it. **Light**, **Dark (Night Ledger)** and **System** themes sit in the same header.
->
-> **Scale-to-zero warm-up.** The API scales to zero when idle (a cold start takes about 15 s). Opening the page sends a lightweight `GET /api/v1/health` so the instance starts while you read; right after a long idle period the first click can still take a few seconds.
-
-## Overview
-
-Quantis Cloud audits financial spreadsheets (CSV / XLSX ledgers) and transaction batches for the anomalies an auditor looks for first: duplicates, statistical outliers, Benford's Law deviations, payments split under approval limits, and spreadsheet formula injection.
-
-The system is built on one rule: **every number is computed, never generated.**
-
-| Layer | Responsibility | Can it change a figure? |
+| Part | What it does | Can it change a number? |
 | :--- | :--- | :--- |
-| **Deterministic engine** (Python) | Parses and validates the file, runs Benford's Law (χ²) on eligible monetary columns, Tukey IQR fences, Modified Z-scores, exact and key-based duplicate detection, missing-value and formula-injection checks; for batches, applies outlier, duplicate, round-number, threshold-splitting, and suspicious-description rules. Computes counts, severities, financial exposure, and the 0–100 batch risk score. | **Yes.** It is the only source of truth. |
-| **Generative enrichment** (Vertex AI Gemini) | Writes the executive narrative, risk patterns, remediation plan, and per-finding explanations from the engine's output. Optional (`VERTEX_AI_ENABLED`), default model `gemini-4-hydrogen` (`GCP_LOCATION=global`, `thinking_level=LOW`), JSON-schema constrained. Because Gemini 4 fixes sampling temperature at 1.0, determinism comes from Python reconciliation and the numeral guard rather than the model. | **No.** Its counts are overwritten, and its prose is rejected unless every numeral passes the Numeric Consistency Guard. |
+| **Rules engine** (Python) | Benford's Law, Tukey's IQR fences, modified Z-scores, exact and partial duplicates, missing values and formula injection. For payment batches, also round amounts, payments split under a limit and suspicious descriptions. It computes every count, severity, total and risk score. | Yes. Counts and totals come only from here. |
+| **Gemini** (Vertex AI, optional) | Writes the executive summary, the risk patterns and the action plan from what the engine found. | No count or total. It can raise a batch's risk score, never lower it, and every figure in its text is checked against the engine's results. |
 
-If Vertex AI is disabled, times out, returns malformed output, or states a figure the engine did not compute, the API returns the **deterministic fallback** report instead. A report is never blocked on the model, and the UI always shows which engine wrote it.
+If the model is off, slow, or states a figure that the engine did not compute, the user gets a report written by the rules engine instead. The screen always says which one wrote it.
 
-## Interface
+## Screens
 
-Shown below in **Dark Mode (Night Ledger)** with the **EN** locale and a report written by the rules engine (Light and System themes are one click away in the header):
+The demo opens two audited spreadsheets and two payment batches. To try an upload, use [`demo_ledger_anomalies.csv`](sample_data/demo_ledger_anomalies.csv), and please do not send real financial data ([security policy](SECURITY.md)). The demo is available in English and Portuguese, in light and dark themes. After a long idle period the first click can take a few seconds, because the API scales to zero.
 
 | Landing page & sample ledger | Executive summary & carried total |
 | :---: | :---: |
@@ -81,26 +57,16 @@ Shown below in **Dark Mode (Night Ledger)** with the **EN** locale and a report 
 | :---: |
 | [![Q4 wire-disbursements batch: a 92.55 critical risk score on a banded 0–100 scale, $202,556.80 exposure in flagged payments, and the rules-engine assessment](docs/screenshots/05-transaction-batches-en.png)](docs/screenshots/05-transaction-batches-en.png) |
 
-The UI is designed as a **modern financial audit ledger** (full design spec in [`FRONTEND_DESIGN.md`](FRONTEND_DESIGN.md)):
+The interface follows a ledger design system, described in [`FRONTEND_DESIGN.md`](FRONTEND_DESIGN.md) and enforced by [a test](frontend/tests/designSystem.test.ts).
 
-- **Light, Dark ("Night Ledger") & System themes:** Semantic Tailwind CSS v4 tokens (`@theme`) switch cleanly across canvas (`ledger`), raised (`surface`), and inset (`sunken`) layers with 1px hairlines and restrained depth.
-- **Self-hosted variable typography** (zero third-party font requests): **Plus Jakarta Sans** for display headings and carried totals (`lnum tnum`), **DM Sans** for UI and body text, and **Roboto Mono** strictly for identifiers and neutralized formula payloads.
-- **The carried total:** One large tabular figure over a 3px double rule per view (financial exposure or batch risk score), with smaller cents like a paper ledger.
-- **Tabbed workspaces, slide-over submission & sticky outline:** Top-level module tabs separate **Spreadsheet audits** and **Transaction batches**; internal report tabs organize **Risks & remediation**, **Benford's Law**, and **Findings & columns**; new submissions and account sign-in/registration open in clean modals/slide-overs (`+ New audit`, `+ New batch`, `Sign in`); and a sticky right-hand **On this page** outline tracks the active section with scroll-spy.
-- **Full EN / PT-BR i18n:** Interface text and the rules engine's output (reports, audit flags, severities, categories and thresholds) follow the selected locale; text written by Gemini is shown as the model wrote it.
-- **Three distinct badge grammars:** Lifecycle (glyph + word), judgement (severity and risk-tier chips with a 4-bar rank glyph), and provenance (`Sample`, `Rules engine`, `AI-enriched`). Colour never carries meaning alone.
-- **Design-system guardrails in CI:** [`frontend/tests/designSystem.test.ts`](frontend/tests/designSystem.test.ts) pins color tokens, typography scale, and self-hosted font loading.
-
-## Architecture & audit pipeline
-
-### Production topology (GCP, `us-central1`)
+## Architecture and data flow
 
 ```mermaid
 flowchart LR
     user(["Browser"])
 
     subgraph gh["GitHub Actions"]
-        ci["CI: gitleaks, ruff, mypy, pytest, eslint, tsc, vitest, Playwright E2E"]
+        ci["CI: gitleaks, ruff, mypy, pytest, eslint, tsc, vitest, Playwright, k6"]
         cd["CD: build, migrate, candidate deploy, smoke check, traffic shift"]
     end
 
@@ -136,24 +102,22 @@ flowchart LR
     ar --> api
 ```
 
-Both Cloud Run services scale to zero (`min-instances=0`, `max-instances=2`). There is no Cloud SQL, Redis, Global HTTP Load Balancer, or Cloud Armor: the platform is architected to stay under $10/month. Locally (`ENV=local`), Cloud Storage swaps to `LOCAL_UPLOAD_DIR` and Cloud Tasks swaps to FastAPI `BackgroundTasks` behind the same interfaces.
-
-### The four-stage audit pipeline
+What happens to a spreadsheet, from upload to report:
 
 ```mermaid
 flowchart TD
     S1["1. Ingestion & Validation"]
     S2["2. Deterministic Rules Engine"]
-    G1{"Vertex AI enabled<br/>and anomalies found?"}
+    G1{"Vertex AI enabled?"}
     S3["3. Vertex AI Enrichment"]
     S4{"4. Numeric Consistency Guard<br/>all numerals verified?"}
     AI["AI-Enriched Report<br/>model prose + engine figures"]
     FB["Deterministic Fallback Report<br/>rules-engine prose + figures"]
-    DB[("PostgreSQL 16<br/>findings, report, evaluation")]
+    DB[("PostgreSQL 16<br/>findings, report")]
 
     S1 --> S2 --> G1
     G1 -->|Yes| S3 --> S4
-    G1 -->|"No, or clean batch"| FB
+    G1 -->|No| FB
     S3 -.->|"timeout, error, invalid JSON"| FB
     S4 -->|Pass| AI
     S4 -->|"Unverified figure"| FB
@@ -161,117 +125,130 @@ flowchart TD
     FB --> DB
 ```
 
-| Stage | What happens | Guardrail / Guarantee |
-| :--- | :--- | :--- |
-| **1. Ingestion & Validation** | Enforces per-tier file size, row, and column caps; verifies magic bytes; checks XLSX archives against zip bombs; sanitizes headers and sniffs CSV delimiters; detects spreadsheet formula triggers (`=`, `+`, `-`, `@`). | Dangerous formula cells are neutralized with a leading `'` and stored as text strings; formula payloads are never sent to the LLM. |
-| **2. Deterministic Rules Engine** | Runs Benford's Law (χ²) on eligible monetary columns, Tukey IQR fences, Modified Z-scores, exact & key-based duplicate detection, missing-value checks, and formula-injection rules; for batches, runs outlier, duplicate, round-number, threshold-splitting, and suspicious-description checks. | **Single source of truth.** Computes every finding, severity, financial exposure total, and 0–100 batch risk score deterministically in Python. |
-| **3. Vertex AI Enrichment** | Sends only the top summarized findings (with formula payloads withheld) to `gemini-4-hydrogen` (`thinking_level=LOW`) using a strict Pydantic / JSON response schema to draft the executive narrative, risk patterns, and remediation plan. | Optional (`VERTEX_AI_ENABLED`). Any timeout, HTTP error, or malformed JSON falls back automatically without blocking the report. |
-| **4. Numeric Consistency Guard** | Reconciles all counts and severities against Stage 2 and scans every numeral in the generated prose, per-finding explanations, and audit flags against a deterministic allow-list (totals, shares, statistics, rule constants, flagged values). | A single unverified figure rejects the model response and serves the deterministic fallback. The model can raise a batch risk tier, never lower it, and cannot self-authorize its own scores. |
+1. **Validation.** File size and real file type are checked before anything is stored, and XLSX files that would expand past the memory limit are refused. Row and column limits apply while the file is read.
+2. **Rules engine.** Runs in a background job. Findings and totals go to PostgreSQL.
+3. **Gemini.** Receives a summary of the top findings, never the file, and must answer in a fixed JSON schema.
+4. **Number check.** One figure that does not match the engine's results discards the whole reply.
 
-## Engineering highlights
+Payment batches go through the same three stages (rules, model, number check), with rules of their own. A batch with no findings skips the model.
 
-- **Numeric Consistency Guard.** Before any model text is stored, every numeral in the narrative, the per-finding explanations and the audit flags is checked, at the precision it is written, against an allow-list built only from deterministic results. One unverified figure discards the model's reply and serves the rules-engine report instead.
-- **Formula-injection defence.** Cells starting with `=`, `+`, `-` or `@` are flagged `CRITICAL` and stored as text behind a leading `'` (signed amounts such as `-$1,200.00` are exempt). XLSX formulas are inspected as written and as cached values, so DDE, `HYPERLINK` and `WEBSERVICE` payloads are caught, and the highlighted Excel export never writes a live formula. Formula payloads are never sent to the model.
-- **Keyless, zero-downtime delivery.** GitHub Actions authenticates to Google Cloud through OIDC and Workload Identity Federation, so no service-account key exists anywhere. Each release runs expand-only database migrations, deploys a tagged candidate at 0% traffic, smoke-checks it, and only then shifts traffic.
-- **Asynchronous, self-healing jobs.** Audits and batch evaluations run on Cloud Tasks with named, idempotent tasks and OIDC-verified callbacks; an hourly Cloud Scheduler sweep recovers stalled jobs, purges expired demo accounts and refresh tokens, and bounds what registered accounts store (30 days, the 25 newest audits and batches of each).
-- **Secure sessions and tenant isolation.** Argon2id password hashing, 15-minute access JWTs, single-use rotating refresh tokens stored only as SHA-256 digests, per-IP rate limits that a spoofed `X-Forwarded-For` cannot reset, and `404` for any other tenant's data.
-- **Contract-first API.** [`specs/openapi.yaml`](specs/openapi.yaml) is the canonical OpenAPI 3.1 contract: tests check live responses against it and require the generated `/openapi.json` to match it (19 operations, one `ErrorResponse` envelope, 18 error codes).
-- **Bilingual by design, tested against real output.** The pt-BR translation of the rules engine's prose is tested against text the backend generates from the demo samples, so a wording change on the server fails the build instead of quietly showing English.
-- **Load-tested at production size.** CI runs k6 against one API container limited to 1 GiB and 1 CPU: 20 users at work, a 100,000-row audit and export, then 80 users at once. A server error, a lost job, an out-of-memory kill or a response far over its target fails the build; an intended 429 does not.
-- **Quality gates on every pull request:** `ruff`, strict `mypy` and `pytest` with a 93% coverage floor on the backend; `eslint --max-warnings 0`, strict `tsc`, Vitest and a Playwright end-to-end tour on the frontend; `gitleaks` in pre-commit.
+### Main technologies
 
-### Tech stack
-
-| Layer | Technology |
+| Technology | Why it is here |
 | :--- | :--- |
-| Backend ([`backend/`](backend)) | Python 3.12, FastAPI, SQLAlchemy 2.0 (async + `asyncpg`), Alembic, Pydantic v2, PyJWT, `pwdlib[argon2]`, pandas, NumPy, openpyxl, `google-genai`, Google Cloud Storage & Cloud Tasks clients |
-| Frontend ([`frontend/`](frontend)) | React 18, TypeScript 5 (strict), Vite 8, Tailwind CSS v4, React Router, Vitest + React Testing Library, Playwright E2E |
-| Data | PostgreSQL 16 (Docker Compose locally, Neon Serverless in production), expand-only migrations in [`backend/alembic/versions/`](backend/alembic/versions) |
-| Cloud (GCP) | Cloud Run (`us-central1`, scale-to-zero), Cloud Tasks, Cloud Scheduler, Cloud Storage (V4 signed URLs), Secret Manager, Artifact Registry, Vertex AI (`gemini-4-hydrogen` in `global`) |
-| Delivery & Security | GitHub Actions ([`ci.yml`](.github/workflows/ci.yml), [`cd.yml`](.github/workflows/cd.yml)), Workload Identity Federation (OIDC), pre-commit (`gitleaks`, `ruff`), Dependabot |
-| Dependencies | [`backend/pyproject.toml`](backend/pyproject.toml) + [`backend/uv.lock`](backend/uv.lock); [`frontend/package.json`](frontend/package.json) + [`frontend/package-lock.json`](frontend/package-lock.json) |
+| **Python 3.12 + FastAPI + Pydantic v2** | The types that validate requests also generate the OpenAPI document, so tests can compare it with the contract. |
+| **NumPy + openpyxl** | Fast statistics, and access to each cell's formula as well as its value, which formula-injection detection needs. |
+| **PostgreSQL 16 + SQLAlchemy 2.0 (async)** | Transactions and row locks: a refresh token can be used only once, and a finished job cannot be overwritten. |
+| **React 18 + TypeScript (strict) + Tailwind CSS v4** | API types are explicit, and a missing translation fails the type check. |
+| **Cloud Run, Cloud Tasks, Cloud Storage, Cloud Scheduler** | They bill by use and cost almost nothing while idle, which keeps the project under $10 a month. |
+| **Vertex AI (Gemini)** | Answers in a JSON schema and uses the service account's identity, so there is no API key to leak. |
+| **GitHub Actions + Workload Identity Federation** | Deploys without any stored cloud key. |
+
+## Technical decisions and trade-offs
+
+| Decision | Why | What it costs |
+| :--- | :--- | :--- |
+| **One wrong figure discards the model's whole reply** | A reader cannot tell which number in a fluent paragraph is invented. | Some good text is lost, and the user gets the plainer rules-engine report. |
+| **Cloud Tasks**, not Pub/Sub or Celery + Redis | Each job has exactly one worker, so there is nothing to fan out. Naming the task after the job stops duplicates, and there is no Redis to pay for while idle. | Local runs use FastAPI background tasks, so the real queue is only exercised in production. |
+| **Scale to zero, at most 2 instances** | Traffic is rare, and the cap also limits what abuse can cost. | A cold start takes about 15 s. The page wakes the API as soon as it loads. |
+| **Neon**, not Cloud SQL | Cloud SQL bills by the hour even when idle. | Free-plan limits. The health check avoids the database so that Neon can sleep. |
+| **Rate limits in memory**, not in Redis | No extra service and no database query per request. | With two instances a client can reach twice the limit, and a restart clears the counters. |
+| **Tokens in browser memory**, not cookies | The site and the API are on different `run.app` domains, where browsers restrict cookies. No token is left in `localStorage` for a script to steal. | Reloading the page signs the user out. |
+| **Migrations only add** | They run before the new version takes traffic, so the old version must keep working. | Removing a column takes two releases. |
+| **OpenAPI contract written by hand, before the code** | The API is designed before it is built, and tests fail when the two differ. | Each API change is written twice. |
+
+### Security
+
+- **Formula injection:** cells that start with `=`, `+`, `-` or `@` are flagged and stored as text (signed numbers and ordinary XLSX formulas such as `=SUM(...)` are not flagged), and the Excel export never contains a live formula. Formula contents are not sent to the model.
+- **Sessions:** Argon2id passwords, 15-minute access tokens, and single-use refresh tokens stored only as hashes.
+- **Isolation:** another user's data returns `404`, and request limits apply per IP address.
+- **AI cost:** the whole project has a daily cap on model calls, counted in PostgreSQL so that it holds across instances. A call that cannot be counted is not made, and the rules engine writes the report.
+- **Memory:** every request body has a size limit that applies before it is parsed, and XLSX files are also limited while they are read, because a small file can expand enough to take a server down.
+
+To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
 
 ## Run it locally
 
-**Prerequisites:** Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js ≥ 22.12, and Docker.
+No cloud account is needed: with the defaults, files stay on disk and the rules engine writes every report.
 
-### 1. Database and environment configuration
+### With Docker only
 
 ```bash
-# From the repository root
-docker compose up -d postgres          # PostgreSQL 16 on 127.0.0.1:5432
-cp .env.example .env                   # PowerShell: Copy-Item .env.example .env
+git clone https://github.com/Jos3Vitor34/quantis-cloud.git
+cd quantis-cloud
+cp .env.example .env                                         # PowerShell: Copy-Item .env.example .env
+docker compose build
+docker compose run --rm quantis-api alembic upgrade head     # creates the tables
+docker compose up -d
 ```
 
-Generate a random `JWT_SECRET_KEY` in `.env` (for example with `python -c "import secrets; print(secrets.token_urlsafe(64))"`). `.env` is git-ignored and read from the repository root. Use `127.0.0.1` instead of `localhost` for PostgreSQL on Windows to avoid ~2 s IPv6 connection delays.
+- App: **http://localhost:5173**
+- Swagger: **http://localhost:8000/docs**
 
-Key environment variables (full list with defaults in [`.env.example`](.env.example)):
+`docker compose down` stops everything and keeps the database.
 
-| Variable | Local default | Purpose |
-| :--- | :--- | :--- |
-| `ENV` | `local` | `local` uses `LOCAL_UPLOAD_DIR` + FastAPI `BackgroundTasks`; `production` uses GCS + Cloud Tasks |
-| `DATABASE_URL` | `postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` | Async SQLAlchemy connection string (`?ssl=require` on Neon in prod) |
-| `JWT_SECRET_KEY` | *(generate random)* | HS256 JWT signing key and demo IP rate-limit salt (`>= 32` bytes in prod) |
-| `CORS_ORIGINS` | `["http://localhost:5173"]` | JSON array of allowed browser origins |
-| `VERTEX_AI_ENABLED` | `false` | When `false`, all reports use the deterministic engine with no GCP credentials needed |
-| `VERTEX_MODEL_NAME` | `gemini-4-hydrogen` | Vertex AI model (`GCP_LOCATION=global`) when `VERTEX_AI_ENABLED=true` |
-| `VITE_API_PROXY_TARGET` | *(unset)* | Optional frontend dev env var to proxy `/api` requests to a remote or local API |
+### For development
 
-> **Full Docker Compose stack:** You can also run Postgres, `quantis-api` (`:8000`), and `quantis-web` (`:5173`) together with `docker compose up --build`.
-
-### 2. Backend API
+Needs Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js 22.12 or later, and Docker for PostgreSQL. After the clone and the `.env` file above:
 
 ```bash
+docker compose up -d postgres
+
+# Terminal 1: API on http://127.0.0.1:8000
 cd backend
-uv sync --frozen --extra dev           # creates backend/.venv from uv.lock
-uv run alembic upgrade head            # applies backend/alembic/versions/0001–0004
+uv sync --frozen --extra dev
+uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --port 8000
-```
 
-Health check: `curl http://127.0.0.1:8000/api/v1/health`. Interactive OpenAPI docs: `http://127.0.0.1:8000/docs`.
-
-### 3. Frontend
-
-```bash
+# Terminal 2: app on http://localhost:5173
 cd frontend
 npm ci
-npm run dev                            # http://localhost:5173
+npm run dev
 ```
 
-Open `http://localhost:5173`. With `VERTEX_AI_ENABLED=false` (default), every report runs on the deterministic engine and no Google Cloud credentials are required.
+[`.env.example`](.env.example) explains every variable. To use Gemini, set `VERTEX_AI_ENABLED=true` and `GCP_PROJECT_ID`, then run `gcloud auth application-default login`.
 
-### 4. Quality gates
+## Tests, quality and CI/CD
 
-These are the checks CI runs on every pull request to `main` and every push to `main`:
+| ~2,900 | ~550 | ≥ 93% | 19 |
+| :---: | :---: | :---: | :---: |
+| backend tests, with a real PostgreSQL | frontend tests, plus an end-to-end tour in a browser | backend coverage, or the build fails | API operations checked against the OpenAPI contract |
 
 ```bash
-# Backend (from backend/; DB-backed tests require the Postgres container running)
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy app tests
-uv run pytest --cov=app --cov-report=term-missing
+# Backend, from backend/ (needs the postgres container)
+uv run pytest --cov=app
+uv run ruff check . && uv run ruff format --check . && uv run mypy app tests
 
-# Frontend (from frontend/)
-npm run lint
-npx tsc --noEmit
+# Frontend, from frontend/
 npx vitest run
-npm run build
+npm run lint && npx tsc --noEmit && npm run build
 
-# End-to-end (from frontend/; requires API on 127.0.0.1:8000 and web on localhost:5173)
-npm run test:e2e
-
-# Load (from backend/; requires only Docker and Python 3.12; about 3 minutes)
-docker build -t quantis-api .
-python -m scripts.load_test --image quantis-api
+# Load test, from backend/ (about 3 minutes)
+docker build -t quantis-api . && python -m scripts.load_test --image quantis-api
 ```
 
-On a pull request, the load test runs only when `backend/`, `sample_data/` or `ci.yml` changed; on `main` it always runs.
+**CI**, on every pull request:
 
-The backend test harness creates and drops its own `quantis_test` database per run, so avoid running two `pytest` processes concurrently. Install git hooks once per clone with `uvx pre-commit install`.
+- lint, strict types, tests, the production build and a secret scan (`gitleaks`);
+- a Playwright tour of the demo, which fails on any browser console error;
+- a k6 load test against one container with production's 1 GiB and 1 CPU: 20 users at work, a 100,000-row audit, then 80 users at once. In pull requests it runs only when the backend changes.
 
-## API Surface
+**CD**, after CI passes on `main`:
 
-All routes live under `/api/v1` (**19 operations** in [`specs/openapi.yaml`](specs/openapi.yaml)). Errors always use one envelope: `{"detail": "...", "error_code": "..."}`.
+1. Builds the images and runs the migrations.
+2. Deploys the new version with no traffic and checks that it answers.
+3. Moves the traffic over. If the check fails, users stay on the old version.
+
+## Roadmap
+
+- **Benford's Law on the first two digits**, to point at amounts just under an approval limit (4,600 to 4,999) and not only at "too many 4s".
+- **Reports in the reader's language.** Text written by Gemini is in English even when the interface is in Portuguese.
+- **Refresh token families**, so that reusing a stolen token ends every session that came from it.
+- **CSV files with decimal commas** (`1.234,56`), common in Brazil and Europe.
+
+## API and repository
+
+All routes are under `/api/v1`, and every error has the same shape: `{"detail": "...", "error_code": "..."}`. The full contract is [`specs/openapi.yaml`](specs/openapi.yaml).
 
 | Area | Endpoints |
 | :--- | :--- |
@@ -282,8 +259,6 @@ All routes live under `/api/v1` (**19 operations** in [`specs/openapi.yaml`](spe
 | Workers (Cloud Tasks, OIDC only) | `POST /internal/tasks/audit-jobs/{job_id}` · `POST /internal/tasks/batch-evaluations/{batch_id}` |
 | Maintenance (Cloud Scheduler, OIDC only) | `POST /internal/maintenance/sweep` |
 
-## Repository Layout
-
 ```text
 .github/workflows/   ci.yml, cd.yml
 backend/             FastAPI app (app/), Alembic migrations, tests/{unit,contract,integration}, k6 scenarios (load/), Dockerfile
@@ -291,16 +266,17 @@ frontend/            React SPA (src/), Vitest suites (tests/), Playwright E2E (e
 specs/               openapi.yaml (canonical contract), domain.md, feature specs (001–006)
 sample_data/         demo_ledger_anomalies.csv, a reference ledger with known findings
 docs/screenshots/    the demo tour GIF and EN / PT-BR screenshots (Night Ledger dark mode)
-docs/superpowers/    UI, localization, and operational polish design/plan docs
+docs/superpowers/    design notes and plans for work outside the numbered features
+SECURITY.md          how to report a vulnerability, and the rules for testing the demo
 FRONTEND_DESIGN.md   the financial ledger design system specification
 ```
 
-Development is spec-driven and test-first: each feature in `specs/` has a spec, plan, data model, contract, and task list, and tasks are delivered red-green-refactor with conventional commits referencing their task IDs.
+Each feature starts as a specification in `specs/` and is built test-first.
 
 ## Author
 
-Built by **Jose Vitor** · [GitHub @Jos3Vitor34](https://github.com/Jos3Vitor34)
+Built by **Jose Vitor** · [LinkedIn](https://www.linkedin.com/in/jose-vitor-ferreira/) · [josevitorferreir@gmail.com](mailto:josevitorferreir@gmail.com) · [GitHub](https://github.com/Jos3Vitor34)
 
 ## License
 
-Licensed under the [Apache License 2.0](./LICENSE). See [NOTICE](./NOTICE) for attribution.
+[Apache License 2.0](./LICENSE). See [NOTICE](./NOTICE) for attribution.
