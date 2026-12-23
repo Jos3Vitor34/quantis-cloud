@@ -11,7 +11,7 @@ info:
 servers:
   - url: http://localhost:8000
     description: Local development server (Docker Compose / Uvicorn)
-  - url: https://quantis-api-uc.a.run.app
+  - url: https://quantis-api-23zbepah7a-uc.a.run.app
     description: Production GCP Cloud Run (us-central1)
 
 tags:
@@ -428,6 +428,7 @@ components:
           example: 900
         user:
           $ref: "#/components/schemas/UserResponse"
+          description: Profile of the user the tokens belong to.
 
     MessageResponse:
       type: object
@@ -438,6 +439,7 @@ components:
         message:
           type: string
           example: Session terminated successfully.
+          description: Short confirmation of what was done.
 
     ErrorResponse:
       type: object

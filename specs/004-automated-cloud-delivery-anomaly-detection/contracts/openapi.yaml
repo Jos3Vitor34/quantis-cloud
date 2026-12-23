@@ -15,7 +15,7 @@ info:
 servers:
   - url: http://localhost:8000
     description: Local development server (Docker Compose / Uvicorn)
-  - url: https://quantis-api-uc.a.run.app
+  - url: https://quantis-api-23zbepah7a-uc.a.run.app
     description: Production GCP Cloud Run (us-central1)
 
 tags:
@@ -417,6 +417,7 @@ paths:
       parameters:
         - name: job_id
           in: path
+          description: Identifier of the audit job.
           required: true
           schema:
             type: string
@@ -462,12 +463,14 @@ paths:
       parameters:
         - name: job_id
           in: path
+          description: Identifier of the audit job.
           required: true
           schema:
             type: string
             format: uuid
         - name: anomaly_type
           in: query
+          description: Return only findings of this class.
           required: false
           schema:
             anyOf:
@@ -483,6 +486,7 @@ paths:
               - type: "null"
         - name: severity
           in: query
+          description: Return only findings of this severity.
           required: false
           schema:
             anyOf:
@@ -495,6 +499,7 @@ paths:
               - type: "null"
         - name: limit
           in: query
+          description: Page size, from 1 to 1,000.
           required: false
           schema:
             type: integer
@@ -503,6 +508,7 @@ paths:
             default: 100
         - name: offset
           in: query
+          description: Number of matching findings to skip. Past the last one, the page is empty.
           required: false
           schema:
             type: integer
@@ -554,12 +560,14 @@ paths:
       parameters:
         - name: job_id
           in: path
+          description: Identifier of the audit job.
           required: true
           schema:
             type: string
             format: uuid
         - name: force
           in: query
+          description: When `true`, writes the report again instead of returning the saved one. This counts towards the hourly limit.
           required: false
           schema:
             type: boolean
@@ -627,6 +635,7 @@ paths:
       parameters:
         - name: job_id
           in: path
+          description: Identifier of the audit job.
           required: true
           schema:
             type: string
@@ -699,6 +708,7 @@ paths:
       parameters:
         - name: job_id
           in: path
+          description: Identifier of the audit job.
           required: true
           schema:
             type: string
@@ -833,6 +843,7 @@ paths:
       parameters:
         - name: batch_id
           in: path
+          description: Identifier of the batch evaluation.
           required: true
           schema:
             type: string
@@ -879,6 +890,7 @@ paths:
       parameters:
         - name: batch_id
           in: path
+          description: Identifier of the batch evaluation.
           required: true
           schema:
             type: string
@@ -1041,6 +1053,7 @@ components:
           example: 900
         user:
           $ref: "#/components/schemas/UserResponse"
+          description: Profile of the user the tokens belong to.
 
     MessageResponse:
       type: object
@@ -1051,6 +1064,7 @@ components:
         message:
           type: string
           example: Session terminated successfully.
+          description: Short confirmation of what was done.
 
     Body_createAuditJob:
       type: object
@@ -1164,8 +1178,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AuditJobResponse"
+          description: Audit jobs visible to the user, newest first.
         total:
           type: integer
+          description: Number of audit jobs in `items`.
 
     ColumnProfile:
       type: object
@@ -1200,42 +1216,54 @@ components:
             - DATETIME
             - BOOLEAN
             - EMPTY
+          description: Type inferred from every value in the column. `EMPTY` when all values are missing.
         non_null_count:
           type: integer
+          description: Number of cells with a value.
         missing_count:
           type: integer
+          description: Number of empty cells and missing-value markers such as `N/A`.
         missing_ratio:
           type: number
+          description: "`missing_count` divided by the number of data rows, from 0 to 1."
         unique_count:
           type: integer
+          description: Number of distinct values, missing ones excluded.
         mean:
           anyOf:
             - type: number
             - type: "null"
+          description: Arithmetic mean. Null when the column is not `NUMERIC`.
         median:
           anyOf:
             - type: number
             - type: "null"
+          description: Median. Null when the column is not `NUMERIC`.
         std_dev:
           anyOf:
             - type: number
             - type: "null"
+          description: Sample standard deviation (`n - 1`). Null when the column is not `NUMERIC` or has a single value.
         min_value:
           anyOf:
             - type: number
             - type: "null"
+          description: Smallest value. Null when the column is not `NUMERIC`.
         max_value:
           anyOf:
             - type: number
             - type: "null"
+          description: Largest value. Null when the column is not `NUMERIC`.
         iqr:
           anyOf:
             - type: number
             - type: "null"
+          description: Interquartile range (`Q3 - Q1`), used by the outlier fences. Null when the column is not `NUMERIC`.
         mad:
           anyOf:
             - type: number
             - type: "null"
+          description: Median absolute deviation from the median, used by the Modified Z-score. Null when the column is not `NUMERIC`.
 
     BenfordDigitStat:
       type: object
@@ -1249,14 +1277,19 @@ components:
       properties:
         digit:
           type: integer
+          description: Leading digit, 1 to 9.
         observed_count:
           type: integer
+          description: Number of values that start with this digit.
         observed_ratio:
           type: number
+          description: "`observed_count` divided by the sample size, from 0 to 1."
         expected_ratio:
           type: number
+          description: "Share that Benford's Law predicts for this digit: `log10(1 + 1/digit)`."
         expected_count:
           type: number
+          description: "`expected_ratio` multiplied by the sample size."
 
     BenfordColumnAnalysis:
       type: object
@@ -1274,34 +1307,43 @@ components:
       properties:
         column_name:
           type: string
+          description: Sanitized name of the analyzed column.
         eligible:
           type: boolean
+          description: "False when the test does not apply: fewer than 30 positive values, or a column of identifiers, dates or sequential numbers."
         sample_size:
           type: integer
+          description: Number of positive values in the column.
         chi_square:
           anyOf:
             - type: number
             - type: "null"
+          description: Chi-square statistic of the observed digits against Benford's Law. Null when not eligible.
         p_value:
           anyOf:
             - type: number
             - type: "null"
+          description: Probability of a deviation at least this large if the column follows Benford's Law. Null when not eligible.
         critical_value:
           type: number
+          description: Chi-square value above which the column is flagged (5% significance, 8 degrees of freedom).
         conforms:
           anyOf:
             - type: boolean
             - type: "null"
+          description: True when `chi_square` does not exceed `critical_value`. Null when not eligible.
         status:
           type: string
           enum:
             - CONFORMS
             - VIOLATION
             - INSUFFICIENT_SAMPLE_SIZE
+          description: "`CONFORMS`, `VIOLATION`, or `INSUFFICIENT_SAMPLE_SIZE` for every column that is not eligible."
         digit_distribution:
           type: array
           items:
             $ref: "#/components/schemas/BenfordDigitStat"
+          description: Observed and expected counts for the digits 1 to 9, in order.
 
     AuditMetadataSummary:
       type: object
@@ -1321,34 +1363,43 @@ components:
           anyOf:
             - type: string
             - type: "null"
+          description: Name of the audited worksheet. Null for CSV files.
         sanitized_headers:
           type: array
           items:
             type: string
+          description: Column names after cleaning, in file order.
         key_columns_used:
           type: array
           items:
             type: string
+          description: "Columns compared to find partial duplicates: the ones requested on upload, or the identifier columns the engine inferred. Empty when there are none."
         total_detected_anomalies:
           type: integer
+          description: Exact number of findings in the whole file.
         persisted_anomaly_count:
           type: integer
+          description: Number of findings stored and available for paging (at most 1,000, the most severe first).
         anomaly_counts_by_type:
           type: object
           additionalProperties:
             type: integer
+          description: Exact number of findings of each `anomaly_type`, zeros included.
         anomaly_counts_by_severity:
           type: object
           additionalProperties:
             type: integer
+          description: Exact number of findings of each severity, zeros included.
         columns:
           type: array
           items:
             $ref: "#/components/schemas/ColumnProfile"
+          description: Profile of each column, in file order.
         benford_analyses:
           type: array
           items:
             $ref: "#/components/schemas/BenfordColumnAnalysis"
+          description: Benford's Law result for each `NUMERIC` column.
 
     AnomalyResponse:
       type: object
@@ -1368,9 +1419,11 @@ components:
         id:
           type: string
           format: uuid
+          description: Unique identifier of the finding.
         audit_job_id:
           type: string
           format: uuid
+          description: Audit job the finding belongs to.
         anomaly_type:
           type: string
           enum:
@@ -1381,6 +1434,7 @@ components:
             - DUPLICATE_PARTIAL
             - FORMULA_INJECTION
             - MISSING_VALUE
+          description: Finding class, one of the 7 the engine detects.
         severity:
           type: string
           enum:
@@ -1388,26 +1442,33 @@ components:
             - MEDIUM
             - HIGH
             - CRITICAL
+          description: "Severity: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`."
         row_index:
           anyOf:
             - type: integer
             - type: "null"
+          description: Data row of the finding, counted from 1 without the header. Null for findings about a whole column or a header.
         column_name:
           anyOf:
             - type: string
             - type: "null"
+          description: Sanitized column name. Null when the finding is about a whole row (`DUPLICATE_EXACT`).
         observed_value:
           type: string
+          description: "What was found: the cell's value, the repeated key or a statistic (formula-neutralized)."
         expected_or_threshold:
           type: string
+          description: "What the value was compared with: a limit, a critical value or the first row that had the same content."
         details:
           anyOf:
             - type: object
               additionalProperties: true
             - type: "null"
+          description: Figures behind the finding. The keys depend on `anomaly_type`, for example `chi_square`, `iqr_upper` or `duplicate_row_indices`.
         created_at:
           type: string
           format: date-time
+          description: UTC timestamp when the finding was recorded.
 
     AuditReportResponse:
       type: object
@@ -1422,20 +1483,26 @@ components:
       properties:
         job:
           $ref: "#/components/schemas/AuditJobResponse"
+          description: The audit job this report belongs to.
         metadata_summary:
           anyOf:
             - $ref: "#/components/schemas/AuditMetadataSummary"
             - type: "null"
+          description: Column profiles, Benford results and exact totals for the whole file. Null until the audit is `COMPLETED`.
         anomalies:
           type: array
           items:
             $ref: "#/components/schemas/AnomalyResponse"
+          description: One page of stored findings that match the filters, the most severe first.
         total_anomalies:
           type: integer
+          description: Number of stored findings that match the filters, on all pages. The exact total of the file is `metadata_summary.total_detected_anomalies`.
         limit:
           type: integer
+          description: Page size used.
         offset:
           type: integer
+          description: Number of matching findings skipped before this page.
 
     ExecutiveSeverityBreakdown:
       type: object
@@ -1448,12 +1515,16 @@ components:
       properties:
         CRITICAL:
           type: integer
+          description: Number of `CRITICAL` findings in the whole file.
         HIGH:
           type: integer
+          description: Number of `HIGH` findings in the whole file.
         MEDIUM:
           type: integer
+          description: Number of `MEDIUM` findings in the whole file.
         LOW:
           type: integer
+          description: Number of `LOW` findings in the whole file.
 
     ExecutiveKeyPattern:
       type: object
@@ -1477,6 +1548,7 @@ components:
             - DUPLICATE_PARTIAL
             - FORMULA_INJECTION
             - MISSING_VALUE
+          description: Finding class the pattern is about.
         severity:
           type: string
           enum:
@@ -1484,18 +1556,24 @@ components:
             - MEDIUM
             - HIGH
             - CRITICAL
+          description: "Severity of the pattern: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`."
         affected_columns:
           type: array
           items:
             type: string
+          description: Sanitized names of the columns involved.
         anomaly_count:
           type: integer
+          description: Exact number of findings of this class, computed by the engine.
         headline:
           type: string
+          description: One-line summary of the pattern.
         narrative:
           type: string
+          description: What was found and why it matters.
         financial_risk_impact:
           type: string
+          description: Possible financial or compliance consequence.
 
     ExecutiveRemediationAction:
       type: object
@@ -1511,10 +1589,13 @@ components:
             - IMMEDIATE
             - SHORT_TERM
             - MEDIUM_TERM
+          description: "When to act: `IMMEDIATE`, `SHORT_TERM` or `MEDIUM_TERM`."
         control_area:
           type: string
+          description: Internal control the action strengthens, for example accounts payable approval.
         action:
           type: string
+          description: Recommended step.
 
     ExecutiveReportResponse:
       type: object
@@ -1536,35 +1617,47 @@ components:
         job_id:
           type: string
           format: uuid
+          description: Audit job the report is about.
         executive_summary:
           type: string
+          description: Summary of the findings for a non-technical reader.
         total_calculated_financial_exposure:
           type: number
+          description: Sum of the absolute values of the stored outliers in `exposure_column`, each row counted once, rounded to 2 decimal places. Computed by the engine, never by the model.
         exposure_currency:
           type: string
+          description: Currency inferred from the name of `exposure_column` (`USD` when it names none).
         exposure_column:
           anyOf:
             - type: string
             - type: "null"
+          description: First monetary column of the file, used for the exposure. Null when there is none.
         total_anomalies:
           type: integer
+          description: Exact number of findings in the whole file.
         severity_breakdown:
           $ref: "#/components/schemas/ExecutiveSeverityBreakdown"
+          description: Exact number of findings of each severity.
         key_patterns:
           type: array
           items:
             $ref: "#/components/schemas/ExecutiveKeyPattern"
+          description: Main risk patterns found.
         priority_remediation_actions:
           type: array
           items:
             $ref: "#/components/schemas/ExecutiveRemediationAction"
+          description: Recommended actions.
         model_name:
           type: string
+          description: "What wrote the report: a Vertex AI model name, or `deterministic-fallback-v1`."
         is_fallback:
           type: boolean
+          description: True when the rules engine wrote the report instead of Vertex AI.
         generated_at:
           type: string
           format: date-time
+          description: UTC timestamp when the report was generated.
 
     HealthResponse:
       type: object
@@ -1700,13 +1793,17 @@ components:
         id:
           type: string
           format: uuid
+          description: Unique identifier of the flagged transaction.
         batch_evaluation_id:
           type: string
           format: uuid
+          description: Batch evaluation the transaction belongs to.
         transaction_id:
           type: string
+          description: Transaction identifier sent by the caller (formula-neutralized).
         row_index:
           type: integer
+          description: Position of the transaction in the submitted list, counted from 1.
         anomaly_category:
           type: string
           enum:
@@ -1715,6 +1812,7 @@ components:
             - ROUND_NUMBER_SPIKE
             - THRESHOLD_SPLITTING
             - SUSPICIOUS_DESCRIPTION_OR_INJECTION
+          description: Main reason the transaction was flagged.
         severity:
           type: string
           enum:
@@ -1722,6 +1820,7 @@ components:
             - MEDIUM
             - HIGH
             - CRITICAL
+          description: "Severity: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`."
         confidence_score:
           type: number
           minimum: 0.0
@@ -1729,19 +1828,25 @@ components:
           description: Clamped quantitative confidence score in `[0.0, 1.0]`.
         amount:
           type: number
+          description: Amount of the transaction, as submitted.
         counterparty:
           type: string
+          description: Counterparty, vendor or merchant name (formula-neutralized).
         transaction_timestamp:
           type: string
+          description: Transaction date or timestamp (formula-neutralized).
         audit_flags:
           type: array
           items:
             type: string
+          description: Short codes for the checks that flagged the transaction, for example `ROUND_AMOUNT_ABOVE_TWICE_MEDIAN`.
         explanation:
           type: string
+          description: Why the transaction was flagged and what to verify.
         created_at:
           type: string
           format: date-time
+          description: UTC timestamp when the finding was recorded.
 
     TransactionBatchEvaluationSummaryResponse:
       type: object
@@ -1771,15 +1876,19 @@ components:
         id:
           type: string
           format: uuid
+          description: Unique identifier of the batch evaluation.
         user_id:
           anyOf:
             - type: string
               format: uuid
             - type: "null"
+          description: Owner of the batch. Null for the shared demo samples.
         is_sample:
           type: boolean
+          description: True for a preloaded read-only sample batch, visible to demo sessions.
         batch_name:
           type: string
+          description: Display name of the batch, as submitted (formula-neutralized).
         status:
           type: string
           enum:
@@ -1787,23 +1896,31 @@ components:
             - RUNNING
             - COMPLETED
             - FAILED
+          description: "Lifecycle state: `QUEUED`, `RUNNING`, `COMPLETED` or `FAILED`."
         evaluation_mode:
           type: string
           enum:
             - INTELLIGENT
             - DETERMINISTIC_FALLBACK
+          description: "`INTELLIGENT` when Vertex AI wrote the text; `DETERMINISTIC_FALLBACK` when the rules engine did."
         is_fallback:
           type: boolean
+          description: True when `evaluation_mode` is `DETERMINISTIC_FALLBACK`.
         model_name:
           type: string
+          description: "What wrote the text: a Vertex AI model name, or `deterministic-fallback-v1`."
         currency:
           type: string
+          description: ISO 4217 currency code of every amount in the batch.
         total_transactions:
           type: integer
+          description: Number of transactions in the batch (1 to 1,000).
         total_monetary_volume:
           type: number
+          description: Sum of the absolute amounts of all transactions, rounded to 2 decimal places.
         total_anomalous_exposure:
           type: number
+          description: Sum of the absolute amounts of the flagged transactions, rounded to 2 decimal places.
         batch_risk_score:
           type: number
           minimum: 0.0
@@ -1816,25 +1933,32 @@ components:
             - MODERATE
             - ELEVATED
             - CRITICAL
+          description: "Tier of `batch_risk_score`: `LOW` below 20, `MODERATE` from 20, `ELEVATED` from 50, `CRITICAL` from 75."
         anomaly_count:
           type: integer
+          description: Number of flagged transactions.
         summary_narrative:
           type: string
+          description: Plain-English assessment of the batch's risk and main findings.
         error_message:
           anyOf:
             - type: string
             - type: "null"
+          description: Reason for the failure, safe to show to the user. Null unless `status` is `FAILED`.
         created_at:
           type: string
           format: date-time
+          description: UTC timestamp when the batch was submitted.
         updated_at:
           type: string
           format: date-time
+          description: UTC timestamp when the batch was last updated.
         completed_at:
           anyOf:
             - type: string
               format: date-time
             - type: "null"
+          description: UTC timestamp when the evaluation finished (`COMPLETED` or `FAILED`). Null before that.
 
     TransactionBatchEvaluationResponse:
       type: object
@@ -1865,15 +1989,19 @@ components:
         id:
           type: string
           format: uuid
+          description: Unique identifier of the batch evaluation.
         user_id:
           anyOf:
             - type: string
               format: uuid
             - type: "null"
+          description: Owner of the batch. Null for the shared demo samples.
         is_sample:
           type: boolean
+          description: True for a preloaded read-only sample batch, visible to demo sessions.
         batch_name:
           type: string
+          description: Display name of the batch, as submitted (formula-neutralized).
         status:
           type: string
           enum:
@@ -1881,23 +2009,31 @@ components:
             - RUNNING
             - COMPLETED
             - FAILED
+          description: "Lifecycle state: `QUEUED`, `RUNNING`, `COMPLETED` or `FAILED`."
         evaluation_mode:
           type: string
           enum:
             - INTELLIGENT
             - DETERMINISTIC_FALLBACK
+          description: "`INTELLIGENT` when Vertex AI wrote the text; `DETERMINISTIC_FALLBACK` when the rules engine did."
         is_fallback:
           type: boolean
+          description: True when `evaluation_mode` is `DETERMINISTIC_FALLBACK`.
         model_name:
           type: string
+          description: "What wrote the text: a Vertex AI model name, or `deterministic-fallback-v1`."
         currency:
           type: string
+          description: ISO 4217 currency code of every amount in the batch.
         total_transactions:
           type: integer
+          description: Number of transactions in the batch (1 to 1,000).
         total_monetary_volume:
           type: number
+          description: Sum of the absolute amounts of all transactions, rounded to 2 decimal places.
         total_anomalous_exposure:
           type: number
+          description: Sum of the absolute amounts of the flagged transactions, rounded to 2 decimal places.
         batch_risk_score:
           type: number
           minimum: 0.0
@@ -1910,29 +2046,37 @@ components:
             - MODERATE
             - ELEVATED
             - CRITICAL
+          description: "Tier of `batch_risk_score`: `LOW` below 20, `MODERATE` from 20, `ELEVATED` from 50, `CRITICAL` from 75."
         anomaly_count:
           type: integer
+          description: Number of flagged transactions.
         summary_narrative:
           type: string
+          description: Plain-English assessment of the batch's risk and main findings.
         error_message:
           anyOf:
             - type: string
             - type: "null"
+          description: Reason for the failure, safe to show to the user. Null unless `status` is `FAILED`.
         created_at:
           type: string
           format: date-time
+          description: UTC timestamp when the batch was submitted.
         updated_at:
           type: string
           format: date-time
+          description: UTC timestamp when the batch was last updated.
         completed_at:
           anyOf:
             - type: string
               format: date-time
             - type: "null"
+          description: UTC timestamp when the evaluation finished (`COMPLETED` or `FAILED`). Null before that.
         anomalies:
           type: array
           items:
             $ref: "#/components/schemas/FlaggedTransactionAnomalyResponse"
+          description: The flagged transactions, in the order they were submitted.
 
     TransactionBatchEvaluationListResponse:
       type: object
@@ -1945,8 +2089,10 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/TransactionBatchEvaluationSummaryResponse"
+          description: Batch evaluations visible to the user, newest first, without their flagged transactions.
         total:
           type: integer
+          description: Number of batch evaluations in `items`.
 
     ErrorResponse:
       type: object
