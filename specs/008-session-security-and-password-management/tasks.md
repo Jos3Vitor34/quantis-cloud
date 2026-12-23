@@ -10,7 +10,7 @@
 
 - [x] T001 [US1] Write failing unit tests in `backend/tests/unit/test_config.py` for `MAX_SESSION_LIFETIME_DAYS` (default `30`, rejects `<= 0`, rejects `< REFRESH_TOKEN_EXPIRE_DAYS`) and `PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR` (default `5`, rejects `<= 0`).
 - [x] T002 [US1] Add `MAX_SESSION_LIFETIME_DAYS`, `PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR`, and the lifetime cross-field validator to `backend/app/core/config.py`, and document both in `.env.example` to turn T001 Green.
-- [ ] T003 [US1/US2/US3] Author expand-only Alembic migration `backend/alembic/versions/0006_session_security.py` (down_revision `0005_vertex_daily_usage`) adding `users.token_version` (`INTEGER NOT NULL DEFAULT 0` + non-negative check constraint), `refresh_tokens.family_id` (`UUID`, nullable, indexed), and `refresh_tokens.session_expires_at` (`TIMESTAMPTZ`, nullable); update `backend/app/models/user.py` and `backend/app/models/refresh_token.py`. Verify `tests/unit/test_migration_safety.py` and `tests/integration/test_migrations.py` pass (extending `test_migrations.py` to cover `0006_session_security` upgrade/downgrade).
+- [x] T003 [US1/US2/US3] Author expand-only Alembic migration `backend/alembic/versions/0006_session_security.py` (down_revision `0005_vertex_daily_usage`) adding `users.token_version` (`INTEGER NOT NULL DEFAULT 0` + non-negative check constraint), `refresh_tokens.family_id` (`UUID`, nullable, indexed), and `refresh_tokens.session_expires_at` (`TIMESTAMPTZ`, nullable); update `backend/app/models/user.py` and `backend/app/models/refresh_token.py`. Verify `tests/unit/test_migration_safety.py` and `tests/integration/test_migrations.py` pass (extending `test_migrations.py` to cover `0006_session_security` upgrade/downgrade).
 
 ---
 
