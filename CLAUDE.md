@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-23 (through PR #54). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-23 (through PR #54, plus feature 008). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -14,15 +14,17 @@
 | :--- | :--- |
 | Governance | `.specify/memory/constitution.md` (v2.0.1) |
 | Domain invariants | `specs/domain.md` |
-| API contract (canonical) | `specs/openapi.yaml` — 19 operations, 18 error codes |
+| API contract (canonical) | `specs/openapi.yaml` — 21 operations, 19 error codes |
 | Feature design docs | `specs/00N-*/{spec,plan,research,data-model,quickstart}.md`, `tasks.md`, `contracts/openapi.yaml` |
 | Architect view | `GEMINI.md` (parts may lag; code + specs win) |
 
 Per-feature contract copies and the tests that police them:
-- 005 copy = canonical, byte-identical (`test_operational_hardening_openapi.py`, also whole-API parity + live sweep/signed-export checks).
-- 004 copy = canonical before 005, with all of its error codes (`test_batch_anomaly_openapi.py`).
+- 008 copy = canonical, byte-identical (`test_session_security_openapi.py`, also whole-API parity + live logout-all/change-password checks).
+- 005 copy = canonical before 008: 19 operations, 18 error codes (`test_operational_hardening_openapi.py`, also live sweep/signed-export checks).
+- 004 copy = canonical before 005 and 008 (`test_batch_anomaly_openapi.py`).
+- What 008 added is listed once, in `tests/contract/openapi_helpers.py` (`FEATURE_008_*`).
 - 003 copy = exact 001+002+003 subset, except the export that 005 superseded (`test_executive_reporting_openapi.py`).
-- 002 copy = exact 001+002 subset (`test_audits_openapi.py`); 001 copy = exact `/auth/*` subset (`test_auth_openapi.py`).
+- 002 copy = exact 001+002 subset (`test_audits_openapi.py`); 001 copy = exact `/auth/*` subset before 008 (`test_auth_openapi.py`).
 - Descriptions are written only in `specs/openapi.yaml`, and every operation, parameter and field has one. After editing them, copy the change to the feature copies (their tests compare prose too) and run `python -m scripts.sync_openapi_docs` from `backend/`: it writes `app/openapi_docs.json`, which `core/openapi_docs.py` adds to `/openapi.json` (`test_openapi_docs.py`).
 - Parity of the generated document compares structure, not `servers` or `info.contact`; its prose has its own test. `normalize_schema` (`tests/contract/openapi_helpers.py`) drops FastAPI's `format: binary` when `contentMediaType` is present (FastAPI ≥ 0.165).
 
@@ -45,10 +47,10 @@ Per-feature contract copies and the tests that police them:
 
 ## 5. Verification
 Backend (from `backend/`, with the repo-root `.venv`: `..\.venv\Scripts\python.exe -m <tool>`):
-- `pytest -v` (needs `docker compose up -d postgres`; ~90 s for ~2,900 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
+- `pytest -v` (needs `docker compose up -d postgres`; ~100 s for ~3,100 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
 - `ruff check .` · `ruff format --check .` · `mypy app tests`
 
-Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~555 tests) · `npm run test:e2e` (Playwright, see below).
+Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~600 tests) · `npm run test:e2e` (Playwright, see below).
 
 Local stack: `docker compose up -d postgres`; then from `backend/` with `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY`: `alembic upgrade head` and `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`; `npm run dev` on `:5173`. Open the app at `http://localhost:5173` (the only default `CORS_ORIGINS`). Install the hook once per clone: `uvx pre-commit install`. Scenarios: each feature's `quickstart.md`.
 
@@ -59,7 +61,7 @@ Load run (`backend/`, ~3 min, only Docker and Python): `docker build -t quantis-
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
 ## 6. Current State (2026-12-23)
-Features 001–006 and all the work after them are merged, signed off by `agy` and in production, and the repository is public. Feature 007 is approved by `agy`; its log metrics and alerts (`specs/007-*/monitoring.md`) are created by hand after its deployment.
+Features 001–006 and all the work after them are merged, signed off by `agy` and in production, and the repository is public. Feature 007 is approved by `agy`; its log metrics and alerts (`specs/007-*/monitoring.md`) are created by hand after its deployment. Feature 008 is implemented and waits for `agy`'s sign-off.
 
 | Work | Design docs | Key modules |
 | :--- | :--- | :--- |
@@ -70,6 +72,7 @@ Features 001–006 and all the work after them are merged, signed off by `agy` a
 | 005 Operational hardening | `specs/005-*` | `maintenance_service`, `endpoints/maintenance`, `test_migration_safety.py` |
 | 006 Engine & tasks hardening | `specs/006-*` | `executive_report_service._prose_figures`, `batch_ground_truth_figures`, `task_dispatcher._CachedCertsRequest` |
 | 007 Sign-in limits & security log | `specs/007-*` | `core/rate_limit`, `core/audit_log`, `endpoints/auth`, `cd.yml` (`quantis-web-runner`) |
+| 008 Session security & password change | `specs/008-*` | `auth_service`, migration `0006`, `AuthContext`, `AccountSecurityPanel` |
 
 The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
@@ -96,11 +99,14 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - **Candidate tags are public URLs** built from the commit SHA. `cd.yml` removes them after a failed deployment too; if one fails, check that `gcloud run services describe` shows no `tag`. An old one served outdated code on the production database for five weeks.
 
 ## 7. Domain Digest (verify against `specs/` before coding)
-**Auth** (`/api/v1/auth/*`): `POST /register` 201 `UserResponse` (no tokens) · `/login` 200 `TokenResponse` · `/demo` 200 · `/refresh` 200 (rotates) · `/logout` 200 `MessageResponse` · `GET /me`. Tokens travel in JSON bodies.
+**Auth** (`/api/v1/auth/*`): `POST /register` 201 `UserResponse` (no tokens) · `/login` 200 `TokenResponse` · `/demo` 200 · `/refresh` 200 (rotates) · `/logout` 200 `MessageResponse` · `/logout-all` 200 `MessageResponse` · `/change-password` 200 `TokenResponse` · `GET /me`. Tokens travel in JSON bodies.
 - Email `strip().lower()` everywhere. Password 8–128, ≥1 letter and ≥1 digit (`^(?=.*[A-Za-z])(?=.*\d).{8,128}$`, needs `regex_engine="python-re"`). `hashed_password` never leaves the service layer.
-- Access claims: `sub`, `email`, `is_demo`, `iat`, `exp`, `jti`, `type="access"`. Refresh valid iff `revoked_at IS NULL and now < expires_at`; rotation revokes and inserts in one transaction under `SELECT ... FOR UPDATE`. Logout of an already-revoked token is 200 (idempotent, first `revoked_at` kept); only an unknown token is 401.
+- Access claims: `sub`, `email`, `is_demo`, `iat`, `exp`, `jti`, `type="access"`, `ver` (= `users.token_version`; absent counts as 0; a mismatch is 401 `AUTH_TOKEN_REVOKED`). Refresh valid iff `revoked_at IS NULL and now < expires_at`; rotation revokes and inserts in one transaction under `SELECT ... FOR UPDATE`. Logout of an already-revoked token is 200 (idempotent, first `revoked_at` kept); only an unknown token is 401.
+- A sign-in starts a refresh token family (`family_id`) with an absolute end (`session_expires_at`, `MAX_SESSION_LIFETIME_DAYS=30`; NULL on older rows = `created_at + 30 days`). Replaying a revoked token revokes its whole family, with no grace period for simultaneous use.
+- `/logout-all` and `/change-password` add 1 to `token_version` and revoke every refresh token; the change then issues a new pair for the caller. A wrong current password (`AUTH_INVALID_CREDENTIALS`) and a demo account (`AUTH_DEMO_FORBIDDEN`) are 403, never 401, so clients do not try to renew.
+- **Lock order: the user row (`_lock_user`), then token rows**, in whatever issues or revokes tokens. Without it a refresh in flight outlives a revocation, or deadlocks with it. Read `hashed_password` before the lock: `populate_existing` refreshes the same object.
 - Demo users: `demo-<uuid>@demo.quantis.local`, locked hash, hard TTL `created_at + 1h` (access `exp` and refresh `expires_at` capped to it), never allowed on `/login`. Login failures are non-enumerating (`AUTH_INVALID_CREDENTIALS`).
-- Rate limits (in-memory `SlidingWindowRateLimiter`, `max_keys=10_000`, key `sha256(f"{network}:{JWT_SECRET_KEY}")`, where the network is the IPv4 address or the IPv6 `/64`, up to 2× burst across 2 instances accepted): `/demo` 10/h, `/register` 10/h, `/login` 10/min, `/refresh` 60/h, uploads 20/h, executive reports 10/h, exports 10/h (after authentication), batches 10/h; `/logout` has none on purpose (a refusal would leave a valid token behind); Argon2 semaphore wait 2 s → 429 `Retry-After: 5`. Client IP = `TRUSTED_PROXY_HOPS`-th entry from the right of `X-Forwarded-For` on Cloud Run; `ENV=local` uses the socket peer.
+- Rate limits (in-memory `SlidingWindowRateLimiter`, `max_keys=10_000`, key `sha256(f"{network}:{JWT_SECRET_KEY}")`, where the network is the IPv4 address or the IPv6 `/64`, up to 2× burst across 2 instances accepted): `/demo` 10/h, `/register` 10/h, `/login` 10/min, `/refresh` 60/h, `/change-password` 5/h (after authentication), uploads 20/h, executive reports 10/h, exports 10/h (after authentication), batches 10/h; `/logout` and `/logout-all` have none on purpose (a refusal would leave a valid token behind); Argon2 semaphore wait 2 s → 429 `Retry-After: 5`. Client IP = `TRUSTED_PROXY_HOPS`-th entry from the right of `X-Forwarded-For` on Cloud Run; `ENV=local` uses the socket peer.
 - Failed sign-ins per account (`login_account_rate_limiter`): 10 per 15 min from any network, then 429 before any query or password work. Only `AUTH_INVALID_CREDENTIALS` counts, a success resets it, and unknown and demo addresses are counted alike. Anyone who knows an address can keep it blocked by failing again as attempts free up.
 - Security events: `emit_security_event` (`core/audit_log.py`) writes one JSON line per sign-in outcome and per 429 of a limiter to `app.security`. Never an e-mail, IP, password or token: only `user_id` and the first 16 characters of the limiters' digests (`client_key`, `account_key`). `AppError.log_user_id` reaches the log, never the response.
 
@@ -146,7 +152,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - Vertex SDK imports stay lazy; services never import `task_dispatcher` (dispatch belongs in endpoints).
 - Gemini 4 ignores `temperature`/`top_p`/`top_k`; determinism comes from reconciliation and the numeral guard.
 - pt-BR prose: the UI translates only rules-engine text, never the model's (`is_fallback`). `localizeRules.ts` matches the backend's English wording. `test_rules_prose_fixture.py` pins that wording in `frontend/tests/fixtures/rulesEngineProse.json`; after changing any rules-engine sentence, regenerate it (`UPDATE_RULES_PROSE_FIXTURE=1`) and teach `localizeRules.ts` the new text until `localizeRulesFixture.test.ts` passes.
-- Frontend: call authenticated APIs through `authorizedRequest` (renews once on 401). Tokens live in memory only. Outside `I18nProvider`, `useI18n()` is English; `ptBR.ts` is typed `Messages`, so a missing key fails `tsc`.
+- Frontend: call authenticated APIs through `authorizedRequest` (renews once on 401; `AUTH_TOKEN_REVOKED` ends the session, unless a password change in flight is about to bring new tokens). Whatever replaces the tokens awaits `tokensSettled()` first. Tokens live in memory only. Outside `I18nProvider`, `useI18n()` is English; `ptBR.ts` is typed `Messages`, so a missing key fails `tsc`.
 
 ### Maintenance
 - A new `*_RATE_LIMIT_PER_*` setting must also be raised in `load_test.RAISED_BUDGETS` (a test counts them): the load run has one address.
@@ -160,7 +166,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Medium**: benign structured refs (`=SUM(Table1[Amount])`) not CRITICAL; Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) count as missing in type inference; `row_index` = physical sheet row; session-expired notice on a refused renewal; `Retry-After` < 60 s shown in seconds; refresh-token `family_id` (expand-only migration) to revoke the family on replay.
+- **Medium**: benign structured refs (`=SUM(Table1[Amount])`) not CRITICAL; Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) count as missing in type inference; `row_index` = physical sheet row; session-expired notice on a refused renewal; `Retry-After` < 60 s shown in seconds.
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc); AI prose in the visitor's language (today it is English in the pt-BR UI too; needs a locale in the prompt and the contract).
 - **Export stalls**: while a 100,000-row export is written, other users' status polls can wait 1 to 3.4 s, because the pure-Python writer holds the GIL. `sys.setswitchinterval(0.0005)` cut that to 189 ms at no measured cost; turning the garbage collector off did not help. A candidate for its own change; the load run shows it without judging it.

@@ -160,7 +160,7 @@ Payment batches go through the same three stages (rules, model, number check), w
 ### Security
 
 - **Formula injection:** cells that start with `=`, `+`, `-` or `@` are flagged and stored as text (signed numbers and ordinary XLSX formulas such as `=SUM(...)` are not flagged), and the Excel export never contains a live formula. Formula contents are not sent to the model.
-- **Sessions:** Argon2id passwords, 15-minute access tokens, and single-use refresh tokens stored only as hashes.
+- **Sessions:** Argon2id passwords, 15-minute access tokens, and single-use refresh tokens stored only as hashes. Reusing a spent refresh token ends every session that came from it, and no session lasts more than 30 days without a new sign-in. Users can sign out of every device at once, and changing the password signs out all the others.
 - **Isolation:** another user's data returns `404`, and request limits apply per IP address (per `/64` network on IPv6). Ten failed sign-ins in 15 minutes block further attempts on that account, wherever they come from.
 - **AI cost:** the whole project has a daily cap on model calls, counted in PostgreSQL so that it holds across instances. A call that cannot be counted is not made, and the rules engine writes the report.
 - **Memory:** every request body has a size limit that applies before it is parsed, and XLSX files are also limited while they are read, because a small file can expand enough to take a server down.
@@ -210,7 +210,7 @@ npm run dev
 
 ## Tests, quality and CI/CD
 
-| ~2,900 | ~550 | ≥ 93% | 19 |
+| ~3,100 | ~600 | ≥ 93% | 21 |
 | :---: | :---: | :---: | :---: |
 | backend tests, with a real PostgreSQL | frontend tests, plus an end-to-end tour in a browser | backend coverage, or the build fails | API operations checked against the OpenAPI contract |
 
@@ -243,7 +243,6 @@ docker build -t quantis-api . && python -m scripts.load_test --image quantis-api
 
 - **Benford's Law on the first two digits**, to point at amounts just under an approval limit (4,600 to 4,999) and not only at "too many 4s".
 - **Reports in the reader's language.** Text written by Gemini is in English even when the interface is in Portuguese.
-- **Refresh token families**, so that reusing a stolen token ends every session that came from it.
 - **CSV files with decimal commas** (`1.234,56`), common in Brazil and Europe.
 
 ## API and repository
@@ -253,7 +252,7 @@ All routes are under `/api/v1`, and every error has the same shape: `{"detail": 
 | Area | Endpoints |
 | :--- | :--- |
 | System | `GET /health` |
-| Auth | `POST /auth/register` · `POST /auth/login` · `POST /auth/demo` · `POST /auth/refresh` · `POST /auth/logout` · `GET /auth/me` |
+| Auth | `POST /auth/register` · `POST /auth/login` · `POST /auth/demo` · `POST /auth/refresh` · `POST /auth/logout` · `POST /auth/logout-all` · `POST /auth/change-password` · `GET /auth/me` |
 | Spreadsheet audits | `POST /audits` · `GET /audits` · `GET /audits/{job_id}` · `GET /audits/{job_id}/report` · `GET /audits/{job_id}/executive-report` · `GET /audits/{job_id}/export` |
 | Transaction batches | `POST /batches` · `GET /batches` · `GET /batches/{batch_id}` |
 | Workers (Cloud Tasks, OIDC only) | `POST /internal/tasks/audit-jobs/{job_id}` · `POST /internal/tasks/batch-evaluations/{batch_id}` |

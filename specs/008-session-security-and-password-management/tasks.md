@@ -70,4 +70,4 @@
 
 ## Phase 6: Verification & Handoff
 
-- [ ] T016 Run all backend verification gates from `backend/` (`pytest -v` with coverage `>= 93%`, `ruff check .`, `ruff format --check .`, `mypy app tests`) and frontend gates from `frontend/` (`npm run lint`, `npx tsc --noEmit`, `npx vitest run`, `npm run build`). Update `CLAUDE.md` as needed and report to the user for `agy` sign-off.
+- [x] T016 Run all backend verification gates from `backend/` (`pytest -v` with coverage `>= 93%`, `ruff check .`, `ruff format --check .`, `mypy app tests`) and frontend gates from `frontend/` (`npm run lint`, `npx tsc --noEmit`, `npx vitest run`, `npm run build`). Update `CLAUDE.md` as needed and report to the user for `agy` sign-off.
