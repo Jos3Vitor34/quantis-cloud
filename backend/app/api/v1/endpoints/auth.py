@@ -5,10 +5,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.api.v1.responses import body_too_large_response, rate_limited_response
+from app.core.audit_log import emit_security_event
 from app.core.database import get_db_session
 from app.core.exceptions import AppError, ErrorCode
 from app.core.rate_limit import (
+    account_key,
     check_login_account_rate_limit,
+    client_key,
     enforce_demo_rate_limit,
     enforce_login_rate_limit,
     enforce_refresh_rate_limit,
@@ -38,6 +41,14 @@ VALIDATION_ERROR_RESPONSE: dict[int | str, dict[str, Any]] = {
 }
 BODY_TOO_LARGE_RESPONSE = body_too_large_response("16 KB")
 
+# Why a renewal was refused, as the security log words it.
+REFRESH_FAILURE_REASONS = {
+    ErrorCode.AUTH_TOKEN_INVALID: "token_invalid",
+    ErrorCode.AUTH_TOKEN_REVOKED: "token_revoked",
+    ErrorCode.AUTH_TOKEN_EXPIRED: "token_expired",
+    ErrorCode.AUTH_DEMO_SESSION_EXPIRED: "demo_session_expired",
+}
+
 
 @router.post(
     "/register",
@@ -57,10 +68,29 @@ BODY_TOO_LARGE_RESPONSE = body_too_large_response("16 KB")
     },
 )
 async def register_user(
+    request: Request,
     payload: UserRegisterRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> User:
-    return await auth_service.register_user(session, payload)
+    try:
+        user = await auth_service.register_user(session, payload)
+    except AppError as exc:
+        if exc.error_code == ErrorCode.AUTH_EMAIL_ALREADY_EXISTS:
+            emit_security_event(
+                event="auth.register.failed",
+                severity="WARNING",
+                reason="email_already_exists",
+                ip_hash=client_key(request),
+                account_hash=account_key(payload.email),
+            )
+        raise
+    emit_security_event(
+        event="auth.register.succeeded",
+        severity="INFO",
+        ip_hash=client_key(request),
+        user_id=user.id,
+    )
+    return user
 
 
 @router.post(
@@ -90,8 +120,21 @@ async def login_user(
         # A busy server (429) says nothing about the password, so it does not count.
         if exc.error_code == ErrorCode.AUTH_INVALID_CREDENTIALS:
             record_failed_login_attempt(request, payload.email)
+            emit_security_event(
+                event="auth.login.failed",
+                severity="WARNING",
+                reason="invalid_credentials",
+                ip_hash=client_key(request),
+                account_hash=account_key(payload.email),
+            )
         raise
     reset_failed_login_attempts(request, payload.email)
+    emit_security_event(
+        event="auth.login.succeeded",
+        severity="INFO",
+        ip_hash=client_key(request),
+        user_id=response.user.id,
+    )
     return response
 
 
@@ -108,9 +151,17 @@ async def login_user(
     },
 )
 async def create_demo_session(
+    request: Request,
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> TokenResponse:
-    return await auth_service.create_demo_session(session)
+    response = await auth_service.create_demo_session(session)
+    emit_security_event(
+        event="auth.demo.succeeded",
+        severity="INFO",
+        ip_hash=client_key(request),
+        user_id=response.user.id,
+    )
+    return response
 
 
 @router.post(
@@ -130,10 +181,28 @@ async def create_demo_session(
     },
 )
 async def refresh_session(
+    request: Request,
     payload: RefreshRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> TokenResponse:
-    return await auth_service.refresh_session(session, payload)
+    try:
+        response = await auth_service.refresh_session(session, payload)
+    except AppError as exc:
+        emit_security_event(
+            event="auth.refresh.failed",
+            severity="WARNING",
+            reason=REFRESH_FAILURE_REASONS.get(exc.error_code),
+            ip_hash=client_key(request),
+            user_id=exc.log_user_id,
+        )
+        raise
+    emit_security_event(
+        event="auth.refresh.succeeded",
+        severity="INFO",
+        ip_hash=client_key(request),
+        user_id=response.user.id,
+    )
+    return response
 
 
 @router.post(
@@ -148,10 +217,27 @@ async def refresh_session(
     },
 )
 async def logout_session(
+    request: Request,
     payload: LogoutRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> MessageResponse:
-    await auth_service.logout_session(session, payload)
+    try:
+        user_id = await auth_service.logout_session(session, payload)
+    except AppError:
+        # The only refusal: nobody was ever given this token.
+        emit_security_event(
+            event="auth.logout.failed",
+            severity="WARNING",
+            reason="token_invalid",
+            ip_hash=client_key(request),
+        )
+        raise
+    emit_security_event(
+        event="auth.logout.succeeded",
+        severity="INFO",
+        ip_hash=client_key(request),
+        user_id=user_id,
+    )
     return MessageResponse(message="Session terminated successfully.")
 
 

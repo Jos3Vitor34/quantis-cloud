@@ -4,9 +4,11 @@ import math
 import time
 from collections import deque
 from collections.abc import Callable
+from typing import NoReturn
 
 from fastapi import Request
 
+from app.core.audit_log import emit_security_event
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ErrorCode
 
@@ -182,25 +184,56 @@ def resolve_client_ip(request: Request) -> str:
     return request.client.host if request.client else UNKNOWN_CLIENT
 
 
-def _client_key(request: Request) -> str:
+def client_key(request: Request) -> str:
+    """The digest that stands for the caller's network in the limiters and the security log."""
     return hash_client_ip(resolve_client_ip(request), secret=get_settings().JWT_SECRET_KEY)
 
 
-def _account_key(email: str) -> str:
+def account_key(email: str) -> str:
+    """The digest that stands for an account, registered or not, in the same places."""
     return hash_account_key(email, secret=get_settings().JWT_SECRET_KEY)
 
 
+def _reject(
+    request: Request,
+    *,
+    limiter_name: str,
+    retry_after: int,
+    error_code: ErrorCode,
+    detail: str,
+    account_hash: str | None = None,
+) -> NoReturn:
+    """Log the refusal and answer 429 + `Retry-After`."""
+    emit_security_event(
+        event="rate_limit.rejected",
+        severity="WARNING",
+        scope="ip" if account_hash is None else "account",
+        limiter=limiter_name,
+        error_code=error_code,
+        retry_after=retry_after,
+        ip_hash=client_key(request),
+        account_hash=account_hash,
+    )
+    raise AppError(error_code, detail, status_code=429, headers={"Retry-After": str(retry_after)})
+
+
 def _enforce(
-    request: Request, limiter: SlidingWindowRateLimiter, *, error_code: ErrorCode, detail: str
+    request: Request,
+    limiter: SlidingWindowRateLimiter,
+    *,
+    limiter_name: str,
+    error_code: ErrorCode,
+    detail: str,
 ) -> None:
-    """429 + `Retry-After` once the client's budget on `limiter` is spent."""
-    retry_after = limiter.hit(_client_key(request))
+    """Count the request, or refuse it once the client's budget on `limiter` is spent."""
+    retry_after = limiter.hit(client_key(request))
     if retry_after is not None:
-        raise AppError(
-            error_code,
-            detail,
-            status_code=429,
-            headers={"Retry-After": str(retry_after)},
+        _reject(
+            request,
+            limiter_name=limiter_name,
+            retry_after=retry_after,
+            error_code=error_code,
+            detail=detail,
         )
 
 
@@ -213,6 +246,7 @@ def enforce_demo_rate_limit(request: Request) -> None:
     _enforce(
         request,
         request.app.state.demo_rate_limiter,
+        limiter_name="demo",
         error_code=ErrorCode.AUTH_DEMO_RATE_LIMITED,
         detail="Too many demo sessions requested. Try again later.",
     )
@@ -223,6 +257,7 @@ def enforce_register_rate_limit(request: Request) -> None:
     _enforce(
         request,
         request.app.state.register_rate_limiter,
+        limiter_name="register",
         error_code=ErrorCode.AUTH_RATE_LIMITED,
         detail="Too many registration attempts. Try again later.",
     )
@@ -233,6 +268,7 @@ def enforce_login_rate_limit(request: Request) -> None:
     _enforce(
         request,
         request.app.state.login_rate_limiter,
+        limiter_name="login",
         error_code=ErrorCode.AUTH_RATE_LIMITED,
         detail=LOGIN_RATE_LIMITED_DETAIL,
     )
@@ -245,23 +281,26 @@ def check_login_account_rate_limit(request: Request, email: str) -> None:
     Every address is counted, registered or not, so the refusal does not say which it is.
     """
     limiter: SlidingWindowRateLimiter = request.app.state.login_account_rate_limiter
-    retry_after = limiter.retry_after(_account_key(email))
+    key = account_key(email)
+    retry_after = limiter.retry_after(key)
     if retry_after is not None:
-        raise AppError(
-            ErrorCode.AUTH_RATE_LIMITED,
-            LOGIN_RATE_LIMITED_DETAIL,
-            status_code=429,
-            headers={"Retry-After": str(retry_after)},
+        _reject(
+            request,
+            limiter_name="login_account",
+            retry_after=retry_after,
+            error_code=ErrorCode.AUTH_RATE_LIMITED,
+            detail=LOGIN_RATE_LIMITED_DETAIL,
+            account_hash=key,
         )
 
 
 def record_failed_login_attempt(request: Request, email: str) -> None:
-    request.app.state.login_account_rate_limiter.record(_account_key(email))
+    request.app.state.login_account_rate_limiter.record(account_key(email))
 
 
 def reset_failed_login_attempts(request: Request, email: str) -> None:
     """After a successful sign-in, so a few typos never add up over the day."""
-    request.app.state.login_account_rate_limiter.reset(_account_key(email))
+    request.app.state.login_account_rate_limiter.reset(account_key(email))
 
 
 def enforce_refresh_rate_limit(request: Request) -> None:
@@ -273,6 +312,7 @@ def enforce_refresh_rate_limit(request: Request) -> None:
     _enforce(
         request,
         request.app.state.refresh_rate_limiter,
+        limiter_name="refresh",
         error_code=ErrorCode.AUTH_RATE_LIMITED,
         detail="Too many session renewals. Try again later.",
     )
@@ -283,6 +323,7 @@ def enforce_audit_upload_rate_limit(request: Request) -> None:
     _enforce(
         request,
         request.app.state.audit_upload_rate_limiter,
+        limiter_name="audit_upload",
         error_code=ErrorCode.AUDIT_RATE_LIMITED,
         detail="Too many spreadsheet uploads. Try again later.",
     )
@@ -297,6 +338,7 @@ def check_executive_report_rate_limit(request: Request) -> None:
     _enforce(
         request,
         request.app.state.executive_report_rate_limiter,
+        limiter_name="executive_report",
         error_code=ErrorCode.AUDIT_REPORT_RATE_LIMITED,
         detail="Too many executive report generations. Try again later.",
     )
@@ -304,7 +346,7 @@ def check_executive_report_rate_limit(request: Request) -> None:
 
 def refund_executive_report_rate_limit(request: Request) -> None:
     """Give the generation back when another request cached the report while this one waited."""
-    request.app.state.executive_report_rate_limiter.refund(_client_key(request))
+    request.app.state.executive_report_rate_limiter.refund(client_key(request))
 
 
 def check_audit_export_rate_limit(request: Request) -> None:
@@ -315,6 +357,7 @@ def check_audit_export_rate_limit(request: Request) -> None:
     _enforce(
         request,
         request.app.state.audit_export_rate_limiter,
+        limiter_name="audit_export",
         error_code=ErrorCode.AUDIT_EXPORT_RATE_LIMITED,
         detail="Too many Excel exports. Try again later.",
     )
@@ -327,6 +370,7 @@ def enforce_batch_evaluation_rate_limit(request: Request) -> None:
     _enforce(
         request,
         request.app.state.batch_evaluation_rate_limiter,
+        limiter_name="batch_evaluation",
         error_code=ErrorCode.BATCH_EVALUATION_RATE_LIMITED,
         detail="Too many transaction batch submissions. Try again later.",
     )
