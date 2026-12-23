@@ -21,7 +21,7 @@ def _load_docs() -> dict[str, Any]:
     return docs
 
 
-def _apply(document: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any]:
+def apply_docs(document: dict[str, Any], docs: dict[str, Any]) -> dict[str, Any]:
     """Only what the contract names is described: `ErrorCode`, for one, exists only in the app."""
     document["info"]["description"] = docs["description"]
     document["tags"] = docs["tags"]
@@ -48,6 +48,6 @@ def describe_api(app: FastAPI) -> None:
     def openapi() -> dict[str, Any]:
         # FastAPI caches the document and rebuilds it if the routes change; applying the same
         # prose again changes nothing.
-        return _apply(generate(), _load_docs())
+        return apply_docs(generate(), _load_docs())
 
     app.openapi = openapi  # type: ignore[method-assign]
