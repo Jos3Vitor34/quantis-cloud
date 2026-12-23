@@ -1,5 +1,27 @@
 <!--
 Sync Impact Report
+- Version change: 2.0.0 -> 2.0.1 (2026-12-23; PATCH: drops unused Pandas dependency from stack
+  documentation without replacing it or changing runtime behavior, see Versioning Policy)
+- Modified principles: None
+- Modified sections:
+  - Core Tech Stack & Architectural Boundaries:
+    - Analytical Engine: removed `Pandas` (`NumPy, OpenPyXL`).
+    - AI Advisor: updated wording from `Pandas metrics` to `deterministic statistical metrics`.
+  - Monorepo Structure & Operational Workflow:
+    - `backend/` summary updated from `FastAPI + Pandas + Vertex AI + Alembic` to
+      `FastAPI + NumPy + Vertex AI + Alembic`.
+- Added sections: None
+- Removed sections: None
+- Rationale: `backend/` has zero `pandas` imports; all spreadsheet parsing and statistical checks
+  already run on Python stdlib, NumPy, and OpenPyXL. Removing `pandas` aligns the documented stack
+  with production code and drops an unused heavy dependency (decided during PR #52 and PR #53
+  reviews).
+- Migration plan: remove `pandas` from `backend/pyproject.toml`, refresh `backend/uv.lock`, and
+  update residual comments and `CLAUDE.md` on branch `chore/remove-pandas`.
+- Follow-up TODOs: Claude Code completes the `backend/` and `CLAUDE.md` cleanup on
+  `chore/remove-pandas`.
+
+Previous amendment
 - Version change: 1.1.0 -> 2.0.0 (2026-12-22; MAJOR: replaces a security rule, see Versioning Policy)
 - Modified principles:
   - V. Security by Design: *Direct-to-Storage* (uploads through Signed `PUT` URLs) replaced by
@@ -116,12 +138,12 @@ All components MUST adhere to the designated technology stack and service bounda
 - **Backend & API**: Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2.0 (Async), Alembic. Runs as a
   stateless REST API (`quantis-api` on Cloud Run) handling JWT auth, Signed URL generation, and OIDC
   worker and maintenance endpoints.
-- **Analytical Engine**: Pandas, NumPy, OpenPyXL. MUST execute 100% deterministic math to detect
+- **Analytical Engine**: NumPy, OpenPyXL. MUST execute 100% deterministic math to detect
   duplicates, missing values, and statistical outliers ($Z\text{-Score} > 3.0$ / IQR), generating
   highlighted Excel reports.
 - **AI Advisor**: Google Vertex AI (Gemini 4 Hydrogen via `google-genai` SDK). Authenticates via GCP
-  IAM Service Accounts and MUST use Pydantic Structured Outputs to translate Pandas metrics into
-  executive summaries (never performing raw math in the LLM).
+  IAM Service Accounts and MUST use Pydantic Structured Outputs to translate deterministic
+  statistical metrics into executive summaries (never performing raw math in the LLM).
 - **Frontend**: React, TypeScript, Vite, Tailwind CSS. Packaged as a multi-stage Docker SPA (Node
   build to Nginx Alpine) deployed on Cloud Run (`quantis-web`), featuring 1-click Demo Login and
   direct GCS downloads via Signed URLs v4.
@@ -146,7 +168,7 @@ quantis-cloud/
 ├── .specify/memory/           # Spec Kit governance (constitution.md)
 ├── .github/workflows/         # CI (pytest, ruff, tsc) & CD (Cloud Run)
 ├── specs/                     # Single Source of Truth (domain.md, openapi.yaml)
-├── backend/                   # FastAPI + Pandas + Vertex AI + Alembic (Docker)
+├── backend/                   # FastAPI + NumPy + Vertex AI + Alembic (Docker)
 ├── frontend/                  # React + TypeScript + Vite + Tailwind (Docker)
 ├── sample_data/               # Datasets with intentional anomalies for demo/tests
 ├── .env.example               # Environment variables template
@@ -173,4 +195,4 @@ This Constitution defines the immutable architectural, security, and operational
 - **Runtime Guidance**: Operational terminal rules for Claude Code are maintained in
   `CLAUDE.md` and MUST remain subordinate to this Constitution.
 
-**Version**: 2.0.0 | **Ratified**: 2026-10-24 | **Last Amended**: 2026-12-22
+**Version**: 2.0.1 | **Ratified**: 2026-10-24 | **Last Amended**: 2026-12-23
