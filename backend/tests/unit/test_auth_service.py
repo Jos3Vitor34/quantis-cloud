@@ -10,17 +10,20 @@ import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
 from starlette.requests import Request
 
+from app.core import rate_limit
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.core.rate_limit import SlidingWindowRateLimiter, hash_client_ip, resolve_client_ip
 from app.core.security import hash_password, hash_refresh_token, verify_password
-from app.main import summarize_validation_errors
+from app.main import create_app, summarize_validation_errors
 from app.models import User
 from app.schemas import auth as auth_schemas
 from app.schemas.auth import ErrorCode
@@ -31,6 +34,7 @@ from app.services.auth_service import (
     new_demo_refresh_token,
     new_demo_user,
 )
+from tests.utils import SecurityLog
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
 DEMO_EMAIL = re.compile(r"^demo-([0-9a-f-]{36})@demo\.quantis\.local$")
@@ -261,6 +265,151 @@ def test_idle_keys_are_forgotten() -> None:
     assert limiter.tracked_keys == 1
 
 
+# --- feature 007: peeking, recording failures only, and starting over -------------------------
+
+
+def test_peeking_records_nothing() -> None:
+    limiter = make_limiter(FakeClock(), limit=1)
+
+    assert [limiter.retry_after("account") for _ in range(5)] == [None] * 5
+    assert limiter.tracked_keys == 0
+    assert limiter.hit("account") is None  # the whole budget is still there
+
+
+def test_recorded_failures_spend_the_budget_and_the_peek_says_how_long_to_wait() -> None:
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=2)
+    limiter.record("account")
+    clock.now = 100
+    assert limiter.retry_after("account") is None
+
+    limiter.record("account")
+
+    assert limiter.retry_after("account") == 3500  # the t=0 failure leaves at t=3600
+    assert limiter.retry_after("other") is None
+
+
+def test_failures_recorded_past_the_limit_do_not_extend_the_lockout() -> None:
+    # Attempts already past the peek can all fail together.
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=1)
+    limiter.record("account")
+    clock.now = 1800
+    limiter.record("account")
+
+    assert limiter.retry_after("account") == 1800
+    clock.now = 3600
+    assert limiter.retry_after("account") is None
+
+
+def test_an_old_failure_leaves_the_window_before_a_new_one_is_recorded() -> None:
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=1)
+    limiter.record("account")
+
+    clock.now = 3600
+    limiter.record("account")
+
+    assert limiter.retry_after("account") == 3600
+
+
+def test_peeking_forgets_a_key_whose_window_is_over() -> None:
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=1)
+    limiter.record("account")
+
+    clock.now = 3600
+
+    assert limiter.retry_after("account") is None
+    assert limiter.tracked_keys == 0
+
+
+def test_resetting_a_key_gives_it_a_whole_budget_and_leaves_the_others() -> None:
+    limiter = make_limiter(FakeClock(), limit=1)
+    limiter.record("account")
+    limiter.record("other")
+
+    limiter.reset("account")
+    limiter.reset("never-seen")
+
+    assert limiter.retry_after("account") is None
+    assert limiter.retry_after("other") is not None
+
+
+def test_recording_evicts_the_oldest_key_at_the_cap() -> None:
+    limiter = make_capped_limiter(max_keys=2)
+    for key in ("a", "b", "b", "c"):
+        limiter.record(key)
+
+    assert limiter.tracked_keys == 2
+    assert limiter.retry_after("a") is None
+    assert limiter.retry_after("b") is not None
+    assert limiter.retry_after("c") is not None
+
+
+def test_recording_drops_the_keys_that_went_idle() -> None:
+    clock = FakeClock()
+    limiter = make_limiter(clock, limit=1)
+    limiter.record("stale")
+
+    clock.now = 3601
+    limiter.record("fresh")
+
+    assert limiter.tracked_keys == 1
+
+
+def test_the_account_key_is_a_salted_digest_of_the_normalized_email() -> None:
+    key = rate_limit.hash_account_key("  Analyst@Quantis.IO ", secret="pepper")
+
+    assert key == hashlib.sha256(b"account:analyst@quantis.io:pepper").hexdigest()
+    assert key == rate_limit.hash_account_key("analyst@quantis.io", secret="pepper")
+    assert key != rate_limit.hash_account_key("analyst@quantis.io", secret="other")
+
+
+def test_an_account_key_is_never_an_address_key() -> None:
+    assert rate_limit.hash_account_key("unknown", secret="pepper") != hash_client_ip(
+        "unknown", secret="pepper"
+    )
+
+
+def login_request(app: SimpleNamespace, host: str) -> Request:
+    return Request({"type": "http", "headers": [], "client": (host, 5000), "app": app})
+
+
+def test_an_account_out_of_failures_is_refused_from_every_address() -> None:
+    limiter = make_limiter(FakeClock(), limit=2)
+    app = SimpleNamespace(state=SimpleNamespace(login_account_rate_limiter=limiter))
+    for host in ("198.51.100.1", "198.51.100.2"):
+        rate_limit.check_login_account_rate_limit(login_request(app, host), "a@quantis.io")
+        rate_limit.record_failed_login_attempt(login_request(app, host), "a@quantis.io")
+
+    with pytest.raises(AppError) as raised:
+        rate_limit.check_login_account_rate_limit(
+            login_request(app, "198.51.100.3"), "a@quantis.io"
+        )
+
+    assert raised.value.status_code == 429
+    assert raised.value.error_code == ErrorCode.AUTH_RATE_LIMITED
+    assert raised.value.detail == "Too many sign-in attempts. Try again later."
+    assert raised.value.headers == {"Retry-After": "3600"}
+    rate_limit.check_login_account_rate_limit(login_request(app, "198.51.100.3"), "b@quantis.io")
+    rate_limit.reset_failed_login_attempts(login_request(app, "198.51.100.3"), "a@quantis.io")
+    rate_limit.check_login_account_rate_limit(login_request(app, "198.51.100.3"), "a@quantis.io")
+
+
+def test_the_app_sizes_the_account_limiter_by_its_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW", "1")
+    monkeypatch.setenv("LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS", "120")
+    get_settings.cache_clear()
+
+    limiter = create_app().state.login_account_rate_limiter
+    limiter.record("account")
+
+    assert limiter.retry_after("account") == 120
+
+
 # --- client identity --------------------------------------------------------------------------
 
 
@@ -275,6 +424,110 @@ def test_client_ip_hash_is_a_salted_sha256_hex_digest() -> None:
     assert digest == hashlib.sha256(b"203.0.113.7:pepper").hexdigest()
     assert "203.0.113.7" not in digest
     assert digest != hash_client_ip("203.0.113.7", secret="other")
+
+
+# The feature 007 names are reached as module attributes, so each test fails on its own until
+# they exist.
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        pytest.param("2001:db8:abcd:12::1", id="compressed"),
+        pytest.param("2001:0db8:abcd:0012:ffff:ffff:ffff:ffff", id="expanded"),
+        pytest.param("2001:DB8:ABCD:12::dead:beef", id="uppercase"),
+        pytest.param("[2001:db8:abcd:12::7]", id="bracketed"),
+        pytest.param("2001:db8:abcd:12::9%eth0", id="zone-id"),
+        pytest.param(" [2001:db8:abcd:12::a%1] ", id="padded-bracketed-zone-id"),
+    ],
+)
+def test_ipv6_addresses_of_one_64_network_share_a_bucket(address: str) -> None:
+    assert rate_limit.normalize_client_ip(address) == "2001:db8:abcd:12::/64"
+    assert hash_client_ip(address, secret="pepper") == hash_client_ip(
+        "2001:db8:abcd:12::1", secret="pepper"
+    )
+
+
+def test_ipv6_addresses_of_different_64_networks_keep_their_own_buckets() -> None:
+    assert rate_limit.normalize_client_ip("2001:db8:abcd:13::1") == "2001:db8:abcd:13::/64"
+    assert hash_client_ip("2001:db8:abcd:12::1", secret="pepper") != hash_client_ip(
+        "2001:db8:abcd:13::1", secret="pepper"
+    )
+
+
+@pytest.mark.parametrize("mapped", ["::ffff:198.51.100.1", "::ffff:c633:6401"])
+def test_an_ipv4_mapped_ipv6_address_is_its_ipv4_address(mapped: str) -> None:
+    # Masked to /64 instead, every mapped IPv4 client would share one bucket.
+    assert rate_limit.normalize_client_ip(mapped) == "198.51.100.1"
+    assert hash_client_ip(mapped, secret="pepper") == hash_client_ip(
+        "198.51.100.1", secret="pepper"
+    )
+    assert hash_client_ip(mapped, secret="pepper") != hash_client_ip(
+        "::ffff:198.51.100.2", secret="pepper"
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "bucket"),
+    [
+        pytest.param("203.0.113.7", "203.0.113.7", id="ipv4"),
+        pytest.param(" 203.0.113.7 ", "203.0.113.7", id="padded-ipv4"),
+        pytest.param("unknown", "unknown", id="unknown"),
+        pytest.param(" testclient ", "testclient", id="not-an-address"),
+        pytest.param("", "unknown", id="empty"),
+        pytest.param("   ", "unknown", id="blank"),
+        pytest.param("[]", "unknown", id="empty-brackets"),
+        pytest.param("%eth0", "unknown", id="zone-id-alone"),
+    ],
+)
+def test_ipv4_addresses_and_fallbacks_are_kept(raw: str, bucket: str) -> None:
+    assert rate_limit.normalize_client_ip(raw) == bucket
+
+
+@pytest.mark.parametrize(
+    ("limiter", "guard"),
+    [
+        ("demo_rate_limiter", rate_limit.enforce_demo_rate_limit),
+        ("register_rate_limiter", rate_limit.enforce_register_rate_limit),
+        ("login_rate_limiter", rate_limit.enforce_login_rate_limit),
+        ("refresh_rate_limiter", rate_limit.enforce_refresh_rate_limit),
+        ("audit_upload_rate_limiter", rate_limit.enforce_audit_upload_rate_limit),
+        ("executive_report_rate_limiter", rate_limit.check_executive_report_rate_limit),
+        ("audit_export_rate_limiter", rate_limit.check_audit_export_rate_limit),
+        ("batch_evaluation_rate_limiter", rate_limit.enforce_batch_evaluation_rate_limit),
+    ],
+)
+def test_every_limiter_counts_a_rotating_ipv6_client_once(
+    limiter: str, guard: Callable[[Request], None]
+) -> None:
+    state = SimpleNamespace(**{limiter: make_limiter(FakeClock(), limit=2)})
+
+    def call_from(host: str) -> None:
+        scope = {"type": "http", "headers": [], "client": (host, 5000)}
+        guard(Request({**scope, "app": SimpleNamespace(state=state)}))
+
+    with SecurityLog.capture() as log:
+        call_from("2001:db8:abcd:12::1")
+        call_from("2001:db8:abcd:12::2")
+        assert log.events == []
+        with pytest.raises(AppError) as raised:
+            call_from("2001:db8:abcd:12:ffff::3")
+        assert raised.value.status_code == 429
+        call_from("2001:db8:abcd:13::1")  # another network has its own budget
+
+    network = hash_client_ip("2001:db8:abcd:12::", secret=get_settings().JWT_SECRET_KEY)
+    assert log.events == [
+        {
+            "severity": "WARNING",
+            "logger": "app.security",
+            "event": "rate_limit.rejected",
+            "scope": "ip",
+            "limiter": limiter.removesuffix("_rate_limiter"),
+            "error_code": raised.value.error_code.value,
+            "retry_after": 3600,
+            "ip_hash": network[:16],
+        }
+    ]
 
 
 def test_locally_the_socket_address_is_used_and_forwarded_headers_are_ignored() -> None:

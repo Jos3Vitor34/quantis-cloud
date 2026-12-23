@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.v1.router import api_router
+from app.core.audit_log import SECURITY_LOGGER_NAME
 from app.core.body_guard import BodyRule, LargeBodies, RequestBodyGuard, SizeLimit
 from app.core.config import Settings, get_settings
 from app.core.database import get_engine
@@ -175,18 +176,26 @@ async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
     await get_engine().dispose()
 
 
+def _log_to_stderr(name: str, line_format: str) -> logging.Logger:
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+    if not any(isinstance(handler, logging.StreamHandler) for handler in logger.handlers):
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter(line_format))
+        logger.addHandler(handler)
+    return logger
+
+
 def _configure_app_logging() -> None:
     """INFO and above from the `app.*` loggers to stderr, which Cloud Run ships to Logging.
 
     uvicorn configures only its own loggers, so without this the root's WARNING level drops
     every INFO record (the maintenance sweep's counters among them). Idempotent.
     """
-    logger = logging.getLogger("app")
-    logger.setLevel(logging.INFO)
-    if not any(isinstance(handler, logging.StreamHandler) for handler in logger.handlers):
-        handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
-        logger.addHandler(handler)
+    _log_to_stderr("app", "%(levelname)s %(name)s: %(message)s")
+    # Cloud Logging reads a line as JSON only when nothing stands before it, so these events skip
+    # the format above.
+    _log_to_stderr(SECURITY_LOGGER_NAME, "%(message)s").propagate = False
 
 
 def create_app() -> FastAPI:
@@ -205,6 +214,11 @@ def create_app() -> FastAPI:
     app.state.login_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.LOGIN_RATE_LIMIT_PER_MINUTE,
         window_seconds=LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    # Feature 007: failed sign-ins per account, from any network.
+    app.state.login_account_rate_limiter = SlidingWindowRateLimiter(
+        limit=settings.LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW,
+        window_seconds=settings.LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS,
     )
     app.state.refresh_rate_limiter = SlidingWindowRateLimiter(
         limit=settings.REFRESH_RATE_LIMIT_PER_HOUR,

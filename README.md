@@ -161,7 +161,7 @@ Payment batches go through the same three stages (rules, model, number check), w
 
 - **Formula injection:** cells that start with `=`, `+`, `-` or `@` are flagged and stored as text (signed numbers and ordinary XLSX formulas such as `=SUM(...)` are not flagged), and the Excel export never contains a live formula. Formula contents are not sent to the model.
 - **Sessions:** Argon2id passwords, 15-minute access tokens, and single-use refresh tokens stored only as hashes.
-- **Isolation:** another user's data returns `404`, and request limits apply per IP address.
+- **Isolation:** another user's data returns `404`, and request limits apply per IP address (per `/64` network on IPv6). Ten failed sign-ins in 15 minutes block further attempts on that account, wherever they come from.
 - **AI cost:** the whole project has a daily cap on model calls, counted in PostgreSQL so that it holds across instances. A call that cannot be counted is not made, and the rules engine writes the report.
 - **Memory:** every request body has a size limit that applies before it is parsed, and XLSX files are also limited while they are read, because a small file can expand enough to take a server down.
 

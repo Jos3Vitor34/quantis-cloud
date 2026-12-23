@@ -1,3 +1,4 @@
+import uuid
 from enum import StrEnum
 
 
@@ -26,7 +27,11 @@ class ErrorCode(StrEnum):
 
 
 class AppError(Exception):
-    """Domain error rendered as `ErrorResponse` (`{detail, error_code}`) by the app handlers."""
+    """Domain error rendered as `ErrorResponse` (`{detail, error_code}`) by the app handlers.
+
+    `log_user_id` names the account a refused credential belongs to. It is for the security log
+    only and never part of the response.
+    """
 
     def __init__(
         self,
@@ -35,9 +40,11 @@ class AppError(Exception):
         *,
         status_code: int = 401,
         headers: dict[str, str] | None = None,
+        log_user_id: uuid.UUID | None = None,
     ) -> None:
         super().__init__(detail)
         self.error_code = error_code
         self.detail = detail
         self.status_code = status_code
         self.headers = headers
+        self.log_user_id = log_user_id

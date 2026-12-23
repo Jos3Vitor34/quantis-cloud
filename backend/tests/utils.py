@@ -1,4 +1,8 @@
-from collections.abc import AsyncIterator
+import contextlib
+import json
+import logging
+from collections.abc import AsyncIterator, Iterator
+from typing import Any, Self
 
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,3 +23,36 @@ def build_app(db_session: AsyncSession) -> FastAPI:
 
     app.dependency_overrides[get_db_session] = _session
     return app
+
+
+class SecurityLog(logging.Handler):
+    """What the app writes to `app.security`, which does not reach the root logger or `caplog`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+    @property
+    def lines(self) -> list[str]:
+        return [record.getMessage() for record in self.records]
+
+    @property
+    def events(self) -> list[dict[str, Any]]:
+        return [json.loads(line) for line in self.lines]
+
+    @classmethod
+    @contextlib.contextmanager
+    def capture(cls) -> Iterator[Self]:
+        logger = logging.getLogger("app.security")
+        handler = cls()
+        level = logger.level
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+        try:
+            yield handler
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(level)

@@ -1,7 +1,7 @@
 # Quantis Cloud — Canonical Domain Specification (`specs/domain.md`)
 
 **Status**: Active | **Single Source of Truth**: Domain Entities & Business Invariants  
-**Last Updated**: 2026-12-22 (PRs #41–#42 resource limits & review follow-up — Signed Off; Constitution v2.0.0; §2.9 terminal-state immutability ruling; §2.10 daily Vertex AI ceiling, PR #46 — Signed Off; PRs #48–#49 abuse/cost limits & prod docs — Signed Off; §2.9 standard-account retention rule added)
+**Last Updated**: 2026-12-23 (Feature 007: IPv6 `/64` rate-limit normalization, per-account failed-login throttling, structured JSON security audit logging & SQL parameter redaction added; prior PRs #41–#53 signed off)
 
 ---
 
@@ -305,3 +305,36 @@ Counts the Vertex AI attempts of the whole project per UTC day, so that cost has
 2. **Atomic Reservation**: each attempt is reserved before it is sent, by one conditional `INSERT ... ON CONFLICT DO UPDATE ... WHERE attempts < limit RETURNING attempts`, committed on its own short session before the request to the model starts.
 3. **Fail Closed**: when the reservation is refused, errors or takes longer than 5 seconds, the attempt MUST NOT be sent. The request still completes with its deterministic result and no error reaches the client.
 4. **No Spending Without a Call**: a disabled advisor (`VERTEX_AI_ENABLED = false`), a client that cannot be created, a clean batch and a cached report reserve nothing.
+
+---
+
+### 2.11 Rate-Limit Network Normalization, Account Login Throttling & Security Audit Logging (`Feature 007`)
+
+Defense-in-depth controls governing client identity bucketing, brute-force resistance, structured security observability, and PII-safe database error logging across `quantis-api` (without introducing Redis or violating Constitution Principle VI):
+
+1. **IPv6 `/64` Network Grouping Across All IP Rate Limiters**:
+   - Every IP-scoped sliding-window rate limiter (`demo`, `register`, `login`, `refresh`, `audit_upload`, `executive_report`, `audit_export`, `batch_evaluation`) MUST normalize the resolved client IP (`normalize_client_ip`) before hashing:
+     - **IPv4**: canonical string representation (e.g., `203.0.113.5`).
+     - **IPv4-mapped IPv6** (`::ffff:a.b.c.d`): unwrapped to its IPv4 address (`a.b.c.d`) so mapped IPv4 clients never collide into a shared `::ffff:0:0/64` bucket.
+     - **IPv6**: masked to its canonical `/64` network prefix (e.g., `2001:db8:abcd:12::/64`), stripping any optional brackets (`[...]`) or zone identifiers (`%...`) prior to masking, so cycling interface IDs within a single `/64` allocation cannot bypass any rate limiter.
+     - **Unparseable / Missing**: trimmed non-empty fallback string or `"unknown"`.
+   - Raw client IPs MUST NEVER be stored in memory or emitted to logs; only salted SHA-256 digests (`hash_client_ip`, salted with `JWT_SECRET_KEY`) are held in limiter tables.
+2. **Per-Account Failed-Login Throttling (`POST /api/v1/auth/login`)**:
+   - In addition to the per-network login limit (`LOGIN_RATE_LIMIT_PER_MINUTE`, default `10`/minute/network), `POST /api/v1/auth/login` MUST enforce an in-memory sliding-window failed-login limit per normalized email address:
+     - Defaults: `LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW = 10` failed attempts per `LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS = 900` (15 minutes), both configurable (`> 0`) and bounded by `DEFAULT_MAX_KEYS = 10_000`.
+     - Key: domain-separated salted SHA-256 digest (`hash_account_key(normalized_email, secret=JWT_SECRET_KEY)` using prefix `account:`) so plaintext emails are never stored in memory and account keys cannot collide with IP keys.
+     - **Check-before-work, record-on-failure, reset-on-success**: After the IP rate limit and request-body validation, the endpoint MUST peek (`retry_after`) at the account bucket **before** querying PostgreSQL or acquiring an Argon2id password slot. If already exhausted, it MUST immediately reject with `429 Too Many Requests` (`AUTH_RATE_LIMITED`, generic message, and `Retry-After` header >= 1 s) without extending the lockout window, querying the database, or spending Argon2id CPU.
+     - On `AUTH_INVALID_CREDENTIALS` (wrong password, unrecognized email, or demo email), exactly one failure hit MUST be recorded against `account_key` (capped at `limit` so concurrent bursts never inflate the deque). On `200 OK` login success, `account_key` MUST be cleared (`reset`).
+     - **Anti-Enumeration**: Unknown emails and demo accounts MUST be throttled identically to registered standard accounts so per-account rate limiting never discloses account existence.
+     - **Accepted Targeted-Lockout Trade-Off**: Any per-account failed-login limiter without CAPTCHA, trusted-device cookies, or out-of-band email unlock allows an adversary who already knows a victim's email address to keep the account throttled by sending fresh wrong passwords as slots expire. This is accepted over unbounded distributed brute force and mitigated by the short 15-minute self-healing sliding window, per-network `/64` throttling, and Cloud Monitoring spike alerting.
+3. **Structured JSON Security Audit Logging (`app.security`)**:
+   - `quantis-api` MUST emit single-line structured JSON log entries on the dedicated `app.security` logger (`propagate = False`, raw `%(message)s` formatter so Google Cloud Logging ingests them as queryable `jsonPayload` with top-level `"severity"` mapped automatically) for authentication lifecycle and rate-limit events:
+     - `auth.register.succeeded` (`INFO`), `auth.register.failed` (`WARNING`)
+     - `auth.login.succeeded` (`INFO`), `auth.login.failed` (`WARNING`)
+     - `auth.demo.succeeded` (`INFO`)
+     - `auth.refresh.succeeded` (`INFO`), `auth.refresh.failed` (`WARNING`, distinguishing `token_invalid`, `token_revoked`, `token_expired`, `demo_session_expired`)
+     - `auth.logout.succeeded` (`INFO`), `auth.logout.failed` (`WARNING`)
+     - `rate_limit.rejected` (`WARNING`, with `scope` in `{"ip", "account"}`, `limiter`, `error_code`, `retry_after`)
+   - **Zero-PII Log Invariant**: Security audit logs MUST NEVER contain plaintext email addresses, raw IP addresses, passwords, JWTs, refresh tokens, or financial payloads. Actor correlation fields (`ip_hash`, `account_hash`) MUST be truncated to the first **16 hex characters** of the salted SHA-256 digest; `user_id` (UUID string) is included only when resolved to a real user record.
+4. **Database Exception Parameter Redaction**:
+   - The async SQLAlchemy engine (`create_async_engine`) MUST enable `hide_parameters=True` so SQLAlchemy never formats bound SQL parameters (emails, token hashes, financial ledger values) into `StatementError` messages or SQL logs. PostgreSQL server-generated `DETAIL:` lines on unhandled constraint violations are separate from SQLAlchemy's parameter formatter (expected business constraints such as duplicate registration emails are caught and converted into domain `AppError`s without logging tracebacks).

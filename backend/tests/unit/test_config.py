@@ -22,6 +22,8 @@ SETTINGS_ENV_VARS = (
     "REGISTER_RATE_LIMIT_PER_HOUR",
     "LOGIN_RATE_LIMIT_PER_MINUTE",
     "REFRESH_RATE_LIMIT_PER_HOUR",
+    "LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW",
+    "LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS",
     "PASSWORD_OP_TIMEOUT_SECONDS",
     "CORS_ORIGINS",
     "K_SERVICE",
@@ -97,6 +99,16 @@ def test_defaults_match_spec() -> None:
     assert env_example_values()["REFRESH_RATE_LIMIT_PER_HOUR"] == "60"
     assert settings.PASSWORD_OP_TIMEOUT_SECONDS == 2.0
     assert settings.CORS_ORIGINS == ["http://localhost:5173"]
+
+
+def test_an_account_takes_ten_failed_logins_per_fifteen_minutes() -> None:
+    settings = make_settings()
+
+    assert settings.LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW == 10
+    assert settings.LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS == 900
+    documented = env_example_values()
+    assert documented["LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW"] == "10"
+    assert documented["LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS"] == "900"
 
 
 # --- Feature 002: spreadsheet ingestion & audit worker (T005) --------------------------------
@@ -440,6 +452,8 @@ def test_values_are_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> No
     [
         "REGISTER_RATE_LIMIT_PER_HOUR",
         "LOGIN_RATE_LIMIT_PER_MINUTE",
+        "LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW",
+        "LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS",
         "PASSWORD_OP_TIMEOUT_SECONDS",
     ],
 )

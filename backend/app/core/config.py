@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     DEMO_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
     REGISTER_RATE_LIMIT_PER_HOUR: int = Field(default=10, gt=0)
     LOGIN_RATE_LIMIT_PER_MINUTE: int = Field(default=10, gt=0)
+    # Failed sign-ins on one e-mail address, whichever networks they come from (domain.md 2.11).
+    LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW: int = Field(default=10, gt=0)
+    LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=900, gt=0)
     # Every renewal inserts a refresh token row that is kept for days. A page renews about four
     # times an hour, so this leaves room for many visitors behind one address.
     REFRESH_RATE_LIMIT_PER_HOUR: int = Field(default=60, gt=0)

@@ -410,6 +410,20 @@ def test_cd_states_the_limits_that_bound_the_cost_of_both_services() -> None:
     assert "--timeout=15" in web
 
 
+def test_cd_runs_each_service_as_its_own_service_account() -> None:
+    # Left out, the web service would run as the project's default account, which can edit
+    # everything in the project; nginx needs no permission at all.
+    env = workflow("cd.yml")["env"]
+    deploys = [c for c in job_commands(deploy_job()) if c.startswith("gcloud run deploy")]
+    api, web = (command.split() for command in deploys)
+
+    domain = "${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com"
+    assert env["API_RUNTIME_SERVICE_ACCOUNT"] == f"quantis-api-runner@{domain}"
+    assert env["WEB_RUNTIME_SERVICE_ACCOUNT"] == f"quantis-web-runner@{domain}"
+    assert '--service-account="$API_RUNTIME_SERVICE_ACCOUNT"' in api
+    assert '--service-account="$WEB_RUNTIME_SERVICE_ACCOUNT"' in web
+
+
 def test_cd_gives_the_api_a_request_timeout_as_long_as_the_cloud_tasks_deadline() -> None:
     # Feature 006: Cloud Tasks waits CLOUD_TASKS_DISPATCH_DEADLINE_SECONDS (600) for a worker
     # request; Cloud Run must not cut it off first (its default is 300 s).

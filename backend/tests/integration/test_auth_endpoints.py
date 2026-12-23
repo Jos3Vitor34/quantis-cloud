@@ -7,18 +7,19 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import event, func, select
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db_session
+from app.core.rate_limit import SlidingWindowRateLimiter, hash_account_key, hash_client_ip
 from app.core.security import (
     create_access_token,
     decode_access_token,
@@ -27,7 +28,7 @@ from app.core.security import (
 )
 from app.models import RefreshToken, User
 from app.services import auth_service
-from tests.utils import build_app
+from tests.utils import SecurityLog, build_app
 
 DEMO_PATH = "/api/v1/auth/demo"
 ME_PATH = "/api/v1/auth/me"
@@ -633,6 +634,73 @@ async def test_budgets_are_per_client_ip_behind_cloud_run(
     assert other.status_code != 429
 
 
+async def test_rotating_ipv6_addresses_in_one_64_network_does_not_reset_the_login_budget(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging")
+
+    async with client_for(db_session) as client:
+        # A different account each time, so only the network's budget is at stake.
+        rotated = [
+            await attempt_login(
+                client,
+                email=f"ghost-{index}@quantis.io",
+                **{"X-Forwarded-For": f"2001:db8:abcd:12::{index:x}"},
+            )
+            for index in range(1, 51)
+        ]
+        neighbour = await attempt_login(client, **{"X-Forwarded-For": "2001:db8:abcd:13::1"})
+
+    assert [r.status_code for r in rotated] == [401] * 10 + [429] * 40
+    assert rotated[-1].json()["error_code"] == "AUTH_RATE_LIMITED"
+    assert 0 < int(rotated[-1].headers["Retry-After"]) <= 60
+    assert neighbour.status_code == 401
+
+
+@pytest.mark.parametrize(
+    ("path", "setting"),
+    [
+        pytest.param(DEMO_PATH, "DEMO_RATE_LIMIT_PER_HOUR", id="demo"),
+        pytest.param(REGISTER_PATH, "REGISTER_RATE_LIMIT_PER_HOUR", id="register"),
+        pytest.param("/api/v1/auth/refresh", "REFRESH_RATE_LIMIT_PER_HOUR", id="refresh"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("first", "same_client", "other_client"),
+    [
+        pytest.param(
+            "2001:db8:abcd:12::1", "2001:db8:abcd:12::2", "2001:db8:abcd:13::1", id="ipv6-64"
+        ),
+        pytest.param(
+            "198.51.100.1", "::ffff:198.51.100.1", "::ffff:198.51.100.2", id="ipv4-mapped"
+        ),
+    ],
+)
+async def test_the_other_auth_budgets_are_per_network_too(
+    first: str,
+    same_client: str,
+    other_client: str,
+    path: str,
+    setting: str,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configure(monkeypatch, ENV="staging", **{setting: "1"})
+    payload = {"email": EMAIL, "password": PASSWORD}
+    if path.endswith("/refresh"):
+        payload = {"refresh_token": "x" * 64}
+
+    async with client_for(db_session) as client:
+        statuses = [
+            (await client.post(path, json=payload, headers={"X-Forwarded-For": ip})).status_code
+            for ip in (first, same_client, other_client)
+        ]
+
+    assert statuses[0] != 429
+    assert statuses[1] == 429
+    assert statuses[2] != 429
+
+
 async def test_malformed_login_requests_still_spend_the_budget(
     db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -715,6 +783,169 @@ async def test_a_saturated_password_pool_answers_429_with_a_five_second_retry(
     }
     assert await count_rows(db_session, User) == 0
     assert await count_rows(db_session, RefreshToken) == 0
+
+
+# --- feature 007: failed sign-ins per account --------------------------------------------------
+
+WRONG_PASSWORD = "Wr0ngPassword"
+TOO_MANY_SIGN_INS = {
+    "detail": "Too many sign-in attempts. Try again later.",
+    "error_code": "AUTH_RATE_LIMITED",
+}
+
+
+def network(index: int) -> dict[str, str]:
+    """A client network of its own: IPv4 addresses and IPv6 /64 prefixes in turn."""
+    ip = f"198.51.100.{index}" if index % 2 else f"2001:db8:abcd:{index:x}::1"
+    return {"X-Forwarded-For": ip}
+
+
+@contextlib.contextmanager
+def counted_work(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Every SQL statement sent and every password verified inside the block."""
+    work: list[str] = []
+
+    def counting_verify(password: str, hashed_password: str) -> bool:
+        work.append("argon2id")
+        return verify_password(password, hashed_password)
+
+    def on_statement(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        work.append(statement)
+
+    assert isinstance(db_session.bind, AsyncConnection)
+    connection = db_session.bind.sync_connection
+    event.listen(connection, "before_cursor_execute", on_statement)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(auth_service, "verify_password", counting_verify)
+            yield work
+    finally:
+        event.remove(connection, "before_cursor_execute", on_statement)
+
+
+async def test_ten_failures_from_ten_networks_close_the_account_to_every_network(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging")
+    spellings = [EMAIL, "  Analyst@Quantis.IO ", "ANALYST@QUANTIS.IO"]
+
+    async with client_for(db_session) as client:
+        await register(client)
+        failures = [
+            await attempt_login(
+                client, email=spellings[index % 3], password=WRONG_PASSWORD, **network(index)
+            )
+            for index in range(1, 11)
+        ]
+        with counted_work(db_session, monkeypatch) as work:
+            # Even the right password: the refusal must not tell a guess apart.
+            refused = await attempt_login(client, **network(11))
+        other_account = await attempt_login(client, email="ghost@quantis.io", **network(11))
+
+    assert [r.status_code for r in failures] == [401] * 10
+    assert refused.status_code == 429
+    assert refused.json() == TOO_MANY_SIGN_INS
+    assert 0 < int(refused.headers["Retry-After"]) <= 900
+    assert work == []
+    assert other_account.status_code == 401
+
+
+async def test_an_admitted_sign_in_is_seen_by_the_work_counter(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Proves the empty list above means something.
+    async with client_for(db_session) as client:
+        with counted_work(db_session, monkeypatch) as work:
+            await attempt_login(client)
+
+    assert work.count("argon2id") == 1
+    assert any("FROM users" in statement for statement in work)
+
+
+async def test_refused_sign_ins_do_not_extend_the_account_lockout(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging")
+    now = 0.0
+    app = build_app(db_session)
+    app.state.login_account_rate_limiter = SlidingWindowRateLimiter(
+        limit=2, window_seconds=900, clock=lambda: now
+    )
+
+    async with client_for(db_session, app) as client:
+        for index in (1, 2):
+            await attempt_login(client, **network(index))
+        waits = []
+        for now in (300.0, 600.0, 899.5):  # noqa: B007 - read by the limiter's clock
+            waits.append((await attempt_login(client, **network(3))).headers["Retry-After"])
+        now = 900.0
+        reopened = await attempt_login(client, **network(3))
+
+    assert waits == ["600", "300", "1"]
+    assert reopened.status_code == 401
+
+
+async def test_a_successful_sign_in_clears_the_failures_of_the_account(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging", LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="2")
+
+    async with client_for(db_session) as client:
+        await register(client)
+        attempts = [WRONG_PASSWORD, PASSWORD, WRONG_PASSWORD, PASSWORD, WRONG_PASSWORD]
+        mixed = [
+            (await attempt_login(client, password=password, **network(index))).status_code
+            for index, password in enumerate(attempts, start=1)
+        ]
+        valid = [
+            (await attempt_login(client, **network(index))).status_code for index in range(6, 12)
+        ]
+
+    assert mixed == [401, 200, 401, 200, 401]
+    assert valid == [200] * 6  # successes never count
+
+
+async def test_every_kind_of_account_is_throttled_alike(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging", LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="3")
+
+    async with client_for(db_session) as client:
+        await register(client)
+        demo = (await client.post(DEMO_PATH)).json()["user"]["email"]
+        answers = {}
+        for start, email in ((1, EMAIL), (11, "ghost@quantis.io"), (21, demo)):
+            responses = [
+                await attempt_login(
+                    client, email=email, password=WRONG_PASSWORD, **network(start + index)
+                )
+                for index in range(4)
+            ]
+            answers[email] = [(r.status_code, r.json()) for r in responses]
+
+    assert answers[EMAIL] == [(401, INVALID_CREDENTIALS)] * 3 + [(429, TOO_MANY_SIGN_INS)]
+    assert answers["ghost@quantis.io"] == answers[EMAIL]
+    assert answers[demo] == answers[EMAIL]
+
+
+async def test_only_wrong_credentials_count_against_the_account(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(
+        monkeypatch,
+        ENV="staging",
+        LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="1",
+        PASSWORD_OP_TIMEOUT_SECONDS="0.1",
+    )
+
+    async with client_for(db_session) as client:
+        malformed = await attempt_login(client, password="", **network(1))
+        async with saturated_password_pool(monkeypatch):
+            busy = await attempt_login(client, **network(2))
+        next_attempt = await attempt_login(client, **network(3))
+
+    assert (malformed.status_code, busy.status_code) == (422, 429)
+    assert next_attempt.status_code == 401
 
 
 # --- T039a: 422 details never echo the validation regex ---------------------------------------
@@ -1066,3 +1297,221 @@ async def test_a_demo_session_can_log_out(client: httpx.AsyncClient) -> None:
 
     assert (await logout_with(client, demo["refresh_token"])).json() == LOGGED_OUT
     assert (await refresh_with(client, demo["refresh_token"])).status_code == 401
+
+
+# --- feature 007: security events ---------------------------------------------------------------
+
+CLIENT_IP = "198.51.100.77"
+
+
+def client_fields(ip: str = CLIENT_IP) -> dict[str, str]:
+    digest_of_ip = hash_client_ip(ip, secret=get_settings().JWT_SECRET_KEY)
+    return {"logger": "app.security", "ip_hash": digest_of_ip[:16]}
+
+
+def account_hash(email: str = EMAIL) -> str:
+    return hash_account_key(email, secret=get_settings().JWT_SECRET_KEY)[:16]
+
+
+def info(name: str, **fields: Any) -> dict[str, Any]:
+    return {"severity": "INFO", "event": name, **client_fields(), **fields}
+
+
+def warning(name: str, **fields: Any) -> dict[str, Any]:
+    return {"severity": "WARNING", "event": name, **client_fields(), **fields}
+
+
+@pytest.fixture
+async def visitor(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[httpx.AsyncClient]:
+    """One client with a known public address, as Cloud Run reports it."""
+    configure(monkeypatch, ENV="staging")
+    async with client_for(db_session) as client:
+        client.headers["X-Forwarded-For"] = CLIENT_IP
+        yield client
+
+
+@pytest.fixture
+def security_log() -> Iterator[SecurityLog]:
+    with SecurityLog.capture() as log:
+        yield log
+
+
+async def test_registrations_are_logged(
+    visitor: httpx.AsyncClient, security_log: SecurityLog
+) -> None:
+    created = await register(visitor)
+    duplicate = await register(visitor, "  ANALYST@quantis.io ")
+
+    assert (created.status_code, duplicate.status_code) == (201, 409)
+    assert security_log.events == [
+        info("auth.register.succeeded", user_id=created.json()["id"]),
+        warning("auth.register.failed", reason="email_already_exists", account_hash=account_hash()),
+    ]
+
+
+async def test_sign_ins_are_logged(visitor: httpx.AsyncClient, security_log: SecurityLog) -> None:
+    user_id = (await register(visitor)).json()["id"]
+    security_log.records.clear()
+
+    await attempt_login(visitor)
+    await attempt_login(visitor, password=WRONG_PASSWORD)
+    await attempt_login(visitor, email="ghost@quantis.io")
+
+    # The event for an address nobody registered looks the same, but for its hash.
+    failed = {"reason": "invalid_credentials"}
+    assert security_log.events == [
+        info("auth.login.succeeded", user_id=user_id),
+        warning("auth.login.failed", **failed, account_hash=account_hash()),
+        warning("auth.login.failed", **failed, account_hash=account_hash("ghost@quantis.io")),
+    ]
+
+
+async def test_demo_sessions_are_logged(
+    visitor: httpx.AsyncClient, security_log: SecurityLog
+) -> None:
+    demo = (await visitor.post(DEMO_PATH)).json()
+
+    assert security_log.events == [info("auth.demo.succeeded", user_id=demo["user"]["id"])]
+
+
+async def test_renewals_and_replays_are_logged_with_the_account_they_belong_to(
+    visitor: httpx.AsyncClient, security_log: SecurityLog
+) -> None:
+    session = await registered_login(visitor)
+    user_id = session["user"]["id"]
+    security_log.records.clear()
+
+    await refresh_with(visitor, session["refresh_token"])
+    await refresh_with(visitor, session["refresh_token"])
+    await refresh_with(visitor, "u" * 64)
+
+    assert security_log.events == [
+        info("auth.refresh.succeeded", user_id=user_id),
+        warning("auth.refresh.failed", reason="token_revoked", user_id=user_id),
+        warning("auth.refresh.failed", reason="token_invalid"),
+    ]
+
+
+async def test_a_renewal_with_an_expired_token_is_logged(
+    visitor: httpx.AsyncClient, db_session: AsyncSession, security_log: SecurityLog
+) -> None:
+    session = await registered_login(visitor)
+    row = (await db_session.scalars(select(RefreshToken))).one()
+    row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    await db_session.commit()
+    security_log.records.clear()
+
+    await refresh_with(visitor, session["refresh_token"])
+
+    assert security_log.events == [
+        warning("auth.refresh.failed", reason="token_expired", user_id=session["user"]["id"])
+    ]
+
+
+async def test_a_renewal_after_the_demo_hour_is_logged(
+    visitor: httpx.AsyncClient, db_session: AsyncSession, security_log: SecurityLog
+) -> None:
+    demo = (await visitor.post(DEMO_PATH)).json()
+    await backdate_user(db_session, demo["user"]["id"], timedelta(hours=1, seconds=1))
+    security_log.records.clear()
+
+    refused = await refresh_with(visitor, demo["refresh_token"])
+
+    assert security_log.events == [
+        warning("auth.refresh.failed", reason="demo_session_expired", user_id=demo["user"]["id"])
+    ]
+    # The account is for the log only.
+    assert set(refused.json()) == {"detail", "error_code"}
+
+
+async def test_sign_outs_are_logged(visitor: httpx.AsyncClient, security_log: SecurityLog) -> None:
+    session = await registered_login(visitor)
+    security_log.records.clear()
+
+    await logout_with(visitor, session["refresh_token"])
+    await logout_with(visitor, "u" * 64)
+
+    assert security_log.events == [
+        info("auth.logout.succeeded", user_id=session["user"]["id"]),
+        warning("auth.logout.failed", reason="token_invalid"),
+    ]
+
+
+async def test_refusals_say_whether_the_network_or_the_account_was_spent(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, security_log: SecurityLog
+) -> None:
+    configure(
+        monkeypatch,
+        ENV="staging",
+        LOGIN_RATE_LIMIT_PER_MINUTE="2",
+        LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="1",
+    )
+
+    async with client_for(db_session) as client:
+        client.headers["X-Forwarded-For"] = CLIENT_IP
+        responses = [await attempt_login(client) for _ in range(3)]
+
+    assert [r.status_code for r in responses] == [401, 429, 429]
+    assert security_log.events[1:] == [
+        warning(
+            "rate_limit.rejected",
+            scope="account",
+            limiter="login_account",
+            error_code="AUTH_RATE_LIMITED",
+            retry_after=int(responses[1].headers["Retry-After"]),
+            account_hash=account_hash(),
+        ),
+        warning(
+            "rate_limit.rejected",
+            scope="ip",
+            limiter="login",
+            error_code="AUTH_RATE_LIMITED",
+            retry_after=int(responses[2].headers["Retry-After"]),
+        ),
+    ]
+
+
+async def test_no_event_holds_an_address_a_password_or_a_token(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch, security_log: SecurityLog
+) -> None:
+    configure(
+        monkeypatch,
+        ENV="staging",
+        LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="1",
+        REGISTER_RATE_LIMIT_PER_HOUR="2",
+    )
+    private = [EMAIL, "quantis.io", PASSWORD, WRONG_PASSWORD, CLIENT_IP, "demo.quantis.local"]
+
+    async with client_for(db_session) as client:
+        client.headers["X-Forwarded-For"] = CLIENT_IP
+        for _ in range(3):
+            await register(client)
+        demo = (await client.post(DEMO_PATH)).json()
+        session = await login(client)
+        renewed = (await refresh_with(client, session["refresh_token"])).json()
+        for token in (session["refresh_token"], "u" * 64):
+            await refresh_with(client, token)
+        await logout_with(client, renewed["refresh_token"])
+        await logout_with(client, "u" * 64)
+        for _ in range(2):
+            await attempt_login(client, password=WRONG_PASSWORD)
+        for tokens in (demo, session, renewed):
+            private += [tokens["access_token"], tokens["refresh_token"]]
+            private.append(digest(tokens["refresh_token"]))
+
+    assert {event["event"] for event in security_log.events} == {
+        "auth.register.succeeded",
+        "auth.register.failed",
+        "auth.demo.succeeded",
+        "auth.login.succeeded",
+        "auth.login.failed",
+        "auth.refresh.succeeded",
+        "auth.refresh.failed",
+        "auth.logout.succeeded",
+        "auth.logout.failed",
+        "rate_limit.rejected",
+    }
+    written = "\n".join(security_log.lines).lower()
+    assert [value for value in private if value.lower() in written] == []

@@ -102,7 +102,9 @@ def _remaining_demo_time(user: User, *, now: datetime) -> timedelta:
     ttl = timedelta(minutes=get_settings().DEMO_SESSION_TTL_MINUTES)
     remaining = user.created_at + ttl - now
     if remaining <= timedelta(0):
-        raise AppError(ErrorCode.AUTH_DEMO_SESSION_EXPIRED, "Demo session has expired.")
+        raise AppError(
+            ErrorCode.AUTH_DEMO_SESSION_EXPIRED, "Demo session has expired.", log_user_id=user.id
+        )
     return remaining
 
 
@@ -276,7 +278,11 @@ async def refresh_session(
     if row is None:
         raise _refresh_token_invalid()
     if row.revoked_at is not None:
-        raise AppError(ErrorCode.AUTH_TOKEN_REVOKED, "Refresh token has been revoked.")
+        raise AppError(
+            ErrorCode.AUTH_TOKEN_REVOKED,
+            "Refresh token has been revoked.",
+            log_user_id=row.user_id,
+        )
 
     user = await session.get(User, row.user_id)
     if user is None:
@@ -286,7 +292,9 @@ async def refresh_session(
         # (raises AUTH_DEMO_SESSION_EXPIRED once `created_at + 1h` has passed).
         _remaining_demo_time(user, now=issued_at)
     if issued_at >= row.expires_at:
-        raise AppError(ErrorCode.AUTH_TOKEN_EXPIRED, "Refresh token has expired.")
+        raise AppError(
+            ErrorCode.AUTH_TOKEN_EXPIRED, "Refresh token has expired.", log_user_id=user.id
+        )
 
     # Everything that can fail has run: mutate only now, so an error never leaves a
     # half-applied revocation in a session that is reused.
@@ -299,11 +307,15 @@ async def refresh_session(
 
 async def logout_session(
     session: AsyncSession, payload: LogoutRequest, *, now: datetime | None = None
-) -> None:
-    """Revoke the presented refresh token. Idempotent: a token revoked earlier keeps its time."""
+) -> uuid.UUID:
+    """Revoke the presented refresh token. Idempotent: a token revoked earlier keeps its time.
+
+    Returns the id of the account it belongs to.
+    """
     row = await _lock_refresh_token(session, payload.refresh_token)
     if row is None:
         raise _refresh_token_invalid()
     if row.revoked_at is None:
         row.revoked_at = now or datetime.now(UTC)
         await session.commit()
+    return row.user_id
