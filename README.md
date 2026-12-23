@@ -4,9 +4,9 @@
 
 [English](README.md) · [Português (BR)](README.pt-BR.md)
 
-**Finds the entries that don't add up in financial spreadsheets and payment batches.**
+**Financial anomaly detection where every number is computed, never generated.**
 
-A Python engine finds the duplicates, outliers, split payments and hidden formulas and computes every number. Gemini only writes the summary, and any reply with a figure the engine did not compute is thrown away.
+A Python engine audits spreadsheets and payment batches for the duplicates, outliers, split payments and hidden formulas an auditor looks for first. Gemini only writes the summary, and any reply with a figure the engine did not compute is thrown away.
 
 ### [▶ Try the live demo](https://quantis-web-1025217367368.us-central1.run.app/) · one click, no sign-up
 
@@ -45,7 +45,7 @@ If the model is off, slow, or states a figure that the engine did not compute, t
 
 ## Screens
 
-The demo opens two audited spreadsheets and two payment batches, and accepts your own file. It is available in English and Portuguese, in light and dark themes. After a long idle period the first click can take a few seconds, because the API scales to zero.
+The demo opens two audited spreadsheets and two payment batches. To try an upload, use [`demo_ledger_anomalies.csv`](sample_data/demo_ledger_anomalies.csv), and please do not send real financial data ([security policy](SECURITY.md)). The demo is available in English and Portuguese, in light and dark themes. After a long idle period the first click can take a few seconds, because the API scales to zero.
 
 | Landing page & sample ledger | Executive summary & carried total |
 | :---: | :---: |
@@ -159,7 +159,9 @@ flowchart TD
 
 - **Formula injection:** cells that start with `=`, `+`, `-` or `@` are flagged and stored as text (signed numbers and ordinary formulas such as `=SUM(...)` are not flagged), and the Excel export never contains a live formula. Formula contents are not sent to the model.
 - **Sessions:** Argon2id passwords, 15-minute access tokens, and single-use refresh tokens stored only as hashes.
-- **Isolation and abuse:** another user's data returns `404`. Limits per IP address, request size and daily model calls bound the damage and the bill.
+- **Isolation:** another user's data returns `404`, and request limits apply per IP address.
+- **AI cost:** the whole project has a daily cap on model calls, counted in PostgreSQL so that it holds across instances. A call that cannot be counted is not made, and the rules engine writes the report.
+- **Memory:** every request body has a size limit that applies before it is parsed, and XLSX files are also limited while they are read, because a small file can expand enough to take a server down.
 
 To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
 
@@ -263,6 +265,7 @@ specs/               openapi.yaml (canonical contract), domain.md, feature specs
 sample_data/         demo_ledger_anomalies.csv, a reference ledger with known findings
 docs/screenshots/    the demo tour GIF and EN / PT-BR screenshots (Night Ledger dark mode)
 docs/superpowers/    design notes and plans for work outside the numbered features
+SECURITY.md          how to report a vulnerability, and the rules for testing the demo
 FRONTEND_DESIGN.md   the financial ledger design system specification
 ```
 

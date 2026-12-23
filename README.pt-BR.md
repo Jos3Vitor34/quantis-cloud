@@ -4,9 +4,9 @@
 
 [English](README.md) · [Português (BR)](README.pt-BR.md)
 
-**Encontra os lançamentos que não fecham em planilhas financeiras e lotes de pagamentos.**
+**Detecção de anomalias financeiras em que todo número é calculado, nunca gerado.**
 
-Um motor em Python acha duplicidades, valores atípicos, pagamentos fracionados e fórmulas escondidas, e calcula todos os números. O Gemini só escreve o resumo, e qualquer resposta com um valor que o motor não calculou é descartada.
+Um motor em Python audita planilhas e lotes de pagamentos em busca das duplicidades, dos valores atípicos, dos pagamentos fracionados e das fórmulas escondidas que um auditor procura primeiro. O Gemini só escreve o resumo, e qualquer resposta com um valor que o motor não calculou é descartada.
 
 ### [▶ Experimente a demonstração ao vivo](https://quantis-web-1025217367368.us-central1.run.app/) · um clique, sem cadastro
 
@@ -45,7 +45,7 @@ Se o modelo estiver desligado, demorar ou citar um valor que o motor não calcul
 
 ## Telas
 
-A demonstração abre duas planilhas já auditadas e dois lotes de pagamentos, e aceita o seu próprio arquivo. Está disponível em português e inglês, nos temas claro e escuro. Depois de um longo período ociosa, o primeiro clique pode levar alguns segundos, porque a API escala a zero.
+A demonstração abre duas planilhas já auditadas e dois lotes de pagamentos. Para testar um envio, use o [`demo_ledger_anomalies.csv`](sample_data/demo_ledger_anomalies.csv), e não envie dados financeiros reais ([política de segurança](SECURITY.md)). A demonstração está disponível em português e inglês, nos temas claro e escuro. Depois de um longo período ociosa, o primeiro clique pode levar alguns segundos, porque a API escala a zero.
 
 | Tela inicial e razão de exemplo | Resumo executivo e total transportado |
 | :---: | :---: |
@@ -159,7 +159,9 @@ flowchart TD
 
 - **Injeção de fórmulas:** células que começam com `=`, `+`, `-` ou `@` são sinalizadas e salvas como texto (números com sinal e fórmulas comuns, como `=SUM(...)`, não são sinalizados), e a exportação em Excel nunca contém uma fórmula ativa. O conteúdo das fórmulas não é enviado ao modelo.
 - **Sessões:** senhas com Argon2id, access tokens de 15 minutos e refresh tokens de uso único, guardados só como hash.
-- **Isolamento e abuso:** dados de outro usuário retornam `404`. Limites por endereço IP, por tamanho de requisição e por chamadas diárias ao modelo contêm o estrago e a conta.
+- **Isolamento:** dados de outro usuário retornam `404`, e há limites de requisições por endereço IP.
+- **Custo de IA:** o projeto inteiro tem um teto diário de chamadas ao modelo, contado no PostgreSQL para valer entre as instâncias. Uma chamada que não pode ser contada não é feita, e o motor de regras escreve o relatório.
+- **Memória:** todo corpo de requisição tem um limite de tamanho aplicado antes da leitura do conteúdo, e arquivos XLSX também são limitados enquanto são lidos, porque um arquivo pequeno pode se expandir a ponto de derrubar o servidor.
 
 Para relatar uma vulnerabilidade, consulte o [`SECURITY.md`](SECURITY.md).
 
@@ -263,6 +265,7 @@ specs/               openapi.yaml (contrato canônico), domain.md, especificaç�
 sample_data/         demo_ledger_anomalies.csv, um livro-razão de referência com achados conhecidos
 docs/screenshots/    o GIF do tour e as screenshots em EN e PT-BR (modo escuro Night Ledger)
 docs/superpowers/    notas de design e planos do trabalho fora das features numeradas
+SECURITY.md          como relatar uma vulnerabilidade e as regras para testar a demonstração
 FRONTEND_DESIGN.md   especificação do design system de livro-razão financeiro
 ```
 
