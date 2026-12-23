@@ -34,6 +34,7 @@ from app.services.auth_service import (
     new_demo_refresh_token,
     new_demo_user,
 )
+from tests.utils import SecurityLog
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
 DEMO_EMAIL = re.compile(r"^demo-([0-9a-f-]{36})@demo\.quantis\.local$")
@@ -505,12 +506,28 @@ def test_every_limiter_counts_a_rotating_ipv6_client_once(
         scope = {"type": "http", "headers": [], "client": (host, 5000)}
         guard(Request({**scope, "app": SimpleNamespace(state=state)}))
 
-    call_from("2001:db8:abcd:12::1")
-    call_from("2001:db8:abcd:12::2")
-    with pytest.raises(AppError) as raised:
-        call_from("2001:db8:abcd:12:ffff::3")
-    assert raised.value.status_code == 429
-    call_from("2001:db8:abcd:13::1")  # another network has its own budget
+    with SecurityLog.capture() as log:
+        call_from("2001:db8:abcd:12::1")
+        call_from("2001:db8:abcd:12::2")
+        assert log.events == []
+        with pytest.raises(AppError) as raised:
+            call_from("2001:db8:abcd:12:ffff::3")
+        assert raised.value.status_code == 429
+        call_from("2001:db8:abcd:13::1")  # another network has its own budget
+
+    network = hash_client_ip("2001:db8:abcd:12::", secret=get_settings().JWT_SECRET_KEY)
+    assert log.events == [
+        {
+            "severity": "WARNING",
+            "logger": "app.security",
+            "event": "rate_limit.rejected",
+            "scope": "ip",
+            "limiter": limiter.removesuffix("_rate_limiter"),
+            "error_code": raised.value.error_code.value,
+            "retry_after": 3600,
+            "ip_hash": network[:16],
+        }
+    ]
 
 
 def test_locally_the_socket_address_is_used_and_forwarded_headers_are_ignored() -> None:
