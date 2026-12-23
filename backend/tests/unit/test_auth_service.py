@@ -779,7 +779,7 @@ def test_no_token_is_issued_once_the_session_is_over(late_by: timedelta) -> None
 
     for issue in (auth_service.new_refresh_token, auth_service.issue_token_pair):
         with pytest.raises(AppError) as exc_info:
-            issue(user, now=SESSION_END + late_by, session_expires_at=SESSION_END)  # type: ignore[operator]
+            issue(user, now=SESSION_END + late_by, session_expires_at=SESSION_END)
 
         assert exc_info.value.error_code == ErrorCode.AUTH_TOKEN_EXPIRED
         assert exc_info.value.status_code == 401

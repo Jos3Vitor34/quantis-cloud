@@ -188,6 +188,13 @@ async def refresh_session(
     try:
         response = await auth_service.refresh_session(session, payload)
     except AppError as exc:
+        if isinstance(exc, auth_service.RefreshTokenReplayError) and exc.family_revoked:
+            emit_security_event(
+                event="auth.refresh.family_revoked",
+                severity="WARNING",
+                ip_hash=client_key(request),
+                user_id=exc.log_user_id,
+            )
         emit_security_event(
             event="auth.refresh.failed",
             severity="WARNING",

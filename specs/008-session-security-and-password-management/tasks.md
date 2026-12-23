@@ -21,12 +21,12 @@
   - A legacy token omitting `"ver"` decodes cleanly with `claims.ver == 0` (rolling-deploy compatibility).
   - Non-integer, boolean (`True`), or negative `"ver"` claims raise `TokenInvalidError`.
 - [x] T005 [US3] Update `AccessTokenClaims`, `create_access_token`, and `decode_access_token` in `backend/app/core/security.py`, and add the `claims.ver != user.token_version -> 401 AUTH_TOKEN_REVOKED` check in `backend/app/api/deps.py` to turn T004 Green.
-- [ ] T006 [US1/US2] Write failing unit & integration tests in `backend/tests/unit/test_auth_service.py` and `backend/tests/integration/test_auth_endpoints.py` verifying:
+- [x] T006 [US1/US2] Write failing unit & integration tests in `backend/tests/unit/test_auth_service.py` and `backend/tests/integration/test_auth_endpoints.py` verifying:
   - Initial standard login sets `family_id` (UUID) and `session_expires_at = created_at + MAX_SESSION_LIFETIME_DAYS`; rotations inherit the exact same `family_id` and immutable `session_expires_at`.
   - Rotating past `session_expires_at` (including for legacy rows where `session_expires_at IS NULL`, falling back to `created_at + MAX_SESSION_LIFETIME_DAYS`) returns `401 AUTH_TOKEN_EXPIRED` without issuing new tokens.
   - Rotating near `session_expires_at` clamps both `RefreshToken.expires_at` and `TokenResponse.expires_in` to the remaining time.
   - Replaying a previously rotated/revoked refresh token immediately revokes all still-active tokens sharing its `family_id`, commits that revocation, emits `auth.refresh.family_revoked` and `auth.refresh.failed` (`reason="token_revoked"`), and leaves unrelated login families of the same user active.
-- [ ] T007 [US1/US2] Update `new_demo_refresh_token`, `new_refresh_token`, `issue_token_pair`, and `refresh_session` in `backend/app/services/auth_service.py` (and `refresh_session` audit logging in `backend/app/api/v1/endpoints/auth.py`) to turn T006 Green.
+- [x] T007 [US1/US2] Update `new_demo_refresh_token`, `new_refresh_token`, `issue_token_pair`, and `refresh_session` in `backend/app/services/auth_service.py` (and `refresh_session` audit logging in `backend/app/api/v1/endpoints/auth.py`) to turn T006 Green.
 
 ---
 
