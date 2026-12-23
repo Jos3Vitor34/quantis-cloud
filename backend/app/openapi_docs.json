@@ -1,6 +1,6 @@
 {
   "info": {
-    "description": "Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing and AI financial reports. Feature 001 defines Authentication, Users & 1-Click Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the Deterministic Statistical Auditing Engine. Feature 003 defines Vertex AI Executive Financial Reporting, Highlighted Excel Export & Production Cloud Task Integration. Feature 004 defines Automated Quality & Cloud Delivery, Service Health Readiness & Intelligent Financial Transaction Batch Anomaly Detection. Feature 005 defines Operational Hardening, Serverless Lifecycle Maintenance, Signed-URL JSON Export Delivery & Migration Safety."
+    "description": "Serverless SaaS REST API on GCP for deterministic statistical spreadsheet auditing and AI financial reports. Feature 001 defines Authentication, Users & 1-Click Recruiter Demo Sessions. Feature 002 defines Spreadsheet Ingestion & the Deterministic Statistical Auditing Engine. Feature 003 defines Vertex AI Executive Financial Reporting, Highlighted Excel Export & Production Cloud Task Integration. Feature 004 defines Automated Quality & Cloud Delivery, Service Health Readiness & Intelligent Financial Transaction Batch Anomaly Detection. Feature 005 defines Operational Hardening, Serverless Lifecycle Maintenance, Signed-URL JSON Export Delivery & Migration Safety. Feature 007 hardens rate limiting with IPv6 /64 network grouping, per-account failed-login throttling, and structured zero-PII security audit logging."
   },
   "operations": {
     "createAuditJob": {
@@ -133,7 +133,7 @@
     "loginUser": {
       "parameters": {},
       "prose": {
-        "description": "Verifies normalized email and password against stored Argon2id hash for non-demo accounts (`is_demo = false`). Issues a short-lived JWT `access_token` (15 minutes default) and a single-use revocable `refresh_token` (7 days validity) in the JSON response payload."
+        "description": "Verifies normalized email and password against stored Argon2id hash for non-demo accounts (`is_demo = false`). Issues a short-lived JWT `access_token` (15 minutes default) and a single-use revocable `refresh_token` (7 days validity) in the JSON response payload. Rate-limited both per client network (IPv4 address or IPv6 `/64` prefix) and per target account on failed sign-in attempts."
       }
     },
     "logoutSession": {
