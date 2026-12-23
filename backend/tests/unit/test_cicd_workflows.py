@@ -666,6 +666,16 @@ def test_the_production_image_carries_no_vertex_ai_platform_sdk() -> None:
     assert "google-cloud-aiplatform" not in locked
 
 
+def test_the_backend_does_not_install_pandas() -> None:
+    # Nothing imports it: the audit engine reads spreadsheets with openpyxl and csv, and computes
+    # with NumPy. agy dropped it from the constitution's stack on 2026-12-23 (v2.0.1).
+    lock = tomllib.loads((REPO_ROOT / "backend" / "uv.lock").read_text(encoding="utf-8"))
+    locked = {package["name"] for package in lock["package"]}
+
+    assert {"numpy", "openpyxl"} <= locked
+    assert not {"pandas", "pandas-stubs"} & locked
+
+
 def test_pre_commit_ruff_rev_is_the_ruff_pinned_for_ci() -> None:
     # Dependabot bumps the dev dependency; the hook must lint with the same ruff, or a commit
     # that passes the hook fails CI (or the reverse).

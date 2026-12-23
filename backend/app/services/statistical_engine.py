@@ -175,8 +175,8 @@ _FORMULA_ELEMENT = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?f[\s/>]")
 _XML_SCAN_CHUNK = 1 << 20
 _XML_SCAN_OVERLAP = 64  # bytes kept between chunks so a tag split across them is still found
 _IS_NOT_NONE = functools.partial(operator.is_not, None)
-# Cell text treated as a missing value: pandas' default `na_values` (the DataFrame loader T025
-# names), so one "N/A" does not turn a numeric column into text.
+# Cell text treated as a missing value, so one "N/A" does not turn a numeric column into text. The
+# list is the default `na_values` of pandas, which many exported files follow.
 NA_TOKENS = frozenset(
     {
         "#N/A",

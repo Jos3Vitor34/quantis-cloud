@@ -21,7 +21,6 @@ dependencies = [
     "uvicorn[standard]>=0.54",
     # Feature 002: multipart uploads and the deterministic spreadsheet audit engine.
     "python-multipart>=0.0.22",
-    "pandas>=2.2,<4",
     "numpy>=2.1,<3",
     # `services/workbook_guard.py` overrides private parts of openpyxl's worksheet reader, so a new
     # minor is a reviewed upgrade.
@@ -48,8 +47,6 @@ dev = [
     "pyyaml>=6,<7",
     "types-jsonschema>=4.23",
     "types-pyyaml>=6",
-    # Keep the stubs on the same major line as pandas.
-    "pandas-stubs>=2.2,<4",
     "pre-commit>=4.7,<5",
 ]
 

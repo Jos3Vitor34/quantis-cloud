@@ -2,7 +2,7 @@
 
 Upload validation follows research.md section 2: a bounded, chunked read against the user's
 tier cap (413), then extension, magic-byte and container checks (422). Nothing is parsed here;
-the background engine loads the DataFrame. Sanitization follows research.md section 3 and the
+the background engine reads the rows. Sanitization follows research.md section 3 and the
 domain invariants: headers are trimmed, given fallback names, neutralized and disambiguated, and
 cells starting with `=`, `+`, `-` or `@` are prefixed with `'`, except signed numbers and the
 lone `-`/`+` that ledgers use for a zero balance.
