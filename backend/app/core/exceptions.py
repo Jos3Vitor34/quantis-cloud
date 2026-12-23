@@ -11,6 +11,8 @@ class ErrorCode(StrEnum):
     AUTH_DEMO_SESSION_EXPIRED = "AUTH_DEMO_SESSION_EXPIRED"
     AUTH_DEMO_RATE_LIMITED = "AUTH_DEMO_RATE_LIMITED"
     AUTH_RATE_LIMITED = "AUTH_RATE_LIMITED"
+    # Feature 008 (password changes).
+    AUTH_DEMO_FORBIDDEN = "AUTH_DEMO_FORBIDDEN"
     # Features 002 (spreadsheet audits) and 003 (executive reports, exports); the order mirrors
     # ErrorResponse.error_code in openapi.yaml.
     AUDIT_FILE_TOO_LARGE = "AUDIT_FILE_TOO_LARGE"

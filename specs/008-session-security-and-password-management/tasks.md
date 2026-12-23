@@ -39,7 +39,7 @@
   - Logging in immediately afterwards issues a valid token with the incremented `ver`.
   - Emits `auth.logout_all.succeeded` (`INFO`, `user_id`, `ip_hash`, zero PII) and is not rate-limited.
 - [x] T009 [US3] Implement `logout_all_sessions` in `backend/app/services/auth_service.py` and `POST /logout-all` (`operation_id="logoutAllSessions"`) in `backend/app/api/v1/endpoints/auth.py` to turn T008 Green.
-- [ ] T010 [US4] Write failing unit & integration tests in `backend/tests/unit/test_auth_service.py` and `backend/tests/integration/test_auth_endpoints.py` for `POST /api/v1/auth/change-password`:
+- [x] T010 [US4] Write failing unit & integration tests in `backend/tests/unit/test_auth_service.py` and `backend/tests/integration/test_auth_endpoints.py` for `POST /api/v1/auth/change-password`:
   - Schema validation (`ChangePasswordRequest` rejects extra fields, empty `current_password`, weak `new_password` with friendly non-regex message `"Must contain at least one letter and one number."`).
   - Demo user receives `403 AUTH_DEMO_FORBIDDEN` and emits `auth.password_change.failed` (`reason="demo_account"`).
   - Wrong `current_password` receives `403 AUTH_INVALID_CREDENTIALS` (not `401`) and emits `auth.password_change.failed` (`reason="invalid_credentials"`).
@@ -47,7 +47,7 @@
   - Valid change updates `hashed_password`, increments `token_version`, revokes all prior refresh tokens, returns fresh `TokenResponse` (working on `/auth/me` and `/auth/refresh`), invalidates prior devices' access JWTs and refresh tokens (`401 AUTH_TOKEN_REVOKED`), resets the account's failed-login rate-limit bucket, makes old password fail `/auth/login` and new password succeed, and emits `auth.password_change.succeeded` (`INFO`, zero PII).
   - Enforces `PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR` per IPv4 / IPv6 `/64` network (`429 AUTH_RATE_LIMITED` + `Retry-After` + `rate_limit.rejected` with `limiter="password_change"`).
   - Respects `_run_password_op` concurrency cap (`429` when password slots are saturated).
-- [ ] T011 [US4] Add `ErrorCode.AUTH_DEMO_FORBIDDEN` (`backend/app/core/exceptions.py`), `ChangePasswordRequest` (`backend/app/schemas/auth.py`), `enforce_password_change_rate_limit` (`backend/app/core/rate_limit.py`), `app.state.password_change_rate_limiter` + `"new_password"` in `PATTERN_MISMATCH_MESSAGES` (`backend/app/main.py`), `change_password` (`backend/app/services/auth_service.py`), and `POST /change-password` (`backend/app/api/v1/endpoints/auth.py`) to turn T010 Green.
+- [x] T011 [US4] Add `ErrorCode.AUTH_DEMO_FORBIDDEN` (`backend/app/core/exceptions.py`), `ChangePasswordRequest` (`backend/app/schemas/auth.py`), `enforce_password_change_rate_limit` (`backend/app/core/rate_limit.py`), `app.state.password_change_rate_limiter` + `"new_password"` in `PATTERN_MISMATCH_MESSAGES` (`backend/app/main.py`), `change_password` (`backend/app/services/auth_service.py`), and `POST /change-password` (`backend/app/api/v1/endpoints/auth.py`) to turn T010 Green.
 
 ---
 

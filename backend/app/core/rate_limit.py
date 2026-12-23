@@ -16,6 +16,7 @@ DEMO_RATE_LIMIT_WINDOW_SECONDS = 3600
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 3600
 LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60
 REFRESH_RATE_LIMIT_WINDOW_SECONDS = 3600
+PASSWORD_CHANGE_RATE_LIMIT_WINDOW_SECONDS = 3600
 AUDIT_UPLOAD_RATE_LIMIT_WINDOW_SECONDS = 3600
 EXECUTIVE_REPORT_RATE_LIMIT_WINDOW_SECONDS = 3600
 AUDIT_EXPORT_RATE_LIMIT_WINDOW_SECONDS = 3600
@@ -315,6 +316,20 @@ def enforce_refresh_rate_limit(request: Request) -> None:
         limiter_name="refresh",
         error_code=ErrorCode.AUTH_RATE_LIMITED,
         detail="Too many session renewals. Try again later.",
+    )
+
+
+def enforce_password_change_rate_limit(request: Request) -> None:
+    """Dependency for `POST /auth/change-password`, where it bounds guesses at the current
+    password. The route authenticates the caller first: an expired token, which the page renews
+    before it repeats the request, and strangers on the same network cost nothing.
+    """
+    _enforce(
+        request,
+        request.app.state.password_change_rate_limiter,
+        limiter_name="password_change",
+        error_code=ErrorCode.AUTH_RATE_LIMITED,
+        detail="Too many password change attempts. Try again later.",
     )
 
 

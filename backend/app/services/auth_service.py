@@ -21,6 +21,7 @@ from app.core.security import (
 )
 from app.models import RefreshToken, User
 from app.schemas.auth import (
+    ChangePasswordRequest,
     ErrorCode,
     LogoutRequest,
     RefreshRequest,
@@ -239,6 +240,10 @@ async def register_user(session: AsyncSession, payload: UserRegisterRequest) -> 
     return user
 
 
+def _invalid_credentials() -> AppError:
+    return AppError(ErrorCode.AUTH_INVALID_CREDENTIALS, "Invalid email or password.")
+
+
 async def verify_credentials(user: User | None, password: str) -> User:
     """Check `password` against `user`, with one Argon2id verification on every path.
 
@@ -250,15 +255,19 @@ async def verify_credentials(user: User | None, password: str) -> User:
     target = user.hashed_password if user is not None and is_candidate else DUMMY_PASSWORD_HASH
     verified = await _run_password_op(verify_password, password, target)
     if user is None or not is_candidate or not verified:
-        raise AppError(ErrorCode.AUTH_INVALID_CREDENTIALS, "Invalid email or password.")
+        raise _invalid_credentials()
     return user
 
 
 async def authenticate_user(
     session: AsyncSession, payload: UserLoginRequest, *, now: datetime | None = None
 ) -> TokenResponse:
-    user = await session.scalar(select(User).where(User.email == payload.email))
-    user = await verify_credentials(user, payload.password)
+    found = await session.scalar(select(User).where(User.email == payload.email))
+    verified_hash = (await verify_credentials(found, payload.password)).hashed_password
+    user = None if found is None else await _lock_user(session, found.id)
+    if user is None or user.hashed_password != verified_hash:
+        # The password was changed while this request was checking the old one.
+        raise _invalid_credentials()
 
     response, refresh_row = issue_token_pair(user, now=now or datetime.now(UTC))
     session.add(refresh_row)
@@ -463,3 +472,55 @@ async def logout_all_sessions(
         raise unauthorized(ErrorCode.AUTH_TOKEN_INVALID, "Invalid access token.")
     await _end_every_session(session, user, now=now or datetime.now(UTC))
     await session.commit()
+
+
+def _wrong_current_password(user_id: uuid.UUID) -> AppError:
+    # 403, not 401: the caller's token is fine, and a 401 makes the page renew it and repeat.
+    return AppError(
+        ErrorCode.AUTH_INVALID_CREDENTIALS,
+        "Current password is incorrect.",
+        status_code=403,
+        log_user_id=user_id,
+    )
+
+
+async def change_password(
+    session: AsyncSession,
+    user: User,
+    payload: ChangePasswordRequest,
+    *,
+    now: datetime | None = None,
+) -> TokenResponse:
+    """Replace the password, end every session of the user and start a new one for the caller."""
+    if user.is_demo:
+        raise AppError(
+            ErrorCode.AUTH_DEMO_FORBIDDEN,
+            "Demo accounts cannot change passwords.",
+            status_code=403,
+            log_user_id=user.id,
+        )
+    # Kept apart from `user`, which the lock below re-reads in place.
+    verified_hash = user.hashed_password
+    if not await _run_password_op(verify_password, payload.current_password, verified_hash):
+        raise _wrong_current_password(user.id)
+    if payload.new_password == payload.current_password:
+        raise AppError(
+            ErrorCode.VALIDATION_ERROR,
+            "New password must differ from the current password.",
+            status_code=422,
+        )
+    new_hash = await _run_password_op(hash_password, payload.new_password)
+
+    # Locked only now, so that no Argon2id work is done with the row held.
+    locked_user = await _lock_user(session, user.id)
+    if locked_user is None or locked_user.hashed_password != verified_hash:
+        # Another change won the race: what this one verified is no longer the password.
+        raise _wrong_current_password(user.id)
+    issued_at = now or datetime.now(UTC)
+    locked_user.hashed_password = new_hash
+    # Flushes the user too, so the answer carries the new `updated_at`.
+    await _end_every_session(session, locked_user, now=issued_at)
+    response, refresh_row = issue_token_pair(locked_user, now=issued_at)
+    session.add(refresh_row)
+    await session.commit()
+    return response
