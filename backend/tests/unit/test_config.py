@@ -24,6 +24,8 @@ SETTINGS_ENV_VARS = (
     "REFRESH_RATE_LIMIT_PER_HOUR",
     "LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW",
     "LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS",
+    "MAX_SESSION_LIFETIME_DAYS",
+    "PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR",
     "PASSWORD_OP_TIMEOUT_SECONDS",
     "CORS_ORIGINS",
     "K_SERVICE",
@@ -109,6 +111,41 @@ def test_an_account_takes_ten_failed_logins_per_fifteen_minutes() -> None:
     documented = env_example_values()
     assert documented["LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW"] == "10"
     assert documented["LOGIN_ACCOUNT_RATE_LIMIT_WINDOW_SECONDS"] == "900"
+
+
+# --- Feature 008: session lifetime and password changes (T001) ---------------------------------
+
+
+def test_a_session_lasts_thirty_days_and_a_network_changes_five_passwords_an_hour() -> None:
+    settings = make_settings()
+
+    assert settings.MAX_SESSION_LIFETIME_DAYS == 30
+    assert settings.PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR == 5
+    documented = env_example_values()
+    assert documented["MAX_SESSION_LIFETIME_DAYS"] == "30"
+    assert documented["PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR"] == "5"
+
+
+@pytest.mark.parametrize(
+    "name", ["MAX_SESSION_LIFETIME_DAYS", "PASSWORD_CHANGE_RATE_LIMIT_PER_HOUR"]
+)
+@pytest.mark.parametrize("value", [0, -1])
+def test_feature_008_settings_must_be_positive(name: str, value: int) -> None:
+    with pytest.raises(ValidationError, match=name):
+        make_settings(**{name: value})
+
+
+def test_a_session_may_not_end_before_its_first_refresh_token() -> None:
+    message = "MAX_SESSION_LIFETIME_DAYS must not be less than REFRESH_TOKEN_EXPIRE_DAYS"
+
+    with pytest.raises(ValidationError, match=message):
+        make_settings(MAX_SESSION_LIFETIME_DAYS=6, REFRESH_TOKEN_EXPIRE_DAYS=7)
+
+
+def test_a_session_may_last_exactly_as_long_as_one_refresh_token() -> None:
+    settings = make_settings(MAX_SESSION_LIFETIME_DAYS=7, REFRESH_TOKEN_EXPIRE_DAYS=7)
+
+    assert settings.MAX_SESSION_LIFETIME_DAYS == 7
 
 
 # --- Feature 002: spreadsheet ingestion & audit worker (T005) --------------------------------
