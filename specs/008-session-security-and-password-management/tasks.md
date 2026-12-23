@@ -16,11 +16,11 @@
 
 ## Phase 2: JWT `ver` Claim, Absolute Session Lifetime & Family Replay Revocation (`US1`–`US3`)
 
-- [ ] T004 [US3] Write failing unit tests in `backend/tests/unit/test_security.py` (or `test_auth_service.py`) verifying:
+- [x] T004 [US3] Write failing unit tests in `backend/tests/unit/test_security.py` (or `test_auth_service.py`) verifying:
   - `create_access_token(..., token_version=3)` embeds `"ver": 3` and `decode_access_token` returns `claims.ver == 3`.
   - A legacy token omitting `"ver"` decodes cleanly with `claims.ver == 0` (rolling-deploy compatibility).
   - Non-integer, boolean (`True`), or negative `"ver"` claims raise `TokenInvalidError`.
-- [ ] T005 [US3] Update `AccessTokenClaims`, `create_access_token`, and `decode_access_token` in `backend/app/core/security.py`, and add the `claims.ver != user.token_version -> 401 AUTH_TOKEN_REVOKED` check in `backend/app/api/deps.py` to turn T004 Green.
+- [x] T005 [US3] Update `AccessTokenClaims`, `create_access_token`, and `decode_access_token` in `backend/app/core/security.py`, and add the `claims.ver != user.token_version -> 401 AUTH_TOKEN_REVOKED` check in `backend/app/api/deps.py` to turn T004 Green.
 - [ ] T006 [US1/US2] Write failing unit & integration tests in `backend/tests/unit/test_auth_service.py` and `backend/tests/integration/test_auth_endpoints.py` verifying:
   - Initial standard login sets `family_id` (UUID) and `session_expires_at = created_at + MAX_SESSION_LIFETIME_DAYS`; rotations inherit the exact same `family_id` and immutable `session_expires_at`.
   - Rotating past `session_expires_at` (including for legacy rows where `session_expires_at IS NULL`, falling back to `created_at + MAX_SESSION_LIFETIME_DAYS`) returns `401 AUTH_TOKEN_EXPIRED` without issuing new tokens.

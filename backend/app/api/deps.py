@@ -31,6 +31,10 @@ async def get_current_user(
     demo_ttl = timedelta(minutes=get_settings().DEMO_SESSION_TTL_MINUTES)
     if user.is_demo and datetime.now(UTC) >= user.created_at + demo_ttl:
         raise unauthorized(ErrorCode.AUTH_DEMO_SESSION_EXPIRED, "Demo session has expired.")
+    # Signing out everywhere and changing the password raise the version, which ends every access
+    # token at once. The user is loaded for each request anyway, so this costs no query.
+    if claims.ver != user.token_version:
+        raise unauthorized(ErrorCode.AUTH_TOKEN_REVOKED, "Access token has been revoked.")
     return user
 
 
