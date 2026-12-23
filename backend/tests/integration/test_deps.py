@@ -116,3 +116,45 @@ async def test_standard_user_is_not_subject_to_the_demo_window(db_session: Async
     current = await get_current_user(_bearer(_token_for(user)), db_session)
 
     assert current.id == user.id
+
+
+# --- feature 008: the token version -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("signed_with", [0, 1, 3])
+async def test_a_token_of_another_version_is_revoked(
+    signed_with: int, db_session: AsyncSession
+) -> None:
+    user = await _make_user(db_session)
+    user.token_version = 2
+    await db_session.commit()
+
+    error = await _assert_rejected(
+        db_session,
+        _bearer(_token_for(user, token_version=signed_with)),
+        ErrorCode.AUTH_TOKEN_REVOKED,
+    )
+
+    assert error.detail == "Access token has been revoked."
+
+
+async def test_a_token_of_the_current_version_is_accepted(db_session: AsyncSession) -> None:
+    user = await _make_user(db_session)
+    user.token_version = 2
+    await db_session.commit()
+
+    current = await get_current_user(_bearer(_token_for(user, token_version=2)), db_session)
+
+    assert current.id == user.id
+
+
+async def test_a_finished_demo_says_so_even_when_its_token_was_revoked(
+    db_session: AsyncSession,
+) -> None:
+    user = await _make_user(db_session, is_demo=True, age=timedelta(minutes=61))
+    user.token_version = 1
+    await db_session.commit()
+
+    await _assert_rejected(
+        db_session, _bearer(_token_for(user)), ErrorCode.AUTH_DEMO_SESSION_EXPIRED
+    )
