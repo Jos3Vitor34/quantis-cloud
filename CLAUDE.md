@@ -23,7 +23,8 @@ Per-feature contract copies and the tests that police them:
 - 004 copy = canonical before 005, with all of its error codes (`test_batch_anomaly_openapi.py`).
 - 003 copy = exact 001+002+003 subset, except the export that 005 superseded (`test_executive_reporting_openapi.py`).
 - 002 copy = exact 001+002 subset (`test_audits_openapi.py`); 001 copy = exact `/auth/*` subset (`test_auth_openapi.py`).
-- Parity compares structure, not prose, `servers`, top-level `tags` or `info.contact`. `normalize_schema` (`tests/contract/openapi_helpers.py`) drops FastAPI's `format: binary` when `contentMediaType` is present (FastAPI ≥ 0.165).
+- Descriptions are written only in `specs/openapi.yaml`, and every operation, parameter and field has one. After editing them, copy the change to the feature copies (their tests compare prose too) and run `python -m scripts.sync_openapi_docs` from `backend/`: it writes `app/openapi_docs.json`, which `core/openapi_docs.py` adds to `/openapi.json` (`test_openapi_docs.py`).
+- Parity of the generated document compares structure, not `servers` or `info.contact`; its prose has its own test. `normalize_schema` (`tests/contract/openapi_helpers.py`) drops FastAPI's `format: binary` when `contentMediaType` is present (FastAPI ≥ 0.165).
 
 ## 3. Core Technical Invariants
 - **Backend**: Python 3.12, FastAPI, SQLAlchemy 2.0 async (`AsyncSession`, `Mapped[...]`, `asyncpg`; `<2.1`), Alembic, Pydantic v2 (`.model_dump()`, never `.dict()`), `pydantic-settings`, PyJWT, httpx, pandas/numpy/openpyxl, `google-genai`, `google-cloud-{storage,tasks}`.
