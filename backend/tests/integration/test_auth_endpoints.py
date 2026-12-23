@@ -1127,6 +1127,45 @@ async def test_a_replay_issues_no_new_token(
     assert await count_rows(db_session, RefreshToken) == 2
 
 
+async def test_a_replay_ends_the_renewed_session_but_not_another_sign_in(
+    client: httpx.AsyncClient,
+) -> None:
+    laptop = await registered_login(client)
+    phone = await login(client)
+    renewed = (await refresh_with(client, laptop["refresh_token"])).json()
+
+    await refresh_with(client, laptop["refresh_token"])
+
+    refused = await refresh_with(client, renewed["refresh_token"])
+    assert refused.status_code == 401
+    assert refused.json()["error_code"] == "AUTH_TOKEN_REVOKED"
+    assert (await refresh_with(client, phone["refresh_token"])).status_code == 200
+
+
+async def test_a_sign_in_starts_a_session_of_thirty_days(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    session = await registered_login(client)
+
+    row = (await db_session.scalars(select(RefreshToken))).one()
+    assert row.token_hash == digest(session["refresh_token"])
+    assert row.family_id is not None
+    assert row.session_expires_at is not None
+    assert row.session_expires_at - row.expires_at == timedelta(days=23)
+
+
+async def test_a_demo_session_is_one_family_that_ends_with_its_hour(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    demo = (await client.post(DEMO_PATH)).json()
+
+    row = (await db_session.scalars(select(RefreshToken))).one()
+    user = await db_session.get(User, uuid.UUID(demo["user"]["id"]))
+    assert user is not None
+    assert row.family_id is not None
+    assert row.session_expires_at == user.created_at + timedelta(hours=1)
+
+
 async def test_refresh_rejects_an_unknown_token(client: httpx.AsyncClient) -> None:
     response = await refresh_with(client, "u" * 64)
 
@@ -1383,12 +1422,15 @@ async def test_renewals_and_replays_are_logged_with_the_account_they_belong_to(
     user_id = session["user"]["id"]
     security_log.records.clear()
 
-    await refresh_with(visitor, session["refresh_token"])
-    await refresh_with(visitor, session["refresh_token"])
+    for _ in range(3):
+        await refresh_with(visitor, session["refresh_token"])
     await refresh_with(visitor, "u" * 64)
 
     assert security_log.events == [
         info("auth.refresh.succeeded", user_id=user_id),
+        # The first replay ends a live session; the second finds nothing left to revoke.
+        warning("auth.refresh.family_revoked", user_id=user_id),
+        warning("auth.refresh.failed", reason="token_revoked", user_id=user_id),
         warning("auth.refresh.failed", reason="token_revoked", user_id=user_id),
         warning("auth.refresh.failed", reason="token_invalid"),
     ]
@@ -1509,6 +1551,7 @@ async def test_no_event_holds_an_address_a_password_or_a_token(
         "auth.login.failed",
         "auth.refresh.succeeded",
         "auth.refresh.failed",
+        "auth.refresh.family_revoked",
         "auth.logout.succeeded",
         "auth.logout.failed",
         "rate_limit.rejected",
