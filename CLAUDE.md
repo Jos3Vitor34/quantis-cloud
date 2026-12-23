@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-23 (through PR #54, plus feature 008). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-23 (through PR #55, plus feature 008). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -61,7 +61,7 @@ Load run (`backend/`, ~3 min, only Docker and Python): `docker build -t quantis-
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
 ## 6. Current State (2026-12-23)
-Features 001–006 and all the work after them are merged, signed off by `agy` and in production, and the repository is public. Feature 007 is approved by `agy`; its log metrics and alerts (`specs/007-*/monitoring.md`) are created by hand after its deployment. Feature 008 is implemented and waits for `agy`'s sign-off.
+Features 001–006 and all the work after them are merged, signed off by `agy` and in production, and the repository is public. Feature 007 is approved by `agy`; its log metrics and alerts (`specs/007-*/monitoring.md`) are created by hand after its deployment. Feature 008 is approved by `agy` too.
 
 | Work | Design docs | Key modules |
 | :--- | :--- | :--- |
