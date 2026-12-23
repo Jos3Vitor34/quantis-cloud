@@ -7,18 +7,19 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import event, func, select
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db_session
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.security import (
     create_access_token,
     decode_access_token,
@@ -782,6 +783,170 @@ async def test_a_saturated_password_pool_answers_429_with_a_five_second_retry(
     }
     assert await count_rows(db_session, User) == 0
     assert await count_rows(db_session, RefreshToken) == 0
+
+
+# --- feature 007: failed sign-ins per account --------------------------------------------------
+
+WRONG_PASSWORD = "Wr0ngPassword"
+TOO_MANY_SIGN_INS = {
+    "detail": "Too many sign-in attempts. Try again later.",
+    "error_code": "AUTH_RATE_LIMITED",
+}
+
+
+def network(index: int) -> dict[str, str]:
+    """A client network of its own: IPv4 addresses and IPv6 /64 prefixes in turn."""
+    ip = f"198.51.100.{index}" if index % 2 else f"2001:db8:abcd:{index:x}::1"
+    return {"X-Forwarded-For": ip}
+
+
+@contextlib.contextmanager
+def counted_work(db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Every SQL statement sent and every password verified inside the block."""
+    work: list[str] = []
+    verify = auth_service.verify_password
+
+    def counting_verify(password: str, hashed_password: str) -> bool:
+        work.append("argon2id")
+        return verify(password, hashed_password)
+
+    def on_statement(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        work.append(statement)
+
+    assert isinstance(db_session.bind, AsyncConnection)
+    connection = db_session.bind.sync_connection
+    event.listen(connection, "before_cursor_execute", on_statement)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(auth_service, "verify_password", counting_verify)
+            yield work
+    finally:
+        event.remove(connection, "before_cursor_execute", on_statement)
+
+
+async def test_ten_failures_from_ten_networks_close_the_account_to_every_network(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging")
+    spellings = [EMAIL, "  Analyst@Quantis.IO ", "ANALYST@QUANTIS.IO"]
+
+    async with client_for(db_session) as client:
+        await register(client)
+        failures = [
+            await attempt_login(
+                client, email=spellings[index % 3], password=WRONG_PASSWORD, **network(index)
+            )
+            for index in range(1, 11)
+        ]
+        with counted_work(db_session, monkeypatch) as work:
+            # Even the right password: the refusal must not tell a guess apart.
+            refused = await attempt_login(client, **network(11))
+        other_account = await attempt_login(client, email="ghost@quantis.io", **network(11))
+
+    assert [r.status_code for r in failures] == [401] * 10
+    assert refused.status_code == 429
+    assert refused.json() == TOO_MANY_SIGN_INS
+    assert 0 < int(refused.headers["Retry-After"]) <= 900
+    assert work == []
+    assert other_account.status_code == 401
+
+
+async def test_an_admitted_sign_in_is_seen_by_the_work_counter(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Proves the empty list above means something.
+    async with client_for(db_session) as client:
+        with counted_work(db_session, monkeypatch) as work:
+            await attempt_login(client)
+
+    assert work.count("argon2id") == 1
+    assert any("FROM users" in statement for statement in work)
+
+
+async def test_refused_sign_ins_do_not_extend_the_account_lockout(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging")
+    now = 0.0
+    app = build_app(db_session)
+    app.state.login_account_rate_limiter = SlidingWindowRateLimiter(
+        limit=2, window_seconds=900, clock=lambda: now
+    )
+
+    async with client_for(db_session, app) as client:
+        for index in (1, 2):
+            await attempt_login(client, **network(index))
+        waits = []
+        for now in (300.0, 600.0, 899.5):  # noqa: B007 - read by the limiter's clock
+            waits.append((await attempt_login(client, **network(3))).headers["Retry-After"])
+        now = 900.0
+        reopened = await attempt_login(client, **network(3))
+
+    assert waits == ["600", "300", "1"]
+    assert reopened.status_code == 401
+
+
+async def test_a_successful_sign_in_clears_the_failures_of_the_account(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging", LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="2")
+
+    async with client_for(db_session) as client:
+        await register(client)
+        attempts = [WRONG_PASSWORD, PASSWORD, WRONG_PASSWORD, PASSWORD, WRONG_PASSWORD]
+        mixed = [
+            (await attempt_login(client, password=password, **network(index))).status_code
+            for index, password in enumerate(attempts, start=1)
+        ]
+        valid = [
+            (await attempt_login(client, **network(index))).status_code for index in range(6, 12)
+        ]
+
+    assert mixed == [401, 200, 401, 200, 401]
+    assert valid == [200] * 6  # successes never count
+
+
+async def test_every_kind_of_account_is_throttled_alike(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(monkeypatch, ENV="staging", LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="3")
+
+    async with client_for(db_session) as client:
+        await register(client)
+        demo = (await client.post(DEMO_PATH)).json()["user"]["email"]
+        answers = {}
+        for start, email in ((1, EMAIL), (11, "ghost@quantis.io"), (21, demo)):
+            responses = [
+                await attempt_login(
+                    client, email=email, password=WRONG_PASSWORD, **network(start + index)
+                )
+                for index in range(4)
+            ]
+            answers[email] = [(r.status_code, r.json()) for r in responses]
+
+    assert answers[EMAIL] == [(401, INVALID_CREDENTIALS)] * 3 + [(429, TOO_MANY_SIGN_INS)]
+    assert answers["ghost@quantis.io"] == answers[EMAIL]
+    assert answers[demo] == answers[EMAIL]
+
+
+async def test_only_wrong_credentials_count_against_the_account(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(
+        monkeypatch,
+        ENV="staging",
+        LOGIN_ACCOUNT_RATE_LIMIT_PER_WINDOW="1",
+        PASSWORD_OP_TIMEOUT_SECONDS="0.1",
+    )
+
+    async with client_for(db_session) as client:
+        malformed = await attempt_login(client, password="", **network(1))
+        async with saturated_password_pool(monkeypatch):
+            busy = await attempt_login(client, **network(2))
+        next_attempt = await attempt_login(client, **network(3))
+
+    assert (malformed.status_code, busy.status_code) == (422, 429)
+    assert next_attempt.status_code == 401
 
 
 # --- T039a: 422 details never echo the validation regex ---------------------------------------
