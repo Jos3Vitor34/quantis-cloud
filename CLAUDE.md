@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-23 (through PR #55, plus feature 008). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-24 (through PR #56, plus the session notices). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -54,7 +54,7 @@ Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest
 
 Local stack: `docker compose up -d postgres`; then from `backend/` with `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY`: `alembic upgrade head` and `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`; `npm run dev` on `:5173`. Open the app at `http://localhost:5173` (the only default `CORS_ORIGINS`). Install the hook once per clone: `uvx pre-commit install`. Scenarios: each feature's `quickstart.md`.
 
-E2E (`frontend/e2e/demo.spec.ts`): health warm-up on load → demo sign-in → Q3 sample audit (14 findings, 9 Benford bars) → wire batch meter (92.55) → no horizontal scroll at 390 px → Portuguese switch + reload → sign out. `e2e/fixtures.ts` fails on any console error, page error or CSP violation. Locally: Postgres + migrated DB, uvicorn on `127.0.0.1:8000`, the nginx image built with `VITE_API_BASE_URL=http://127.0.0.1:8000` run as `docker run -d -p 5173:8080 <image>`, then `npm run test:e2e`.
+E2E (`frontend/e2e/demo.spec.ts`): health warm-up on load → demo sign-in → Q3 sample audit (14 findings, 9 Benford bars) → wire batch meter (92.55) → no horizontal scroll at 390 px (batches and both sample audits) → Portuguese switch + reload → sign out. `e2e/fixtures.ts` fails on any console error, page error or CSP violation. Locally: Postgres + migrated DB, uvicorn on `127.0.0.1:8000`, the nginx image built with `VITE_API_BASE_URL=http://127.0.0.1:8000` run as `docker run -d -p 5173:8080 <image>`, then `npm run test:e2e`.
 
 Load run (`backend/`, ~3 min, only Docker and Python): `docker build -t quantis-api .` then `python -m scripts.load_test --image quantis-api [--phases steady|heavy|saturation]`. Three k6 phases against one 1 GiB / 1 CPU API container; `load/limits.json` holds targets (warn) and ceilings (fail), `scripts/load_report.py` is the only judge. CI job `load`: always on `main`, on PRs only when `backend/`, `sample_data/` or `ci.yml` changed (`scripts/load_changes.py`).
 
@@ -88,6 +88,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | Abuse and cost limits | `2026-12-22-abuse-and-cost-limits` | `core/rate_limit`, `cd.yml`, `frontend/nginx.conf.template` |
 | Standard-account retention | `2026-12-22-standard-account-retention` | `maintenance_service` |
 | READMEs and API descriptions | `2026-12-23-readme-and-openapi` | `core/openapi_docs.py`, `scripts/sync_openapi_docs.py` |
+| Session notices and drawer | `2026-12-24-session-notices-and-drawer` | `AuthContext.sessionEnd`, `usePasswordChange`, `SlideOver` |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -152,7 +153,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - Vertex SDK imports stay lazy; services never import `task_dispatcher` (dispatch belongs in endpoints).
 - Gemini 4 ignores `temperature`/`top_p`/`top_k`; determinism comes from reconciliation and the numeral guard.
 - pt-BR prose: the UI translates only rules-engine text, never the model's (`is_fallback`). `localizeRules.ts` matches the backend's English wording. `test_rules_prose_fixture.py` pins that wording in `frontend/tests/fixtures/rulesEngineProse.json`; after changing any rules-engine sentence, regenerate it (`UPDATE_RULES_PROSE_FIXTURE=1`) and teach `localizeRules.ts` the new text until `localizeRulesFixture.test.ts` passes.
-- Frontend: call authenticated APIs through `authorizedRequest` (renews once on 401; `AUTH_TOKEN_REVOKED` ends the session, unless a password change in flight is about to bring new tokens). Whatever replaces the tokens awaits `tokensSettled()` first. Tokens live in memory only. Outside `I18nProvider`, `useI18n()` is English; `ptBR.ts` is typed `Messages`, so a missing key fails `tsc`.
+- Frontend: call authenticated APIs through `authorizedRequest` (renews once on 401; `AUTH_TOKEN_REVOKED` ends the session, unless a password change in flight is about to bring new tokens). Whatever replaces the tokens awaits `tokensSettled()` first. Whatever ends a session because the server refused it goes through `endRefusedSession`, so the sign-in form can say why. Only a 4xx proves that a password change did not happen; any other failure is `password_change_unconfirmed`. Tokens live in memory only. Outside `I18nProvider`, `useI18n()` is English; `ptBR.ts` is typed `Messages`, so a missing key fails `tsc`.
 
 ### Maintenance
 - A new `*_RATE_LIMIT_PER_*` setting must also be raised in `load_test.RAISED_BUDGETS` (a test counts them): the load run has one address.
@@ -166,7 +167,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Medium**: benign structured refs (`=SUM(Table1[Amount])`) not CRITICAL; Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) count as missing in type inference; `row_index` = physical sheet row; session-expired notice on a refused renewal; `Retry-After` < 60 s shown in seconds.
+- **Medium**: benign structured refs (`=SUM(Table1[Amount])`) not CRITICAL; Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) count as missing in type inference; `row_index` = physical sheet row; `Retry-After` < 60 s shown in seconds.
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc); AI prose in the visitor's language (today it is English in the pt-BR UI too; needs a locale in the prompt and the contract).
 - **Export stalls**: while a 100,000-row export is written, other users' status polls can wait 1 to 3.4 s, because the pure-Python writer holds the GIL. `sys.setswitchinterval(0.0005)` cut that to 189 ms at no measured cost; turning the garbage collector off did not help. A candidate for its own change; the load run shows it without judging it.
