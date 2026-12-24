@@ -445,6 +445,45 @@ def test_plain_text_and_signed_numbers_are_not_formula_injection(value: str) -> 
     assert is_formula_injection(value) is False
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "-1.245,80",
+        "- 1.245,80",
+        "-R$ 1.245,80",
+        "-R$\u00a01.245,80",
+        "- R$1.245,80",
+        "+12,5%",
+        "-,50",
+        "-1.234.567",
+        "-1,5e3",
+        "R$ -1.245,80",
+    ],
+)
+def test_a_signed_brazilian_number_is_not_a_formula(value: str) -> None:
+    assert is_formula_injection(value) is False
+    assert neutralize_formula_value(value) == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "-1.245,80+A1",
+        "-1.245,80|cmd",
+        "-1,2,3",
+        "-1.2.3",
+        "-R$A1",
+        "-R$-1",
+        "+R$",
+        "=1.245,80",
+        "@1.245,80",
+    ],
+)
+def test_a_payload_that_starts_like_a_brazilian_number_is_a_formula(value: str) -> None:
+    assert is_formula_injection(value) is True
+    assert neutralize_formula_value(value) == f"'{value}"
+
+
 @pytest.mark.parametrize("value", [-125.5, 0, None, True])
 def test_non_string_cells_are_never_formula_injection(value: object) -> None:
     assert is_formula_injection(value) is False
