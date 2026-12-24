@@ -457,6 +457,8 @@ export const en = {
       unexpected: "Something went wrong. Please try again.",
       malformed_export: "The export could not be started. Please try again.",
       session_ended: "Your session has ended. Sign in again.",
+      password_change_unconfirmed:
+        "The change could not be confirmed, so your password may already be the new one. If you are signed out, sign in with the new password; if it doesn’t work, use the old one.",
     },
     /** Codes the UI words itself; English shows the server's `detail` for the others. */
     codes: {

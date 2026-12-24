@@ -429,6 +429,8 @@ export const ptBR: Messages = {
       unexpected: GENERIC,
       malformed_export: "Não foi possível iniciar a exportação. Tente novamente.",
       session_ended: "Sua sessão terminou. Entre novamente.",
+      password_change_unconfirmed:
+        "Não foi possível confirmar a troca, então a sua senha pode já ser a nova. Se a sessão terminar, entre com a nova senha; se ela não funcionar, use a antiga.",
     },
     // Every code has its own text: the server's `detail` is English.
     codes: {
