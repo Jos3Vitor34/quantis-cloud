@@ -36,7 +36,7 @@ test("a recruiter tours the demo workspace without a browser error", async ({ pa
     "Q3_2026_Accounts_Payable_Ledger.xlsx",
     "FY2026_Travel_Expense_Reimbursements.csv",
   ]) {
-    await audits.getByRole("button", { name: new RegExp(`^${filename}`) }).click();
+    await audits.getByRole("button", { name: filename }).click();
     await expect(
       page.getByRole("region", { name: "Executive summary" }).getByText(filename),
     ).toBeVisible();
