@@ -98,14 +98,17 @@
     "getExecutiveReport": {
       "parameters": {
         "force": {
-          "description": "When `true`, generates the report again, which counts towards the hourly limit. A shared sample that already has an AI-written report returns it as saved, without counting. A saved AI-written report is also kept when the new attempt falls back to the rules engine."
+          "description": "When `true`, generates the report again for the requested `language`, which counts towards the hourly limit. A shared sample that already has an AI-written report in that language returns it as saved, without counting. A saved AI-written report is also kept when the new attempt falls back to the rules engine."
         },
         "job_id": {
           "description": "Identifier of the audit job."
+        },
+        "language": {
+          "description": "Language for the narrative prose (`en` default, or `pt-BR`). Each language is cached independently on the job. When generation falls back to the deterministic rules engine, the response reports `language` as `en`."
         }
       },
       "prose": {
-        "description": "Returns the structured executive financial risk synthesis for a `COMPLETED` `AuditJob` owned by the authenticated user (or one of the 2 preloaded sample audits when `is_demo = true`). When `force=false` (default), returns the cached report from PostgreSQL (`200 OK`) if already generated, or synthesizes, reconciles 1:1 against `metadata_summary`, caches, and returns it on first request. When `force=true`, bypasses cache and regenerates the report (rate-limited to 10 requests per hour per client IP), except that the AI-written report of a shared sample audit is returned as saved."
+        "description": "Returns the structured executive financial risk synthesis for a `COMPLETED` `AuditJob` owned by the authenticated user (or one of the 2 preloaded sample audits when `is_demo = true`), in the requested `language` (`en` default, or `pt-BR`), cached independently per language. When `force=false` (default), returns the cached report for that language from PostgreSQL (`200 OK`) if already generated, or synthesizes, reconciles 1:1 against `metadata_summary`, caches, and returns it on first request. When `force=true`, bypasses cache and regenerates the report for that language (rate-limited to 10 requests per hour per client IP), except that the AI-written report of a shared sample audit in that language is returned as saved."
       }
     },
     "getServiceHealth": {
@@ -121,7 +124,7 @@
         }
       },
       "prose": {
-        "description": "Returns the persisted `TransactionBatchEvaluation` and its ordered list of `FlaggedTransactionAnomaly` entries (including severity levels, clamped confidence scores in `[0.0, 1.0]`, and plain-English explanatory audit flags). Enforces strict tenant isolation (`404 BATCH_EVALUATION_NOT_FOUND` on unknown or cross-tenant batch IDs)."
+        "description": "Returns the persisted `TransactionBatchEvaluation` and its ordered list of `FlaggedTransactionAnomaly` entries (including severity levels, clamped confidence scores in `[0.0, 1.0]`, and explanatory audit flags and narratives). Enforces strict tenant isolation (`404 BATCH_EVALUATION_NOT_FOUND` on unknown or cross-tenant batch IDs)."
       }
     },
     "listAuditJobs": {
@@ -479,7 +482,7 @@
         "description": "First monetary column of the file, used for the exposure. Null when there is none."
       },
       "exposure_currency": {
-        "description": "Currency inferred from the name of `exposure_column` (`USD` when it names none)."
+        "description": "Currency inferred from the name of `exposure_column` (explicit token or symbol first, then `BRL` for Portuguese monetary headers, otherwise `USD`)."
       },
       "generated_at": {
         "description": "UTC timestamp when the report was generated."
@@ -492,6 +495,9 @@
       },
       "key_patterns": {
         "description": "Main risk patterns found."
+      },
+      "language": {
+        "description": "Language the report prose is written in (`en` or `pt-BR`). Always `en` when `is_fallback` is true."
       },
       "model_name": {
         "description": "What wrote the report: a Vertex AI model name, or `deterministic-fallback-v1`."
@@ -647,6 +653,10 @@
         "description": "ISO 4217 uppercase currency code for the batch.",
         "example": "USD"
       },
+      "language": {
+        "description": "Language for the AI-written batch summary and anomaly explanations (`en` default, or `pt-BR`). Deterministic fallbacks always persist `en`.",
+        "example": "en"
+      },
       "sync": {
         "description": "When `true` (default), evaluates the batch immediately and returns `201 Created`. When `false`, persists the batch as `QUEUED`, dispatches background evaluation via Cloud Tasks (or local BackgroundTasks), and returns `202 Accepted`."
       },
@@ -699,6 +709,9 @@
       "is_sample": {
         "description": "True for a preloaded read-only sample batch, visible to demo sessions."
       },
+      "language": {
+        "description": "Language the batch summary and AI-enriched anomaly explanations are written in (`en` or `pt-BR`). Always `en` when `is_fallback` is true."
+      },
       "model_name": {
         "description": "What wrote the text: a Vertex AI model name, or `deterministic-fallback-v1`."
       },
@@ -709,7 +722,7 @@
         "description": "Lifecycle state: `QUEUED`, `RUNNING`, `COMPLETED` or `FAILED`."
       },
       "summary_narrative": {
-        "description": "Plain-English assessment of the batch's risk and main findings."
+        "description": "Concise assessment of the batch's risk and main findings, written in `language`."
       },
       "total_anomalous_exposure": {
         "description": "Sum of the absolute amounts of the flagged transactions, rounded to 2 decimal places."
@@ -761,6 +774,9 @@
       "is_sample": {
         "description": "True for a preloaded read-only sample batch, visible to demo sessions."
       },
+      "language": {
+        "description": "Language the batch summary and AI-enriched anomaly explanations are written in (`en` or `pt-BR`). Always `en` when `is_fallback` is true."
+      },
       "model_name": {
         "description": "What wrote the text: a Vertex AI model name, or `deterministic-fallback-v1`."
       },
@@ -771,7 +787,7 @@
         "description": "Lifecycle state: `QUEUED`, `RUNNING`, `COMPLETED` or `FAILED`."
       },
       "summary_narrative": {
-        "description": "Plain-English assessment of the batch's risk and main findings."
+        "description": "Concise assessment of the batch's risk and main findings, written in `language`."
       },
       "total_anomalous_exposure": {
         "description": "Sum of the absolute amounts of the flagged transactions, rounded to 2 decimal places."

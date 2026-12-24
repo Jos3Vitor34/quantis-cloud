@@ -127,7 +127,8 @@
         ],
         "model_name": "deterministic-fallback-v1",
         "is_fallback": true,
-        "generated_at": "2026-10-05T12:00:00Z"
+        "generated_at": "2026-10-05T12:00:00Z",
+        "language": "en"
       },
       "expected_or_threshold": [
         "A value",
@@ -254,7 +255,8 @@
         ],
         "model_name": "deterministic-fallback-v1",
         "is_fallback": true,
-        "generated_at": "2026-10-05T12:00:00Z"
+        "generated_at": "2026-10-05T12:00:00Z",
+        "language": "en"
       },
       "expected_or_threshold": [
         "A value",
@@ -397,7 +399,8 @@
         ],
         "model_name": "deterministic-fallback-v1",
         "is_fallback": true,
-        "generated_at": "2026-10-05T12:00:00Z"
+        "generated_at": "2026-10-05T12:00:00Z",
+        "language": "en"
       },
       "expected_or_threshold": [
         "A value",

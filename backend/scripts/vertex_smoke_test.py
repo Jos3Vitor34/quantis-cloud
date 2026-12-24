@@ -44,6 +44,7 @@ from google.auth.exceptions import DefaultCredentialsError, GoogleAuthError
 from google.auth.transport.requests import Request
 
 from app.core.config import Settings
+from app.models.base import ProseLanguage
 from app.schemas.batch import TransactionItemInput
 from app.services import batch_anomaly_service as svc
 from app.services.executive_report_service import build_vertex_client
@@ -277,14 +278,14 @@ def refused_figures(
     refused: list[dict[str, str]] = []
     checked = {"texts": 0, "figures": 0}
 
-    def collect(texts: Any, *, allowed: list[float], exempt: Any) -> None:
+    def collect(texts: Any, *, allowed: list[float], exempt: Any, language: ProseLanguage) -> None:
         for item in texts:
             checked["texts"] += 1
-            checked["figures"] += len(prose_figures(item, "en"))
+            checked["figures"] += len(prose_figures(item, language))
             refused.extend(
                 {"figure": figure.literal, "text": item[:300]}
                 for figure in unverified_figures(
-                    [item], allowed=allowed, exempt=exempt, language="en"
+                    [item], allowed=allowed, exempt=exempt, language=language
                 )
             )
 
