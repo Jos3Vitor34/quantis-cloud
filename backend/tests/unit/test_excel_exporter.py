@@ -655,3 +655,11 @@ def test_the_source_is_re_read_within_the_tier_caps(monkeypatch: pytest.MonkeyPa
     workbook_of(SMALL_CSV, context)
 
     assert (seen["max_rows"], seen["max_columns"]) == (500, 12)
+
+
+def test_an_excel_error_is_noted_on_its_cell_and_stays_text() -> None:
+    sheet = export(b"vendor,amount\nAcme,10\nBeta,#DIV/0!\nGamma,30\n")[DATA_SHEET]
+
+    assert (sheet["B3"].value, sheet["B3"].data_type) == ("#DIV/0!", "s")
+    assert sheet["B3"].comment is not None
+    assert "[LOW] MISSING_VALUE\nObserved: #DIV/0!" in sheet["B3"].comment.text
