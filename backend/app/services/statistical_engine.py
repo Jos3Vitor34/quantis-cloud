@@ -22,6 +22,7 @@ import itertools
 import math
 import operator
 import re
+import unicodedata
 import zipfile
 from array import array
 from collections import Counter
@@ -79,6 +80,7 @@ STANDARD_Z_HIGH = 4.5
 
 SEVERITY_WEIGHT: dict[str, int] = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
 
+# Header tokens are compared without accents: `preco` also stands for `Preço`.
 # Header tokens that mark a column as an identifier for partial-duplicate detection.
 IDENTIFIER_TOKENS = frozenset(
     {
@@ -95,7 +97,6 @@ IDENTIFIER_TOKENS = frozenset(
         "num",
         "no",
         "sku",
-        "account",
         "email",
         "po",
         # Feature 005: voucher, check (cheque) and line-item numbers, and sequence counters.
@@ -103,8 +104,22 @@ IDENTIFIER_TOKENS = frozenset(
         "check",
         "seq",
         "line",
+        # Portuguese: number, invoice, order, document, payment slip and cheque.
+        "numero",
+        "nota",
+        "nf",
+        "nfe",
+        "fatura",
+        "pedido",
+        "documento",
+        "doc",
+        "boleto",
+        "cheque",
     }
 )
+# Header tokens of who or what an entry is about, rather than of the entry. A ledger repeats its
+# accounts, so these columns are a key only beside an identifier (specs/domain.md section 2.4).
+PARTY_TOKENS = frozenset({"account", "conta", "cpf", "cnpj", "codigo", "cod", "matricula"})
 # Header tokens that mark a date or period column: never an inferred key, never Benford-tested.
 TEMPORAL_TOKENS = frozenset(
     {
@@ -120,10 +135,43 @@ TEMPORAL_TOKENS = frozenset(
         "year",
         "month",
         "day",
+        # Portuguese
+        "data",
+        "hora",
+        "mes",
+        "ano",
+        "dia",
+        "periodo",
+        "vencimento",
+        "emissao",
+        "competencia",
+    }
+)
+# A column named with one of these is in reais unless its header names another currency.
+PORTUGUESE_MONETARY_TOKENS = frozenset(
+    {
+        "valor",
+        "montante",
+        "preco",
+        "custo",
+        "saldo",
+        "pagamento",
+        "receita",
+        "despesa",
+        "debito",
+        "credito",
+        "liquido",
+        "bruto",
+        "tarifa",
+        "imposto",
+        "desconto",
+        "juros",
+        "multa",
+        "reais",
     }
 )
 # Header tokens of a money column (the executive report's exposure column, Feature 003).
-MONETARY_TOKENS = frozenset(
+MONETARY_TOKENS = PORTUGUESE_MONETARY_TOKENS | frozenset(
     {
         "amount",
         "total",
@@ -166,6 +214,23 @@ MONETARY_EXCLUSION_TOKENS = frozenset(
         "year",
         "month",
         "day",
+        # Portuguese: identifiers and dates, cost centers, quantities, rates and percentages.
+        "codigo",
+        "cod",
+        "numero",
+        "data",
+        "hora",
+        "mes",
+        "ano",
+        "dia",
+        "periodo",
+        "cpf",
+        "cnpj",
+        "centro",
+        "quantidade",
+        "qtd",
+        "taxa",
+        "percentual",
     }
 )
 # Column types that are never inferred partial-duplicate keys.
@@ -1017,7 +1082,7 @@ def _benford_ineligible(column: _Column, sample: np.ndarray[Any, np.dtype[np.flo
     if sample.size < BENFORD_MIN_SAMPLE_SIZE:
         return True
     if not _is_monetary_header(column.name) and _header_tokens(column.name) & (
-        IDENTIFIER_TOKENS | TEMPORAL_TOKENS
+        IDENTIFIER_TOKENS | PARTY_TOKENS | TEMPORAL_TOKENS
     ):
         return True
     return _is_arithmetic_sequence(sample)
@@ -1216,7 +1281,9 @@ def _exact_duplicates(
 
 
 def _header_tokens(name: str) -> set[str]:
-    return {token.lower() for token in _HEADER_TOKEN.findall(name)}
+    """The words of a header, in lower case and without accents."""
+    letters = (c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    return {token.lower() for token in _HEADER_TOKEN.findall("".join(letters))}
 
 
 def _is_monetary_header(name: str) -> bool:
@@ -1227,7 +1294,8 @@ def _is_monetary_header(name: str) -> bool:
 def _resolve_key_columns(requested: list[str] | None, columns: list[_Column]) -> list[str]:
     """Caller names (sanitized, then raw header text) first; otherwise inferred key columns.
 
-    There is no further fallback: without identifier-named columns no key is used.
+    There is no further fallback: without identifier-named columns no key is used. Inferred
+    columns that all name a party (`conta`, `account_id`) are no key either.
     """
     names = [column.name for column in columns]
     by_raw: dict[str, str] = {}
@@ -1240,7 +1308,10 @@ def _resolve_key_columns(requested: list[str] | None, columns: list[_Column]) ->
             chosen.append(match)
     if chosen:
         return chosen
-    return [column.name for column in columns if _is_inferred_key(column)]
+    inferred = [column.name for column in columns if _is_inferred_key(column)]
+    if all(_header_tokens(name) & PARTY_TOKENS for name in inferred):
+        return []
+    return inferred
 
 
 def _is_inferred_key(column: _Column) -> bool:
@@ -1251,7 +1322,7 @@ def _is_inferred_key(column: _Column) -> bool:
     """
     tokens = _header_tokens(column.name)
     return (
-        bool(tokens & IDENTIFIER_TOKENS)
+        bool(tokens & (IDENTIFIER_TOKENS | PARTY_TOKENS))
         and not tokens & TEMPORAL_TOKENS
         and column.inferred_type not in NON_KEY_TYPES
         and not _holds_fractions(column)

@@ -60,6 +60,7 @@ from app.schemas.audit import (
 from app.services import audit_service
 from app.services.statistical_engine import (
     BENFORD_EXPECTED_RATIOS,
+    PORTUGUESE_MONETARY_TOKENS,
     _header_tokens,
     _is_monetary_header,
     _parse_number,
@@ -86,7 +87,8 @@ EXPOSURE_ANOMALY_TYPES: frozenset[AnomalyType] = frozenset(
 )
 DEFAULT_CURRENCY = "USD"
 _CURRENCY_TOKENS = (("eur", "EUR"), ("gbp", "GBP"), ("brl", "BRL"), ("usd", "USD"))
-_CURRENCY_SYMBOLS = (("€", "EUR"), ("£", "GBP"), ("r$", "BRL"))
+# `$` comes last: it is in `r$` too, and it covers `us$`.
+_CURRENCY_SYMBOLS = (("€", "EUR"), ("£", "GBP"), ("r$", "BRL"), ("$", "USD"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +146,8 @@ def select_exposure_column(columns: Iterable[ColumnProfile]) -> ColumnProfile | 
 
 
 def infer_currency(column: ColumnProfile | None) -> str:
-    """EUR / GBP / BRL / USD from the header's tokens or currency symbol; USD otherwise."""
+    """EUR / GBP / BRL / USD from the header's tokens or currency symbol; otherwise BRL for a
+    Portuguese money word (`valor`), and USD."""
     if column is None:
         return DEFAULT_CURRENCY
     tokens = _header_tokens(column.name) | _header_tokens(column.raw_name)
@@ -155,7 +158,7 @@ def infer_currency(column: ColumnProfile | None) -> str:
     for symbol, currency in _CURRENCY_SYMBOLS:
         if symbol in text:
             return currency
-    return DEFAULT_CURRENCY
+    return "BRL" if tokens & PORTUGUESE_MONETARY_TOKENS else DEFAULT_CURRENCY
 
 
 def _finding_amount(finding: ReportFinding) -> float:
