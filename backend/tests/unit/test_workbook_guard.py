@@ -439,7 +439,7 @@ def test_cells_written_out_of_order_are_all_audited() -> None:
     assert [
         (finding.anomaly_type, finding.row_index, finding.column_name)
         for finding in outcome.anomalies
-    ] == [("FORMULA_INJECTION", 1, "amount")]
+    ] == [("FORMULA_INJECTION", 2, "amount")]
 
 
 def test_a_blank_repeat_of_a_cell_does_not_hide_its_value() -> None:

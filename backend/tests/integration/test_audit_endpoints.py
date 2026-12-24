@@ -628,7 +628,7 @@ async def test_an_upload_is_audited_in_the_background(
     anomalies = await job_anomalies(db_session, response.json()["id"])
     assert len(anomalies) == 12
     [formula] = [a for a in anomalies if a.anomaly_type == "FORMULA_INJECTION"]
-    assert (formula.row_index, formula.column_name) == (61, "description")
+    assert (formula.row_index, formula.column_name) == (62, "description")
     assert formula.observed_value == "'=CMD|' /C calc'!A0"
     # Kept for the feature 003 export (T008).
     assert stored_files(upload_dir) == [upload_dir / f"{job.id}.csv"]
@@ -897,7 +897,7 @@ async def test_an_xlsx_upload_flags_only_dangerous_formulas(
         if a.anomaly_type == "FORMULA_INJECTION"
     ]
     assert formulas == [
-        (2, "link", "CRITICAL", '\'=HYPERLINK("https://evil.example","Click")'),
+        (3, "link", "CRITICAL", '\'=HYPERLINK("https://evil.example","Click")'),
     ]
 
 

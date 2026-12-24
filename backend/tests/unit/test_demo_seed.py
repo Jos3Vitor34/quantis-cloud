@@ -69,12 +69,20 @@ def test_there_are_two_samples_with_the_specified_files() -> None:
 
 
 def test_sample_ids_are_uuid5_of_the_seed_version_and_filename() -> None:
-    assert demo_seed.SAMPLE_SEED_VERSION == 1
+    assert demo_seed.SAMPLE_SEED_VERSION == 2
     for sample in demo_seed.SAMPLE_AUDITS:
         assert sample.job_id == uuid.uuid5(
             demo_seed.SAMPLE_NAMESPACE, f"v{demo_seed.SAMPLE_SEED_VERSION}:{sample.filename}"
         )
         assert sample.job_id.version == 5
+
+
+def test_the_samples_have_the_row_numbers_of_their_sheets() -> None:
+    for job, anomalies in demo_seed._sample_rows():
+        assert job["row_index_basis"] == "PHYSICAL"
+        # The header is row 1 and no row is blank, so the last one is `row_count + 1`.
+        numbers = [row["row_index"] for row in anomalies if row["row_index"] is not None]
+        assert 2 <= min(numbers) <= max(numbers) <= job["row_count"] + 1
 
 
 # Re-pin only together with a SAMPLE_SEED_VERSION bump: the new ids make every database replace

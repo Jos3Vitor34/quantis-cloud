@@ -84,6 +84,21 @@ async def test_a_pending_job_is_completed_and_its_upload_kept_for_the_export(
     assert (upload_dir / upload_key(job.id, "CSV")).read_bytes() == VALID_CSV
 
 
+async def test_only_the_completion_says_that_a_job_has_the_row_numbers_of_the_sheet(
+    db_session: AsyncSession, upload_dir: Path
+) -> None:
+    completed = await pending_job(db_session, upload_dir)
+    failed = await pending_job(db_session, upload_dir)
+    (upload_dir / upload_key(failed.id, "CSV")).unlink()
+
+    await audit_service.process_audit_job(completed.id)
+    await audit_service.process_audit_job(failed.id)
+
+    assert (await reload(db_session, completed)).row_index_basis == "PHYSICAL"
+    failed = await reload(db_session, failed)
+    assert (failed.status, failed.row_index_basis) == ("FAILED", "DATA_ROW")
+
+
 async def test_a_failed_completion_write_fails_the_job_and_removes_the_upload(
     db_session: AsyncSession, upload_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -954,6 +954,20 @@ async def test_an_export_highlights_a_job_of_either_row_numbering(
     assert [cell.coordinate for row in sheet["A2:C4"] for cell in row if cell.comment] == ["C3"]
 
 
+async def test_an_upload_with_blank_rows_is_highlighted_on_the_right_row(
+    client: httpx.AsyncClient,
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token, b"\nid,vendor,amount\nA,Acme,1\n\nB,Beta,\nC,Gamma,3\n")
+
+    workbook = await exported(client, token, job_id)
+
+    # Beta: row 5 of the file, and row 3 of a sheet that leaves the blank rows out.
+    assert workbook["Anomaly Findings Log"]["D2"].value == 5
+    sheet = workbook["Highlighted Audited Data"]
+    assert [cell.coordinate for row in sheet["A2:C4"] for cell in row if cell.comment] == ["C3"]
+
+
 async def test_an_xlsx_audit_exports_the_highlighted_workbook(client: httpx.AsyncClient) -> None:
     token = await standard_token(client)
     job_id = await upload(client, token, ledger_xlsx(), filename="ledger.xlsx")

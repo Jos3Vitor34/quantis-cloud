@@ -1,9 +1,11 @@
 """Unit tests for the deterministic statistical engine (feature 002, US2, T023).
 
-The engine is pure: bytes in, an `AuditOutcome` out, no database. Row indices are 1-based data
-rows counted from the line after the header.
+The engine is pure: bytes in, an `AuditOutcome` out, no database. Row indices are the
+rows of the sheet, as a spreadsheet numbers them: with the header on row 1, the first data row is 2.
 """
 
+import csv
+import dataclasses
 import io
 import json
 import math
@@ -11,16 +13,18 @@ import re
 import time
 import tracemalloc
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font
 from openpyxl.worksheet.formula import ArrayFormula
 
+from app.models.anomaly import AnomalyType
+from app.models.audit_job import AuditFileFormat
 from app.services import executive_report_service, file_validator, statistical_engine
 from app.services.demo_seed import build_payables_ledger
 from app.services.file_validator import is_formula_injection
@@ -110,12 +114,72 @@ def test_counts_rows_and_columns_and_sanitizes_headers() -> None:
     assert summary.sheet_name is None
 
 
-def test_row_indices_are_1_based_data_rows_and_blank_lines_are_skipped() -> None:
+def test_row_indices_are_the_rows_of_the_sheet_with_its_header_and_blank_lines() -> None:
     outcome = audit("\nid,amount\nA,1\n\nB,\nC,3\n")
 
     assert outcome.row_count == 3
     [missing] = of_type(outcome, "MISSING_VALUE")
-    assert (missing.row_index, missing.column_name) == (2, "amount")
+    assert (missing.row_index, missing.column_name) == (5, "amount")
+
+
+def test_a_csv_record_is_one_row_whatever_line_breaks_its_fields_hold() -> None:
+    outcome = audit('id,note,amount\nA,"two\nlines",1\nB,x,\n')
+
+    [missing] = of_type(outcome, "MISSING_VALUE")
+    assert missing.row_index == 3
+
+
+def ledger_at(row_of: Callable[[int], int], file_format: AuditFileFormat) -> AuditOutcome:
+    """The reference ledger with its row `n` moved to row `row_of(n)`, and nothing in between."""
+    with SAMPLE_LEDGER.open(encoding="utf-8", newline="") as source:
+        rows = {row_of(number): row for number, row in enumerate(csv.reader(source), start=1)}
+    if file_format == "CSV":
+        text = io.StringIO()
+        csv.writer(text).writerows(rows.get(number, []) for number in range(1, max(rows) + 1))
+        content = text.getvalue().encode()
+    else:
+        workbook = Workbook()
+        for number, row in rows.items():
+            for column, value in enumerate(row, start=1):
+                workbook.active.cell(row=number, column=column, value=value)
+        buffer = io.BytesIO()
+        workbook.save(buffer)
+        content = buffer.getvalue()
+    return audit_spreadsheet(content, file_format, max_rows=100_000, is_demo=False)
+
+
+def moved(finding: Finding, row_of: Callable[[int], int]) -> Finding:
+    """What `finding` must say once each row `n` of its sheet is row `row_of(n)`."""
+    details = dict(finding.details) if finding.details is not None else None
+    if details is not None and "first_row_index" in details:
+        details["first_row_index"] = row_of(details["first_row_index"])
+        details["duplicate_row_indices"] = [row_of(n) for n in details["duplicate_row_indices"]]
+
+    def text(value: str) -> str:
+        return re.sub(r"(?<= row )\d+", lambda match: str(row_of(int(match[0]))), value)
+
+    return dataclasses.replace(
+        finding,
+        row_index=None if finding.row_index is None else row_of(finding.row_index),
+        observed_value=text(finding.observed_value),
+        expected_or_threshold=text(finding.expected_or_threshold),
+        details=details,
+    )
+
+
+@pytest.mark.parametrize("file_format", ["CSV", "XLSX"])
+def test_every_kind_of_finding_counts_the_blank_rows_above_it(file_format: AuditFileFormat) -> None:
+    def spread(row: int) -> int:
+        return 2 * row + 2  # three blank rows first, then one after each row
+
+    compact = ledger_at(lambda row: row, file_format)
+    spaced = ledger_at(spread, file_format)
+
+    assert {finding.anomaly_type for finding in compact.anomalies} == set(get_args(AnomalyType))
+    assert spaced.anomalies == [moved(finding, spread) for finding in compact.anomalies]
+    # Counts and ratios are about the rows that hold data.
+    assert spaced.row_count == compact.row_count == 63
+    assert spaced.metadata_summary == compact.metadata_summary
 
 
 def test_short_rows_are_padded_and_wider_rows_add_columns() -> None:
@@ -124,7 +188,7 @@ def test_short_rows_are_padded_and_wider_rows_add_columns() -> None:
     assert outcome.column_count == 3
     assert outcome.metadata_summary.sanitized_headers == ["id", "amount", "column_3"]
     missing = {(f.row_index, f.column_name) for f in of_type(outcome, "MISSING_VALUE")}
-    assert missing == {(1, "amount"), (1, "column_3")}
+    assert missing == {(2, "amount"), (2, "column_3")}
 
 
 def test_a_latin_1_csv_is_decoded() -> None:
@@ -312,8 +376,8 @@ def test_missing_cells_are_low_severity_cell_findings() -> None:
 
     findings = of_type(outcome, "MISSING_VALUE")
     assert [(f.row_index, f.column_name, f.severity) for f in findings] == [
-        (1, "amount", "LOW"),
         (2, "amount", "LOW"),
+        (3, "amount", "LOW"),
     ]
 
 
@@ -342,8 +406,8 @@ def test_formula_cells_are_critical_findings_with_neutralized_values() -> None:
 
     findings = of_type(outcome, "FORMULA_INJECTION")
     assert [(f.row_index, f.column_name, f.severity) for f in findings] == [
-        (1, "note", "CRITICAL"),
         (2, "note", "CRITICAL"),
+        (3, "note", "CRITICAL"),
     ]
     assert findings[0].observed_value == "'=CMD|' /C calc'!A0"
     assert findings[1].observed_value == "'  @SUM(A1)"
@@ -482,8 +546,8 @@ def test_iqr_flags_values_outside_the_inner_and_outer_fences() -> None:
 
     findings = of_type(outcome, "OUTLIER_IQR")
     assert [(f.row_index, f.column_name, f.severity) for f in findings] == [
-        (12, "amount", "HIGH"),  # 60 > 34.75
-        (11, "amount", "MEDIUM"),  # 26.5 < 30 <= 34.75
+        (13, "amount", "HIGH"),  # 60 > 34.75
+        (12, "amount", "MEDIUM"),  # 26.5 < 30 <= 34.75
     ]
     medium = findings[1]
     assert medium.observed_value == "30"
@@ -513,7 +577,7 @@ def test_modified_zscore_flags_high_values() -> None:
     outcome = audit(column_csv("amount", IQR_VALUES))  # median 15.5, MAD 3.0
 
     [finding] = of_type(outcome, "OUTLIER_MODIFIED_ZSCORE")
-    assert (finding.row_index, finding.severity) == (12, "HIGH")
+    assert (finding.row_index, finding.severity) == (13, "HIGH")
     assert finding.details is not None
     assert finding.details["modified_z_score"] == pytest.approx(10.00508333)
     assert finding.details["median"] == 15.5
@@ -524,7 +588,7 @@ def test_modified_zscore_flags_medium_values() -> None:
     outcome = audit(column_csv("amount", [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 33]))
 
     [finding] = of_type(outcome, "OUTLIER_MODIFIED_ZSCORE")
-    assert (finding.row_index, finding.severity) == (11, "MEDIUM")
+    assert (finding.row_index, finding.severity) == (12, "MEDIUM")
     assert finding.details is not None
     assert finding.details["modified_z_score"] == pytest.approx(4.047)
 
@@ -539,7 +603,7 @@ def test_zero_mad_falls_back_to_the_standard_zscore(
     outcome = audit(column_csv("amount", [5] * fives + [6]))
 
     [finding] = of_type(outcome, "OUTLIER_MODIFIED_ZSCORE")
-    assert (finding.row_index, finding.severity) == (fives + 1, severity)
+    assert (finding.row_index, finding.severity) == (fives + 2, severity)
     assert finding.details is not None
     assert finding.details["method"] == "standard_zscore_fallback"
     assert finding.details["z_score"] == pytest.approx(z_score)
@@ -561,19 +625,19 @@ def test_exact_duplicates_after_the_first_occurrence_are_flagged() -> None:
 
     findings = of_type(outcome, "DUPLICATE_EXACT")
     assert [(f.row_index, f.column_name, f.severity) for f in findings] == [
-        (3, None, "MEDIUM"),
         (4, None, "MEDIUM"),
+        (5, None, "MEDIUM"),
     ]
     assert findings[0].details is not None
-    assert findings[0].details["first_row_index"] == 1
+    assert findings[0].details["first_row_index"] == 2
     assert findings[0].details["group_size"] == 3
-    assert findings[0].details["duplicate_row_indices"] == [1, 3, 4]
+    assert findings[0].details["duplicate_row_indices"] == [2, 4, 5]
 
 
 def test_exact_duplicates_compare_trimmed_values() -> None:
     outcome = audit("id,amount\nA,1\n A , 1\n")
 
-    assert [f.row_index for f in of_type(outcome, "DUPLICATE_EXACT")] == [2]
+    assert [f.row_index for f in of_type(outcome, "DUPLICATE_EXACT")] == [3]
 
 
 def test_partial_duplicates_use_the_caller_key_columns() -> None:
@@ -583,10 +647,10 @@ def test_partial_duplicates_use_the_caller_key_columns() -> None:
 
     assert outcome.metadata_summary.key_columns_used == ["ref", "vendor"]
     [finding] = of_type(outcome, "DUPLICATE_PARTIAL")
-    assert (finding.row_index, finding.column_name, finding.severity) == (3, None, "HIGH")
+    assert (finding.row_index, finding.column_name, finding.severity) == (4, None, "HIGH")
     assert finding.details is not None
-    assert finding.details["first_row_index"] == 1
-    assert finding.details["duplicate_row_indices"] == [1, 3]
+    assert finding.details["first_row_index"] == 2
+    assert finding.details["duplicate_row_indices"] == [2, 4]
     assert finding.details["key_columns"] == ["ref", "vendor"]
 
 
@@ -596,7 +660,7 @@ def test_caller_key_columns_may_name_raw_headers() -> None:
     )
 
     assert outcome.metadata_summary.key_columns_used == ["column_1"]
-    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [2]
+    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [3]
 
 
 def test_unmatched_caller_key_columns_fall_back_to_identifier_columns() -> None:
@@ -605,7 +669,7 @@ def test_unmatched_caller_key_columns_fall_back_to_identifier_columns() -> None:
     )
 
     assert outcome.metadata_summary.key_columns_used == ["invoice_id"]
-    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [2]
+    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [3]
 
 
 def test_identifier_columns_are_inferred_from_header_tokens() -> None:
@@ -614,7 +678,7 @@ def test_identifier_columns_are_inferred_from_header_tokens() -> None:
     )
 
     assert outcome.metadata_summary.key_columns_used == ["Txn Ref", "Account-No"]
-    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [2]
+    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [3]
 
 
 def test_no_partial_duplicates_when_the_keys_cover_every_column() -> None:
@@ -643,7 +707,7 @@ def test_identifier_columns_holding_whole_numbers_are_keys() -> None:
     outcome = audit("ref_no,amount,note\n1001,10,a\n1001,20,b\n1002,30,c\n")
 
     assert outcome.metadata_summary.key_columns_used == ["ref_no"]
-    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [2]
+    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [3]
 
 
 def test_rows_with_a_missing_key_value_are_not_partial_duplicates() -> None:
@@ -655,11 +719,11 @@ def test_rows_with_a_missing_key_value_are_not_partial_duplicates() -> None:
 def test_exact_duplicates_are_not_also_partial_duplicates() -> None:
     outcome = audit("id,amount\nA,1\nA,1\nA,2\n")
 
-    assert [f.row_index for f in of_type(outcome, "DUPLICATE_EXACT")] == [2]
+    assert [f.row_index for f in of_type(outcome, "DUPLICATE_EXACT")] == [3]
     [partial] = of_type(outcome, "DUPLICATE_PARTIAL")
-    assert partial.row_index == 3
+    assert partial.row_index == 4
     assert partial.details is not None
-    assert partial.details["duplicate_row_indices"] == [1, 3]
+    assert partial.details["duplicate_row_indices"] == [2, 4]
 
 
 # --- Ranking, capping and aggregates ------------------------------------------------------------
@@ -718,7 +782,7 @@ def test_persisted_findings_are_capped_but_totals_are_exact() -> None:
     assert summary.persisted_anomaly_count == 3
     assert len(outcome.anomalies) == 3
     assert outcome.anomalies[0].anomaly_type == "FORMULA_INJECTION"
-    assert [f.row_index for f in outcome.anomalies[1:]] == [1, 2]
+    assert [f.row_index for f in outcome.anomalies[1:]] == [2, 3]
     assert summary.anomaly_counts_by_type["MISSING_VALUE"] == 10
     assert summary.anomaly_counts_by_type["FORMULA_INJECTION"] == 1
     assert summary.anomaly_counts_by_type["OUTLIER_IQR"] == 0
@@ -778,17 +842,17 @@ def test_the_reference_ledger_produces_the_seeded_findings() -> None:
     assert found == sorted(
         [
             ("BENFORD_VIOLATION", "HIGH", None, "amount"),
-            ("OUTLIER_IQR", "HIGH", 55, "amount"),
             ("OUTLIER_IQR", "HIGH", 56, "amount"),
-            ("OUTLIER_MODIFIED_ZSCORE", "HIGH", 55, "amount"),
+            ("OUTLIER_IQR", "HIGH", 57, "amount"),
             ("OUTLIER_MODIFIED_ZSCORE", "HIGH", 56, "amount"),
-            ("DUPLICATE_EXACT", "MEDIUM", 62, None),
-            ("DUPLICATE_PARTIAL", "HIGH", 63, None),
-            ("MISSING_VALUE", "LOW", 58, "cost_center"),
-            ("MISSING_VALUE", "LOW", 60, "cost_center"),
-            ("MISSING_VALUE", "LOW", 59, "invoice_date"),
+            ("OUTLIER_MODIFIED_ZSCORE", "HIGH", 57, "amount"),
+            ("DUPLICATE_EXACT", "MEDIUM", 63, None),
+            ("DUPLICATE_PARTIAL", "HIGH", 64, None),
+            ("MISSING_VALUE", "LOW", 59, "cost_center"),
+            ("MISSING_VALUE", "LOW", 61, "cost_center"),
             ("MISSING_VALUE", "LOW", 60, "invoice_date"),
-            ("FORMULA_INJECTION", "CRITICAL", 61, "description"),
+            ("MISSING_VALUE", "LOW", 61, "invoice_date"),
+            ("FORMULA_INJECTION", "CRITICAL", 62, "description"),
         ]
     )
     summary = outcome.metadata_summary
@@ -799,20 +863,20 @@ def test_the_reference_ledger_produces_the_seeded_findings() -> None:
     assert [d.observed_count for d in benford.digit_distribution] == [16, 9, 5, 21, 3, 3, 2, 1, 2]
     assert benford.chi_square == pytest.approx(42.5993, abs=1e-4)
     assert benford.p_value == pytest.approx(1.045e-06, rel=1e-3)
-    [iqr_55] = [f for f in of_type(outcome, "OUTLIER_IQR") if f.row_index == 55]
-    assert iqr_55.details is not None
-    assert (iqr_55.details["q1"], iqr_55.details["q3"]) == (2047.87, 4991.25)
-    [mz_55] = [f for f in of_type(outcome, "OUTLIER_MODIFIED_ZSCORE") if f.row_index == 55]
-    assert mz_55.details is not None
-    assert mz_55.details["median"] == 4150.0
-    assert mz_55.details["mad"] == pytest.approx(1669.80)
-    assert mz_55.details["modified_z_score"] == pytest.approx(74.04, abs=0.01)
+    [iqr_56] = [f for f in of_type(outcome, "OUTLIER_IQR") if f.row_index == 56]
+    assert iqr_56.details is not None
+    assert (iqr_56.details["q1"], iqr_56.details["q3"]) == (2047.87, 4991.25)
+    [mz_56] = [f for f in of_type(outcome, "OUTLIER_MODIFIED_ZSCORE") if f.row_index == 56]
+    assert mz_56.details is not None
+    assert mz_56.details["median"] == 4150.0
+    assert mz_56.details["mad"] == pytest.approx(1669.80)
+    assert mz_56.details["modified_z_score"] == pytest.approx(74.04, abs=0.01)
     [exact] = of_type(outcome, "DUPLICATE_EXACT")
     assert exact.details is not None
-    assert exact.details["first_row_index"] == 6
+    assert exact.details["first_row_index"] == 7
     [partial] = of_type(outcome, "DUPLICATE_PARTIAL")
     assert partial.details is not None
-    assert partial.details["duplicate_row_indices"] == [13, 63]
+    assert partial.details["duplicate_row_indices"] == [14, 64]
     types = {c.name: c.inferred_type for c in summary.columns}
     assert types["amount"] == "NUMERIC"
     assert types["invoice_date"] == "DATETIME"
@@ -829,7 +893,7 @@ def test_the_reference_ledger_with_explicit_keys_finds_the_same_partial_duplicat
     )
 
     assert outcome.metadata_summary.key_columns_used == ["invoice_id", "vendor_code"]
-    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [63]
+    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [64]
 
 
 def test_repeated_runs_are_bit_for_bit_identical() -> None:
@@ -886,7 +950,7 @@ def test_na_tokens_are_missing_values(token: str) -> None:
     assert profile.inferred_type == "NUMERIC"
     assert profile.missing_count == 1
     [missing] = of_type(outcome, "MISSING_VALUE")
-    assert (missing.row_index, missing.column_name) == (2, "amount")
+    assert (missing.row_index, missing.column_name) == (3, "amount")
 
 
 def test_na_tokens_in_headers_are_kept_as_names() -> None:
@@ -1021,7 +1085,7 @@ def test_a_rebilled_invoice_with_a_new_date_is_a_partial_duplicate() -> None:
 
     assert outcome.metadata_summary.key_columns_used == ["invoice_id"]
     [partial] = of_type(outcome, "DUPLICATE_PARTIAL")
-    assert partial.row_index == 2
+    assert partial.row_index == 3
 
 
 @pytest.mark.parametrize(
@@ -1064,7 +1128,7 @@ def test_datetime_boolean_and_empty_columns_are_not_inferred_keys(
     types = {c.name: c.inferred_type for c in outcome.metadata_summary.columns}
     assert types[header] == inferred_type
     assert outcome.metadata_summary.key_columns_used == ["invoice_id"]
-    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [2]
+    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [3]
 
 
 def test_without_identifier_columns_there_is_no_fallback_key() -> None:
@@ -1084,7 +1148,7 @@ def test_caller_key_columns_may_still_name_temporal_columns() -> None:
     )
 
     assert outcome.metadata_summary.key_columns_used == ["invoice_date"]
-    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [2]
+    assert [f.row_index for f in of_type(outcome, "DUPLICATE_PARTIAL")] == [3]
 
 
 # Ruling 3: Benford is not run on identifier/temporal columns or arithmetic sequences.
@@ -1241,7 +1305,7 @@ def test_dangerous_xlsx_formulas_are_critical_findings_even_with_a_cached_value(
 
     [finding] = of_type(audit_xlsx(content), "FORMULA_INJECTION")
 
-    assert (finding.row_index, finding.column_name, finding.severity) == (1, "note", "CRITICAL")
+    assert (finding.row_index, finding.column_name, finding.severity) == (2, "note", "CRITICAL")
     assert finding.observed_value == "'" + formula
 
 
@@ -1251,7 +1315,7 @@ def test_xlsx_text_cells_with_a_non_equals_trigger_are_critical_findings(text: s
 
     [finding] = of_type(audit_xlsx(content), "FORMULA_INJECTION")
 
-    assert (finding.row_index, finding.column_name) == (1, "note")
+    assert (finding.row_index, finding.column_name) == (2, "note")
     assert finding.observed_value == "'" + text
 
 
@@ -1285,7 +1349,7 @@ def test_csv_formulas_stay_critical_findings_even_when_benign_in_excel() -> None
     outcome = audit("id,total\nA,=SUM(A1:A2)\nB,=A2*B2\n")
 
     findings = of_type(outcome, "FORMULA_INJECTION")
-    assert [(f.row_index, f.severity) for f in findings] == [(1, "CRITICAL"), (2, "CRITICAL")]
+    assert [(f.row_index, f.severity) for f in findings] == [(2, "CRITICAL"), (3, "CRITICAL")]
 
 
 # Ruling 6: CSV delimiter sniffing (`,`, `;`, tab) with a comma fallback.
@@ -1474,7 +1538,7 @@ def test_array_formulas_are_classified_by_their_text() -> None:
 
     [finding] = of_type(audit_xlsx(buffer.getvalue()), "FORMULA_INJECTION")
 
-    assert (finding.row_index, finding.column_name) == (1, "note")
+    assert (finding.row_index, finding.column_name) == (2, "note")
 
 
 # --- Feature 005 (T015): Feature 002 hardening ---------------------------------------------------
@@ -1525,7 +1589,7 @@ def test_an_empty_string_formula_result_is_a_missing_value() -> None:
     assert (net.inferred_type, net.non_null_count, net.missing_count) == ("NUMERIC", 3, 1)
     assert net.mean == pytest.approx(80 / 3)
     [missing] = of_type(outcome, "MISSING_VALUE")
-    assert (missing.row_index, missing.column_name) == (2, "net")
+    assert (missing.row_index, missing.column_name) == (3, "net")
 
 
 def test_empty_string_results_are_found_with_prefixed_namespaces() -> None:
@@ -1574,7 +1638,7 @@ def test_a_dangerous_formula_with_an_empty_string_result_is_still_critical() -> 
 
     [finding] = of_type(audit_xlsx(content), "FORMULA_INJECTION")
 
-    assert (finding.row_index, finding.column_name, finding.severity) == (1, "note", "CRITICAL")
+    assert (finding.row_index, finding.column_name, finding.severity) == (2, "note", "CRITICAL")
 
 
 # (2) Benford: more identifier tokens, and sequences with a few gaps.
@@ -1748,7 +1812,7 @@ def test_image_and_register_formulas_are_critical_even_with_a_cached_value(formu
 
     [finding] = of_type(audit_xlsx(content), "FORMULA_INJECTION")
 
-    assert (finding.row_index, finding.column_name, finding.severity) == (1, "note", "CRITICAL")
+    assert (finding.row_index, finding.column_name, finding.severity) == (2, "note", "CRITICAL")
     assert finding.observed_value == "'" + formula
 
 
@@ -1872,14 +1936,14 @@ def test_a_table_of_another_workbook_is_critical_even_with_a_saved_result() -> N
 
     [finding] = of_type(audit_xlsx(with_cached_values(content, {"B2": "10"})), "FORMULA_INJECTION")
 
-    assert (finding.row_index, finding.severity) == (1, "CRITICAL")
+    assert (finding.row_index, finding.severity) == (2, "CRITICAL")
     assert finding.observed_value == "'" + formula
 
 
 def test_a_structured_formula_in_a_csv_is_critical() -> None:
     [finding] = of_type(audit("id,net\nA,=SUM(Table1[Amount])\nB,2\n"), "FORMULA_INJECTION")
 
-    assert (finding.row_index, finding.severity) == (1, "CRITICAL")
+    assert (finding.row_index, finding.severity) == (2, "CRITICAL")
 
 
 ENGLISH_ERRORS = [
@@ -1904,7 +1968,7 @@ def test_an_excel_error_is_a_missing_value_that_shows_the_error(error: str) -> N
     assert (amount.inferred_type, amount.missing_count, amount.mean) == ("NUMERIC", 1, 20)
     [missing] = outcome.anomalies
     assert (missing.anomaly_type, missing.severity) == ("MISSING_VALUE", "LOW")
-    assert (missing.row_index, missing.column_name) == (2, "amount")
+    assert (missing.row_index, missing.column_name) == (3, "amount")
     assert (missing.observed_value, missing.expected_or_threshold) == (error, "A value")
 
 
@@ -1959,7 +2023,7 @@ def test_a_formula_that_saved_an_error_is_a_missing_value(formula: str) -> None:
     rate = outcome.metadata_summary.columns[1]
     assert (rate.inferred_type, rate.missing_count, rate.mean) == ("NUMERIC", 1, 1)
     [missing] = outcome.anomalies
-    assert (missing.row_index, missing.observed_value) == (2, "#DIV/0!")
+    assert (missing.row_index, missing.observed_value) == (3, "#DIV/0!")
 
 
 def test_one_error_does_not_hide_the_outliers_of_the_amount_column() -> None:
