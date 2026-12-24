@@ -30,6 +30,23 @@ test("a recruiter tours the demo workspace without a browser error", async ({ pa
 
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await horizontalOverflow(page), "horizontal scroll at 390px").toBeLessThanOrEqual(0);
+  // The report names the audited file, whose name has nowhere to break.
+  await page.getByRole("tab", { name: "Spreadsheet audits" }).click();
+  for (const filename of [
+    "Q3_2026_Accounts_Payable_Ledger.xlsx",
+    "FY2026_Travel_Expense_Reimbursements.csv",
+  ]) {
+    await audits.getByRole("button", { name: new RegExp(`^${filename}`) }).click();
+    await expect(
+      page.getByRole("region", { name: "Executive summary" }).getByText(filename),
+    ).toBeVisible();
+    expect(
+      await horizontalOverflow(page),
+      `horizontal scroll at 390px in ${filename}`,
+    ).toBeLessThanOrEqual(0);
+  }
+  await page.getByRole("tab", { name: "Transaction batches" }).click();
+  await expect(batch).toBeVisible();
 
   // The same workspace in Portuguese: longer strings, same 390px rule, no lost session.
   await page.getByRole("button", { name: "Português (Brasil)" }).click();
