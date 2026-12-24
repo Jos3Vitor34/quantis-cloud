@@ -1953,3 +1953,88 @@ def test_invented_figures_are_still_rejected_next_to_the_new_phrasing(
 ) -> None:
     with pytest.raises(AdvisorUnavailableError, match=re.escape(repr(literal))):
         reconcile(grounded_payload(summary_text=text), threshold_context())
+
+
+# --- Brazilian ledgers: figures written in the other number format -----------------------------
+
+OTHER_FORMAT_FIGURES = [
+    ("Exposure could reach 9.999.999,99.", "9.999.999,99"),
+    ("Row 55 holds $1.245,80.", "1.245,80"),
+    ("Row 55 holds USD1.245,80 of credit.", "1.245,80"),
+    ("The share is 45,5% of the ledger.", "45,5"),
+    ("Exposure could reach 1.234.567 in all.", "1.234.567"),
+    ("Exposure could reach $9,9M.", "9,9"),
+    ("Exposure could reach $9,9 million.", "9,9"),
+    ("Payments go from $10-9.999,99 in the ledger.", "9.999,99"),
+    ("Payments of 9.999,99-10 are open.", "9.999,99"),
+    ("The total is 9,999,99.", "9,999,99"),
+]
+
+
+@pytest.mark.parametrize(("text", "literal"), OTHER_FORMAT_FIGURES)
+def test_a_figure_in_the_other_format_is_refused(text: str, literal: str) -> None:
+    with pytest.raises(AdvisorUnavailableError, match=re.escape(f"figure: {literal!r}")):
+        reconcile(grounded_payload(summary_text=text), ledger_context())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Rows 55, 56 and 61 need review.",
+        "Of classes 1, 2 and 3, the first matters most.",
+        "Release 3.1.4 of the ledger holds invoice INV-20419, posted on 2026-11-06.",
+        "The exposure is $143,000.00, of which $98,000, or more, is in row 55.",
+    ],
+)
+def test_lists_versions_and_english_figures_are_not_in_the_other_format(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def brazilian_outlier_context(observed: str, value: float) -> ReportContext:
+    return context(
+        summary([column("valor")], by_type={"OUTLIER_IQR": 1}),
+        [
+            finding(
+                "OUTLIER_IQR",
+                row_index=214,
+                column_name="valor",
+                severity="HIGH",
+                observed_value=observed,
+                details={"value": value},
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("observed", "value", "shown"),
+    [
+        ("1.245,80", 1245.8, "1245.8"),
+        ("-R$ 1.245,80", -1245.8, "-1245.8"),
+        ("1.500", 1500.0, "1500.0"),  # an English number too, but another one
+        ("12,5%", 0.125, "0.125"),
+        ("1,245.80", 1245.8, "1,245.80"),
+        ("(1,245.80)", -1245.8, "(1,245.80)"),
+        ("187500", 187500.0, "187500"),
+    ],
+)
+def test_the_prompt_shows_the_number_the_engine_read(
+    observed: str, value: float, shown: str
+) -> None:
+    prompt = build_advisor_prompt(
+        brazilian_outlier_context(observed, value), FinancialExposure(0.0, "BRL", None)
+    )
+
+    assert f'"observed_value": "{shown}"' in prompt
+
+
+def test_the_guard_accepts_only_the_figures_of_the_prompt() -> None:
+    ctx = brazilian_outlier_context("1.277,83", 1277.83)
+
+    reconcile(grounded_payload(summary_text="Row 214 holds 1,277.83."), ctx)
+    # Pieces of the cell's text, read as English numbers, which the prompt does not show.
+    for piece in ("1.277", "83"):
+        with pytest.raises(AdvisorUnavailableError, match=re.escape(f"figure: {piece!r}")):
+            reconcile(grounded_payload(summary_text=f"Row 214 holds {piece}."), ctx)

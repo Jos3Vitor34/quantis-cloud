@@ -1980,3 +1980,17 @@ def test_invented_figures_are_still_refused_in_a_batch_narrative(
 ) -> None:
     with pytest.raises(AdvisorUnavailableError, match=unverified(literal)):
         reconcile(outlier_payload(narrative), batch(TIGHT, tx(13, 45_000.0)))
+
+
+@pytest.mark.parametrize(
+    ("narrative", "literal"),
+    [
+        ("Exposure could reach 9.999.999,99.", "9.999.999,99"),
+        ("The outlier is 171.810,25 USD.", "171.810,25"),
+        ("Confidence is 45,5% after review.", "45,5"),
+        ("Exposure could reach 1.234.567 in all.", "1.234.567"),
+    ],
+)
+def test_a_figure_in_the_other_format_is_refused(narrative: str, literal: str) -> None:
+    with pytest.raises(AdvisorUnavailableError, match=unverified(literal)):
+        reconcile(outlier_payload(narrative), outlier_batch())
