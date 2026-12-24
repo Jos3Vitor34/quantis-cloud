@@ -153,6 +153,8 @@ export const ptBR: Messages = {
     change: "Alterar senha",
     changing: "Alterando a senha…",
     changed: "Senha alterada. As sessões em outros dispositivos foram encerradas.",
+    notChanged: "A sua senha não foi alterada.",
+    dismiss: "Dispensar",
     signOutAll: "Sair de todos os dispositivos",
     signOutAllIntro:
       "Encerra todas as sessões da sua conta, inclusive esta. Use se você perdeu um dispositivo ou entrou em um que não é de confiança.",

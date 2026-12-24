@@ -165,6 +165,9 @@ export const en = {
     change: "Change password",
     changing: "Changing password…",
     changed: "Password changed. Your other devices were signed out.",
+    /** Goes before the reason, outside the panel. */
+    notChanged: "Your password was not changed.",
+    dismiss: "Dismiss",
     signOutAll: "Sign out of all devices",
     signOutAllIntro:
       "Ends every session of your account, including this one. Use it if you lost a device or signed in on one you don’t trust.",
