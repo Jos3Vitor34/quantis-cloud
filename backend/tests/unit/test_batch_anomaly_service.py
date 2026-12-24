@@ -28,6 +28,7 @@ from google.genai import errors, types
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.models.base import ProseLanguage
 from app.models.transaction_batch import TransactionAnomalyCategory
 from app.schemas.batch import MAX_BATCH_TRANSACTIONS, TransactionItemInput
 from app.services import batch_anomaly_service as service
@@ -42,10 +43,8 @@ from app.services.batch_anomaly_service import (
     evaluate_batch,
     reconcile_batch_synthesis,
 )
-from app.services.executive_report_service import (
-    EXEMPT_PROSE_FIGURES,
-    AdvisorUnavailableError,
-)
+from app.services.executive_report_service import AdvisorUnavailableError
+from app.services.prose_guard import EXEMPT_PROSE_FIGURES
 
 CATEGORIES = set(get_args(TransactionAnomalyCategory))
 FORMULA = '=HYPERLINK("http://evil.test","pay")'
@@ -761,16 +760,31 @@ def test_flash_models_still_run_the_batch_advisor_without_a_thinking_budget(
     assert call["config"].thinking_config == types.ThinkingConfig(thinking_budget=0)
 
 
-def test_the_system_prompt_is_the_planned_one() -> None:
+def planned_prompt(marker: str) -> str:
     plan = (
         Path(__file__).resolve().parents[3]
         / "specs/004-automated-cloud-delivery-anomaly-detection/plan.md"
     ).read_text(encoding="utf-8")
-    block = plan.split("**System Instruction (`BATCH_ANOMALY_SYSTEM_PROMPT`)**", 1)[1]
-    planned = block.split("```text\n", 1)[1].split("```", 1)[0]
-    expected = "\n".join(line.removeprefix("   ") for line in planned.splitlines()).strip()
+    planned = plan.split(marker, 1)[1].split("```text\n", 1)[1].split("```", 1)[0]
+    return "\n".join(line.removeprefix("   ") for line in planned.splitlines()).strip()
 
-    assert service.BATCH_ANOMALY_SYSTEM_PROMPT.strip() == expected
+
+@pytest.mark.parametrize(
+    ("language", "marker"),
+    [
+        ("en", "**System Instruction (`BATCH_ANOMALY_SYSTEM_PROMPT`)**"),
+        ("pt-BR", "**Portuguese System Instruction (`BATCH_ANOMALY_SYSTEM_PROMPT_PT_BR`"),
+    ],
+)
+def test_the_advisor_is_told_to_write_in_the_language_asked_for(
+    language: ProseLanguage, marker: str
+) -> None:
+    client = FakeClient([json.dumps(llm_payload(enrichment()))])
+    advisor = VertexAIBatchAdvisor(settings(), language=language, client_factory=lambda _: client)
+
+    advisor.synthesize("prompt")
+
+    assert client.models.calls[0]["config"].system_instruction == planned_prompt(marker)
 
 
 def test_the_prompt_never_carries_formula_payloads_or_free_text() -> None:
@@ -1848,8 +1862,9 @@ def test_sample_batch_ids_are_uuid5_of_the_seed_version_and_name() -> None:
         )
 
 
-# Re-pin only together with a SAMPLE_SEED_VERSION bump (see test_demo_seed.py).
-SAMPLE_BATCHES_FINGERPRINT = "eabc8767f7f02dd8e7facefa26bdf47a8bcb85a7ae001c54e60159688213126e"
+# Re-pin only together with a SAMPLE_SEED_VERSION bump (see test_demo_seed.py). The one exception:
+# the `language` of migration 0008, which gave the rows already stored the same value ("en").
+SAMPLE_BATCHES_FINGERPRINT = "ae992fba7cbf0469658974df548be2ebde8df4f914c98f413411023a6834d341"
 
 
 def test_sample_batch_fingerprint_is_pinned() -> None:
@@ -1980,3 +1995,65 @@ def test_invented_figures_are_still_refused_in_a_batch_narrative(
 ) -> None:
     with pytest.raises(AdvisorUnavailableError, match=unverified(literal)):
         reconcile(outlier_payload(narrative), batch(TIGHT, tx(13, 45_000.0)))
+
+
+@pytest.mark.parametrize(
+    ("narrative", "literal"),
+    [
+        ("Exposure could reach 9.999.999,99.", "9.999.999,99"),
+        ("The outlier is 171.810,25 USD.", "171.810,25"),
+        ("Confidence is 45,5% after review.", "45,5"),
+        ("Exposure could reach 1.234.567 in all.", "1.234.567"),
+    ],
+)
+def test_a_figure_in_the_other_format_is_refused(narrative: str, literal: str) -> None:
+    with pytest.raises(AdvisorUnavailableError, match=unverified(literal)):
+        reconcile(outlier_payload(narrative), outlier_batch())
+
+
+# --- AI text in the reader's language -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("amount", "language", "is_fallback"),
+    [
+        ("1.100,00", "pt-BR", False),
+        ("1,100.00", "pt-BR", True),
+        ("1,100.00", "en", False),
+        ("1.100,00", "en", True),
+    ],
+)
+def test_batch_prose_is_checked_in_its_own_language(
+    amount: str, language: ProseLanguage, is_fallback: bool
+) -> None:
+    transactions = formula_batch()
+    text = f"TX-0013: USD {amount}."
+    payload = llm_payload(enrichment(explanation=text), summary_narrative=text)
+    advisor, _ = advisor_for([json.dumps(payload)])
+
+    assessment = evaluate_batch(
+        "October disbursements",
+        "USD",
+        transactions,
+        settings(),
+        advisor=advisor,
+        language=language,
+    )
+
+    assert assessment.is_fallback is is_fallback
+    assert assessment.language == ("en" if is_fallback else language)
+    assert (assessment.summary_narrative == text) is not is_fallback
+
+
+def test_a_batch_the_rules_wrote_is_english_whatever_was_asked_for() -> None:
+    clean = batch(TIGHT)
+    for transactions, setting in ((clean, settings()), (formula_batch(), settings_off())):
+        assessment = evaluate_batch(
+            "October disbursements", "USD", transactions, setting, language="pt-BR"
+        )
+
+        assert (assessment.is_fallback, assessment.language) == (True, "en")
+
+
+def settings_off() -> Settings:
+    return settings(VERTEX_AI_ENABLED=False)

@@ -80,6 +80,11 @@ class AuditJob(TimestampMixin, Base):
     executive_report: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB(none_as_null=True), nullable=True, default=None
     )
+    # The same report in Portuguese. Loaded only by the query that asks for it: it is not in the
+    # workbook, so writing it changes neither column below.
+    executive_report_pt_br: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True, default=None, deferred=True
+    )
     executive_report_generated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True, default=None
     )

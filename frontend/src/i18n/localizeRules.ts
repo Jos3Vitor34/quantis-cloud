@@ -2,6 +2,7 @@ import type {
   ExecutiveKeyPattern,
   ExecutiveRemediationAction,
   ExecutiveReportResponse,
+  ProseLanguage,
 } from "../types/audit";
 import type {
   FlaggedTransactionAnomalyResponse,
@@ -315,12 +316,21 @@ function translateExecutiveSummaryPt(summary: string): string {
   return result;
 }
 
+/**
+ * Whether a text may hold sentences to translate. Only the rules engine's own wording is known, so
+ * model prose stays as the model wrote it. A Portuguese AI text can carry sentences of the engine
+ * (a class the model left out, the findings after the 15th): they are translated, so the page does
+ * not mix two languages. An English AI text stays whole in English.
+ */
+function hasEngineProse(text: { is_fallback: boolean; language: ProseLanguage }): boolean {
+  return text.is_fallback || text.language === "pt-BR";
+}
+
 export function localizeExecutiveReport(
   report: ExecutiveReportResponse,
   locale: Locale,
 ): ExecutiveReportResponse {
-  // Only the rules engine's own wording is known; model prose stays as the model wrote it.
-  if (locale === "en" || !report.is_fallback) {
+  if (locale === "en" || !hasEngineProse(report)) {
     return report;
   }
 
@@ -462,12 +472,12 @@ function translateBatchExplanationPt(explanation: string): string {
   return result;
 }
 
+/** The batch as the page shows it, `language` included: a translated text is Portuguese. */
 export function localizeBatchEvaluation(
   evaluation: TransactionBatchEvaluationResponse,
   locale: Locale,
 ): TransactionBatchEvaluationResponse {
-  // Only the rules engine's own wording is known; model prose stays as the model wrote it.
-  if (locale === "en" || !evaluation.is_fallback) {
+  if (locale === "en" || !hasEngineProse(evaluation)) {
     return evaluation;
   }
 
@@ -478,9 +488,28 @@ export function localizeBatchEvaluation(
 
   return {
     ...evaluation,
+    language: "pt-BR",
     summary_narrative: translateBatchSummaryPt(evaluation.summary_narrative),
     anomalies,
   };
+}
+
+/**
+ * The `lang` of a batch text on a page in `locale`, so a screen reader pronounces it right, or
+ * undefined when it is in the page's own language.
+ */
+export function batchTextLang(
+  text: string,
+  language: ProseLanguage,
+  locale: Locale,
+): ProseLanguage | undefined {
+  if (language === locale) {
+    return undefined;
+  }
+  // The engine's sentences in a Portuguese batch are English until the page translates them.
+  const byEngine =
+    translateBatchSummaryPt(text) !== text || translateBatchExplanationPt(text) !== text;
+  return language === "pt-BR" && byEngine ? undefined : language;
 }
 
 // --- Anomaly table expected/threshold localization (pt-BR) -------------------------------------

@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ExecutiveReportPanel } from "../src/components/ExecutiveReportPanel";
 import type { ExecutiveReportLoader } from "../src/components/ExecutiveReportPanel";
+import { LanguageSwitch } from "../src/components/LanguageSwitch";
+import { I18nProvider } from "../src/i18n/I18nProvider";
 import { ApiError } from "../src/services/authApi";
 import type { ExecutiveReportResponse } from "../src/types/audit";
 import { executiveReport } from "./auditFixtures";
@@ -66,7 +68,7 @@ describe("ExecutiveReportPanel", () => {
     const { loader, settle } = controlledLoader();
     render(<ExecutiveReportPanel jobId={JOB_ID} loadReport={loader} />);
 
-    expect(loader).toHaveBeenCalledWith(JOB_ID, { force: false });
+    expect(loader).toHaveBeenCalledWith(JOB_ID, { force: false, language: "en" });
     expect(screen.getByRole("status")).toHaveTextContent(/preparing the executive summary/i);
 
     expect(screen.getByRole("region", { name: "Executive summary" })).toBeInTheDocument();
@@ -225,7 +227,7 @@ describe("ExecutiveReportPanel", () => {
 
     await user.click(screen.getByRole("button", { name: "Regenerate report" }));
 
-    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: true });
+    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: true, language: "en" });
     const button = screen.getByRole("button", { name: "Regenerating…" });
     expect(button).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByRole("region", { name: "Executive summary" })).not.toHaveAttribute(
@@ -264,7 +266,7 @@ describe("ExecutiveReportPanel", () => {
     await settle(0, executiveReport({ is_fallback: true, model_name: "deterministic-fallback-v1" }));
 
     await user.click(screen.getByRole("button", { name: "Regenerate report" }));
-    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: true });
+    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: true, language: "en" });
     await settle(1, executiveReport({ is_fallback: false }));
 
     expect(screen.getByRole("status")).toHaveTextContent("Report regenerated.");
@@ -304,7 +306,7 @@ describe("ExecutiveReportPanel", () => {
     expect(screen.queryByRole("button", { name: "Regenerate report" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: false });
+    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: false, language: "en" });
     await settle(1, executiveReport());
 
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -316,7 +318,7 @@ describe("ExecutiveReportPanel", () => {
     const { rerender } = render(<ExecutiveReportPanel jobId={JOB_ID} loadReport={loader} />);
 
     rerender(<ExecutiveReportPanel jobId={OTHER_JOB_ID} loadReport={loader} />);
-    expect(loader).toHaveBeenLastCalledWith(OTHER_JOB_ID, { force: false });
+    expect(loader).toHaveBeenLastCalledWith(OTHER_JOB_ID, { force: false, language: "en" });
 
     await settle(1, executiveReport({ executive_summary: "The other job's summary." }));
     await settle(0, executiveReport({ executive_summary: "A stale summary." }));
@@ -335,7 +337,7 @@ describe("ExecutiveReportPanel", () => {
     rerender(<ExecutiveReportPanel jobId={OTHER_JOB_ID} loadReport={loader} />);
     await settle(2, executiveReport({ job_id: OTHER_JOB_ID }));
     await user.click(screen.getByRole("button", { name: "Regenerate report" }));
-    expect(loader).toHaveBeenLastCalledWith(OTHER_JOB_ID, { force: true });
+    expect(loader).toHaveBeenLastCalledWith(OTHER_JOB_ID, { force: true, language: "en" });
 
     await settle(1, executiveReport({ generated_at: "2026-11-06T12:05:00Z" }));
 
@@ -355,7 +357,7 @@ describe("ExecutiveReportPanel", () => {
     rerender(<ExecutiveReportPanel jobId={OTHER_JOB_ID} loadReport={loader} />);
     await settle(2, executiveReport({ job_id: OTHER_JOB_ID }));
     rerender(<ExecutiveReportPanel jobId={JOB_ID} loadReport={loader} />);
-    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: false });
+    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: false, language: "en" });
 
     await settle(
       1,
@@ -368,5 +370,72 @@ describe("ExecutiveReportPanel", () => {
 
     expect(screen.getByText("The regenerated summary of the ledger.")).toBeInTheDocument();
     expect(screen.queryByText("The cached summary of the ledger.")).not.toBeInTheDocument();
+  });
+});
+
+describe("ExecutiveReportPanel in two languages", () => {
+  const ENGLISH = executiveReport({ executive_summary: "The ledger needs a review." });
+  const PORTUGUESE = executiveReport({
+    language: "pt-BR",
+    executive_summary: "O razão precisa de uma revisão.",
+  });
+
+  function renderWithSwitch(loader: ExecutiveReportLoader) {
+    render(
+      <I18nProvider>
+        <LanguageSwitch />
+        <ExecutiveReportPanel jobId={JOB_ID} loadReport={loader} />
+      </I18nProvider>,
+    );
+  }
+
+  it("asks for the report of the language it switches to, and says it is being prepared", async () => {
+    const user = userEvent.setup();
+    const { loader, settle } = controlledLoader();
+    renderWithSwitch(loader);
+    await settle(0, ENGLISH);
+
+    await user.click(screen.getByRole("button", { name: "Português (Brasil)" }));
+
+    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: false, language: "pt-BR" });
+    expect(screen.queryByText("The ledger needs a review.")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/preparando/i);
+
+    await settle(1, PORTUGUESE);
+
+    expect(screen.getByText("O razão precisa de uma revisão.")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
+  it("does not show a late report of the language it left", async () => {
+    const user = userEvent.setup();
+    const { loader, settle } = controlledLoader();
+    renderWithSwitch(loader);
+    await user.click(screen.getByRole("button", { name: "Português (Brasil)" }));
+
+    await settle(1, PORTUGUESE);
+    await settle(0, ENGLISH);
+
+    expect(screen.getByText("O razão precisa de uma revisão.")).toBeInTheDocument();
+    expect(screen.queryByText("The ledger needs a review.")).not.toBeInTheDocument();
+  });
+
+  it("keeps the regeneration of one language apart from the other", async () => {
+    const user = userEvent.setup();
+    const { loader, settle } = controlledLoader();
+    renderWithSwitch(loader);
+    await settle(0, ENGLISH);
+    await user.click(screen.getByRole("button", { name: "Regenerate report" }));
+    await user.click(screen.getByRole("button", { name: "Português (Brasil)" }));
+    await settle(2, PORTUGUESE);
+
+    // The English one is still being written: Portuguese neither waits for it nor shows it.
+    expect(screen.getByRole("button", { name: "Gerar o relatório novamente" })).toBeEnabled();
+    await settle(1, { ...ENGLISH, generated_at: "2026-11-06T12:05:00Z" });
+    expect(screen.getByText("O razão precisa de uma revisão.")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+
+    await user.click(screen.getByRole("button", { name: "Gerar o relatório novamente" }));
+    expect(loader).toHaveBeenLastCalledWith(JOB_ID, { force: true, language: "pt-BR" });
   });
 });

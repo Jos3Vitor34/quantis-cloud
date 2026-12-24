@@ -22,7 +22,6 @@ import json
 import logging
 import math
 import random
-import re
 import time
 import uuid
 import weakref
@@ -30,7 +29,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, NamedTuple, Protocol, cast
+from typing import Any, Protocol, cast
 
 import httpx2
 from fastapi import Request, status
@@ -48,6 +47,7 @@ from app.core.rate_limit import (
 )
 from app.models import Anomaly, AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
+from app.models.base import ProseLanguage
 from app.schemas.audit import (
     AuditMetadataSummary,
     ColumnProfile,
@@ -58,8 +58,11 @@ from app.schemas.audit import (
     ExecutiveSeverityBreakdown,
 )
 from app.services import audit_service
+from app.services.prose_guard import source_numerals, unverified_figures
 from app.services.statistical_engine import (
     BENFORD_EXPECTED_RATIOS,
+    PORTUGUESE_MONETARY_TOKENS,
+    DecimalMark,
     _header_tokens,
     _is_monetary_header,
     _parse_number,
@@ -86,7 +89,8 @@ EXPOSURE_ANOMALY_TYPES: frozenset[AnomalyType] = frozenset(
 )
 DEFAULT_CURRENCY = "USD"
 _CURRENCY_TOKENS = (("eur", "EUR"), ("gbp", "GBP"), ("brl", "BRL"), ("usd", "USD"))
-_CURRENCY_SYMBOLS = (("€", "EUR"), ("£", "GBP"), ("r$", "BRL"))
+# `$` comes last: it is in `r$` too, and it covers `us$`.
+_CURRENCY_SYMBOLS = (("€", "EUR"), ("£", "GBP"), ("r$", "BRL"), ("$", "USD"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +148,8 @@ def select_exposure_column(columns: Iterable[ColumnProfile]) -> ColumnProfile | 
 
 
 def infer_currency(column: ColumnProfile | None) -> str:
-    """EUR / GBP / BRL / USD from the header's tokens or currency symbol; USD otherwise."""
+    """EUR / GBP / BRL / USD from the header's tokens or currency symbol; otherwise BRL for a
+    Portuguese money word (`valor`), and USD."""
     if column is None:
         return DEFAULT_CURRENCY
     tokens = _header_tokens(column.name) | _header_tokens(column.raw_name)
@@ -155,16 +160,27 @@ def infer_currency(column: ColumnProfile | None) -> str:
     for symbol, currency in _CURRENCY_SYMBOLS:
         if symbol in text:
             return currency
-    return DEFAULT_CURRENCY
+    return "BRL" if tokens & PORTUGUESE_MONETARY_TOKENS else DEFAULT_CURRENCY
+
+
+def _engine_value(finding: ReportFinding) -> float | None:
+    """The number the engine read in an outlier's cell."""
+    value = (finding.details or {}).get("value")
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def _observed_number(finding: ReportFinding, mark: DecimalMark = ".") -> float | None:
+    # Observed text is formula-neutralized, so a leading `'` may precede the number.
+    return _parse_number(finding.observed_value.removeprefix("'"), mark)
 
 
 def _finding_amount(finding: ReportFinding) -> float:
-    value = (finding.details or {}).get("value")
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return abs(float(value))
-    # Observed text is formula-neutralized, so a leading `'` may precede the number.
-    parsed = _parse_number(finding.observed_value.removeprefix("'"))
-    return abs(parsed) if parsed is not None else 0.0
+    value = _engine_value(finding)
+    if value is None:
+        value = _observed_number(finding)
+    return abs(value) if value is not None else 0.0
 
 
 def compute_financial_exposure(
@@ -210,6 +226,36 @@ STRICT OPERATING RULES:
    MISSING_VALUE (unrecorded approvers, merchants, or control fields).
 4. EXECUTIVE TONE: Write in clear, authoritative, 100% English financial audit prose suitable for
    a CFO, Audit Committee, or External Auditor workpaper cover memo."""
+EXECUTIVE_ADVISOR_SYSTEM_PROMPT_PT_BR = """\
+You are the Chief Audit Executive & Quantitative Financial Risk Advisor for Quantis Cloud.
+Your role is to synthesize deterministic statistical spreadsheet audit metrics into a concise,
+board-ready executive financial risk narrative and prioritized internal control remediation plan
+in Brazilian Portuguese.
+
+STRICT OPERATING RULES:
+1. GROUNDING ONLY: Rely exclusively on the structured statistical audit summary, column profiles,
+   Benford's Law Chi-square results, deterministic financial exposure figure, and sample anomaly
+   findings provided in the user prompt. Never invent columns, merchants, row numbers, or dollar
+   amounts not present in the context.
+2. ZERO RAW ARITHMETIC: Do not recompute anomaly counts or dollar totals. Reference the exact
+   `total_detected_anomalies`, `anomaly_counts_by_severity`, `anomaly_counts_by_type`, and
+   `total_calculated_financial_exposure` supplied in the prompt.
+3. SEVEN ANOMALY CLASSES: Synthesize risk patterns across the 7 Quantis Cloud anomaly classes
+   when present: BENFORD_VIOLATION (artificial number fabrication or threshold splitting),
+   OUTLIER_IQR and OUTLIER_MODIFIED_ZSCORE (extreme monetary or quantity spikes),
+   DUPLICATE_EXACT and DUPLICATE_PARTIAL (double-posted or re-billed invoices/claims),
+   FORMULA_INJECTION (executable spreadsheet payload or external URI/DDE risk), and
+   MISSING_VALUE (unrecorded approvers, merchants, or control fields).
+4. EXECUTIVE TONE: Write in clear, authoritative, 100% Brazilian Portuguese financial audit prose
+   suitable for a CFO, Audit Committee, or External Auditor workpaper cover memo.
+5. BRAZILIAN NUMBER FORMATTING & IDENTIFIERS: Write numbers the Brazilian way (`1.234,56`,
+   `45,5%`, `R$ 1,2 milhão`), converted from the JSON, which uses `1234.56`. Keep column names,
+   transaction ids, category names, and `audit_flags` exactly as they are given or in English
+   upper snake case."""
+_SYSTEM_PROMPTS: dict[ProseLanguage, str] = {
+    "en": EXECUTIVE_ADVISOR_SYSTEM_PROMPT,
+    "pt-BR": EXECUTIVE_ADVISOR_SYSTEM_PROMPT_PT_BR,
+}
 
 # Findings are already ordered by severity, row, column and type (audit_service.REPORT_ORDER).
 PROMPT_FINDINGS_LIMIT = 20
@@ -329,12 +375,14 @@ class VertexAIAdvisor:
         self,
         settings: Settings,
         *,
+        language: ProseLanguage = "en",
         client_factory: Callable[[Settings], _GenerativeClient] = build_vertex_client,
         sleep: Callable[[float], object] = time.sleep,
         jitter: Callable[[], float] = default_jitter,
         permit: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
+        self._system_prompt = _SYSTEM_PROMPTS[language]
         self._permit = permit
         self._client_factory = client_factory
         self._sleep = sleep
@@ -352,7 +400,7 @@ class VertexAIAdvisor:
         except Exception as exc:  # e.g. no Application Default Credentials
             raise AdvisorUnavailableError("Could not create the Vertex AI client.") from exc
         config = types.GenerateContentConfig(
-            system_instruction=EXECUTIVE_ADVISOR_SYSTEM_PROMPT,
+            system_instruction=self._system_prompt,
             temperature=TEMPERATURE,
             top_p=TOP_P,
             max_output_tokens=MAX_OUTPUT_TOKENS,
@@ -412,9 +460,17 @@ def _severity_counts(summary: AuditMetadataSummary) -> dict[str, int]:
 
 
 def _prompt_observed_value(finding: ReportFinding) -> str:
+    """The cell as the prompt shows it. An outlier whose text is no English number (`1.245,80`),
+    or could be another one with a decimal comma (`1.500`), is shown as the number the engine read.
+    """
     text = finding.observed_value
     if finding.anomaly_type == "FORMULA_INJECTION":
         return f"[formula payload withheld: {len(text)} characters]"
+    value = _engine_value(finding)
+    if value is not None and (
+        _observed_number(finding) != value or _observed_number(finding, ",") not in (None, value)
+    ):
+        return str(value)
     if len(text) > PROMPT_OBSERVED_VALUE_LIMIT:
         return text[:PROMPT_OBSERVED_VALUE_LIMIT] + "…"
     return text
@@ -482,82 +538,8 @@ def _unique(items: Iterable[str]) -> list[str]:
 
 # --- Ground-truth check of the model's numerals (agy, post-Phase 3 Ruling 1; Phase 4 verdict) ---
 
-_NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?"
-# A standalone number: not glued to a word, identifier or version string (`V2049`, `INV-20419`,
-# `3.1.4`). The ruled pattern ends with `(?![A-Za-z0-9_.-])`; here a `.` may follow when no digit
-# does, so a figure that ends a sentence ("... of 143,000.00.") is read whole instead of being
-# skipped or cut to `143`. A comma is a boundary too, and a leading `-` belongs to the figure, so
-# `-5,291.86` and `1,200,000` are read whole instead of as fragments (`291.86`, `000`) that the
-# 0..10 exemption would wave through. Figures are compared unsigned (the allow-list has both).
-PROSE_NUMERAL_PATTERN = re.compile(rf"(?<![A-Za-z0-9_.,-])-?{_NUMBER}(?![A-Za-z0-9_-]|[.,]\d)")
-# The left side of a hyphen compound: a range ("50-100", "$900,000-$45,000", "$777-45K") or a
-# number-word compound ("5,555-row", "$777-plus"). A date (`2026-11-06`) has a third part, so it
-# is still not a figure.
-PROSE_HYPHEN_LEFT_PATTERN = re.compile(
-    rf"(?<![A-Za-z0-9_.,-])({_NUMBER})(?=-[$€£A-Za-z\d])(?!-{_NUMBER}-\d)"
-)
-# The right side of a plain range ("50-100", "30-60 days"); a currency symbol or a magnitude
-# suffix on it is read by the other patterns.
-PROSE_RANGE_PATTERN = re.compile(
-    rf"(?<![A-Za-z0-9_.,-]){_NUMBER}-({_NUMBER})(?![A-Za-z0-9_-]|[.,]\d)"
-)
-# A figure with a magnitude suffix ("$1.2M", "143K", "2.5B", "$1.2MM", "$3bn"): an audit figure
-# must round to it at the precision written (143,000 -> "143K" or "$0.14M", never "$0.15M").
-PROSE_MAGNITUDE_PATTERN = re.compile(
-    rf"(?<![A-Za-z0-9_.,])({_NUMBER})(MM|MN|BN|K|M|B)(?![A-Za-z0-9_])", re.IGNORECASE
-)
-MAGNITUDE_SCALES = {"K": 1e3, "M": 1e6, "MM": 1e6, "MN": 1e6, "B": 1e9, "BN": 1e9}
-# Feature 006: a lone lowercase `m` or `b` is a million or a billion only after a currency
-# ("$15m", "USD 15m"); otherwise ("15m" for minutes) the number is checked as written.
-CURRENCY_ONLY_SUFFIXES = frozenset({"m", "b"})
-_CURRENCY_BEFORE = re.compile(r"(?:[$€£]|\b(?:USD|EUR|GBP|BRL|CAD|AUD|JPY|CHF))\s*$")
-# A spelled-out magnitude ("45 thousand", "$1.2 million"), checked at its written precision.
-PROSE_WORD_MAGNITUDE_PATTERN = re.compile(
-    rf"(?<![A-Za-z0-9_.,-])({_NUMBER})(\s+)(thousand|million|billion)\b", re.IGNORECASE
-)
-WORD_MAGNITUDE_SCALES = {"THOUSAND": 1e3, "MILLION": 1e6, "BILLION": 1e9}
-# Spans that hold numbers but no quantity (Feature 006). Each is replaced by one letter before the
-# figures are read, so a figure next to it is still read (`$777-Tier 1B` keeps `777`).
-# A fiscal year or range: "fiscal 2025-2026", "fiscal year 2026", "FY2025-2026", "FY 2025-26".
-_FISCAL_YEAR_PATTERN = re.compile(
-    r"\b(?:fiscal(?:\s+year)?|FY)\s*\d{4}(?:\s*[-/]\s*(?:\d{4}|\d{2}))?\b", re.IGNORECASE
-)
-# A tier or document label: "Tier 1B", "Level 2M", "Phase 1K", "Appendix 2C" (never 1 billion).
-_STRUCTURAL_LABEL_PATTERN = re.compile(
-    r"\b(?:tier|level|phase|section|annex|appendix)\s+\d+[A-Za-z]\b", re.IGNORECASE
-)
-# A horizon with its time unit: "15m", "15 minutes", "45/180 days", "30-90 days". A lone `m` or
-# `h` is lowercase only, so "15M" is still a magnitude. Masked only when every number in it is a
-# standard horizon and no currency precedes it ("$45 days" is not a horizon).
-_TIMEFRAME_PATTERN = re.compile(
-    r"(?<![A-Za-z0-9_.,$€£/-])(\d+(?:[/-]\d+)*)\s*"
-    r"(?:m|h|(?i:mins?|minutes?|hrs?|hours?|days?|weeks?|months?))\b"
-)
-# An ISO currency code glued to a figure ("USD777,000", "777,000USD") is split off first, so the
-# figure is read like "$777,000".
-_GLUED_CURRENCY_BEFORE = re.compile(r"\b(USD|EUR|GBP|BRL|CAD|AUD|JPY|CHF)(?=\d)")
-_GLUED_CURRENCY_AFTER = re.compile(r"(?<=\d)(USD|EUR|GBP|BRL|CAD|AUD|JPY|CHF)\b")
-# Numbers inside the audit's own text (thresholds such as `Within [-5291.86, 10595.23]`) and inside
-# the filename, sheet name and headers (exempted as whole tokens: `Q3_2026_...` gives 3 and 2026).
-_SOURCE_NUMERAL_PATTERN = re.compile(_NUMBER)
-# Benford's expected first-digit shares, in percent (digits 1..9), as the model may quote them.
-BENFORD_EXPECTED_PCTS = (30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6)
-# Remediation horizons ("within 30 days", "48 hours") are advice, not audit figures.
-EXEMPT_TIMEFRAME_FIGURES = frozenset({14.0, 24.0, 30.0, 48.0, 60.0, 72.0, 90.0})
-# Feature 006: horizons too, but only with a time unit next to them (`_TIMEFRAME_PATTERN`).
-CONTEXTUAL_TIMEFRAME_FIGURES = EXEMPT_TIMEFRAME_FIGURES | frozenset(
-    {15.0, 45.0, 120.0, 180.0, 365.0}
-)
-# Ordinary phrasing ("3-way match", "7 anomaly classes", "100%") is not a figure.
-EXEMPT_PROSE_FIGURES = (
-    frozenset({float(n) for n in range(11)} | {100.0})
-    | EXEMPT_TIMEFRAME_FIGURES
-    | frozenset(BENFORD_EXPECTED_PCTS)
-)
 # The chi-square critical value for df = 8 at alpha = 0.05, as the model may quote it.
 BENFORD_CRITICAL_VALUES = (15.51, 15.507)
-PROSE_FIGURE_TOLERANCE = 0.01
-_FLOAT_SLACK = 1e-9
 
 
 def _add_figure(figures: set[float], value: float | None) -> None:
@@ -568,10 +550,6 @@ def _add_figure(figures: set[float], value: float | None) -> None:
         figures.add(round(candidate, 2))
         figures.add(round(candidate, 1))
         figures.add(float(round(candidate)))
-
-
-def _numerals(text: str, pattern: re.Pattern[str]) -> list[tuple[str, float]]:
-    return [(match, float(match.replace(",", ""))) for match in pattern.findall(text)]
 
 
 def _ground_truth_values(context: ReportContext, exposure: FinancialExposure) -> list[float | None]:
@@ -620,14 +598,9 @@ def _ground_truth_values(context: ReportContext, exposure: FinancialExposure) ->
         ]
     for finding in context.findings[:PROMPT_FINDINGS_LIMIT]:
         values += [finding.row_index, _finding_amount(finding)]
-        texts = [finding.expected_or_threshold]
-        if finding.anomaly_type == "FORMULA_INJECTION":
-            # Withheld from the prompt, which shows only its length.
-            values.append(len(finding.observed_value))
-        else:
-            texts.append(finding.observed_value)
-        for text in texts:
-            values += [value for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)]
+        # The observed value as the prompt shows it: a formula payload is only its length there.
+        for text in (finding.expected_or_threshold, _prompt_observed_value(finding)):
+            values += source_numerals(text)
     return values
 
 
@@ -639,58 +612,11 @@ def ground_truth_figures(context: ReportContext, exposure: FinancialExposure) ->
     return figures
 
 
-class _ProseFigure(NamedTuple):
-    literal: str  # as written, for the error message
-    value: float  # unsigned, without the magnitude suffix
-    decimals: int
-    scale: float | None  # 1e3 / 1e6 / 1e9 for a K / M / B suffix
-
-
-def _prose_figure(literal: str, scale: float | None = None, suffix: str = "") -> _ProseFigure:
-    digits = literal.replace(",", "").removeprefix("-")
-    decimals = len(digits.partition(".")[2])
-    return _ProseFigure(literal + suffix, float(digits), decimals, scale)
-
-
-def _mask_timeframe(match: re.Match[str]) -> str:
-    numbers = re.split(r"[/-]", match.group(1))
-    if _CURRENCY_BEFORE.search(match.string, 0, match.start()) or not all(
-        float(number) in CONTEXTUAL_TIMEFRAME_FIGURES for number in numbers
-    ):
-        return match.group(0)
-    return "X"
-
-
-def _prose_figures(text: str) -> list[_ProseFigure]:
-    """Standalone figures, both sides of hyphen compounds, and magnitude-suffixed figures.
-
-    The patterns never read the same characters: a plain figure may not touch a hyphen or a
-    letter, which is exactly where a compound or a suffix starts. Fiscal years, tier labels and
-    standard horizons are masked first, and a spelled-out magnitude is read once, scaled.
-    """
-    text = _GLUED_CURRENCY_AFTER.sub(r" \1", _GLUED_CURRENCY_BEFORE.sub(r"\1 ", text))
-    text = _FISCAL_YEAR_PATTERN.sub("X", text)
-    text = _STRUCTURAL_LABEL_PATTERN.sub("X", text)
-    text = _TIMEFRAME_PATTERN.sub(_mask_timeframe, text)
-    figures = [
-        _prose_figure(number, WORD_MAGNITUDE_SCALES[word.upper()], space + word)
-        for number, space, word in PROSE_WORD_MAGNITUDE_PATTERN.findall(text)
-    ]
-    text = PROSE_WORD_MAGNITUDE_PATTERN.sub("X", text)
-    figures += [_prose_figure(literal) for literal in PROSE_NUMERAL_PATTERN.findall(text)]
-    figures += [_prose_figure(literal) for literal in PROSE_HYPHEN_LEFT_PATTERN.findall(text)]
-    figures += [_prose_figure(literal) for literal in PROSE_RANGE_PATTERN.findall(text)]
-    for match in PROSE_MAGNITUDE_PATTERN.finditer(text):
-        number, suffix = match.groups()
-        if suffix in CURRENCY_ONLY_SUFFIXES and not _CURRENCY_BEFORE.search(text, 0, match.start()):
-            figures.append(_prose_figure(number))
-        else:
-            figures.append(_prose_figure(number, MAGNITUDE_SCALES[suffix.upper()], suffix))
-    return figures
-
-
 def _validate_prose_numerals(
-    texts: Iterable[str], context: ReportContext, exposure: FinancialExposure
+    texts: Iterable[str],
+    context: ReportContext,
+    exposure: FinancialExposure,
+    language: ProseLanguage,
 ) -> None:
     """Raise `AdvisorUnavailableError` for any numeral in `texts` that is not an audit figure.
 
@@ -706,39 +632,14 @@ def _validate_prose_numerals(
     """
     summary = context.summary
     names = [context.filename, summary.sheet_name or "", *summary.sanitized_headers]
-    name_figures = {
-        value for name in names for _, value in _numerals(name, _SOURCE_NUMERAL_PATTERN)
-    }
-    allowed: list[float] | None = None
-    for text in texts:
-        for figure in _prose_figures(text):
-            if figure.scale is None and (
-                figure.value in EXEMPT_PROSE_FIGURES or figure.value in name_figures
-            ):
-                continue
-            if allowed is None:
-                allowed = [
-                    abs(value)
-                    for value in _ground_truth_values(context, exposure)
-                    if value is not None and math.isfinite(value)
-                ]
-            if not _is_audit_figure(figure, allowed):
-                raise AdvisorUnavailableError(
-                    f"LLM prose contains unverified quantitative figure: {figure.literal!r}"
-                )
-
-
-def _is_audit_figure(figure: _ProseFigure, allowed: list[float]) -> bool:
-    """`figure` is one of the unsigned audit figures `allowed`, at its written precision."""
-    half_step = 0.5 * 10.0**-figure.decimals
-    if figure.scale is None:
-        scale = 1.0
-        tolerance = PROSE_FIGURE_TOLERANCE if figure.decimals >= 2 else half_step
-    elif figure.value == 0:
-        return False  # "$0M" says nothing an audit figure could back
-    else:
-        scale, tolerance = figure.scale, half_step
-    return any(abs(value / scale - figure.value) <= tolerance + _FLOAT_SLACK for value in allowed)
+    name_figures = {value for name in names for value in source_numerals(name)}
+    allowed = _ground_truth_values(context, exposure)
+    for figure in unverified_figures(
+        texts, allowed=allowed, exempt=name_figures, language=language
+    ):
+        raise AdvisorUnavailableError(
+            f"LLM prose contains unverified quantitative figure: {figure.literal!r}"
+        )
 
 
 def reconcile_synthesis(
@@ -748,13 +649,15 @@ def reconcile_synthesis(
     *,
     model_name: str,
     generated_at: datetime,
+    language: ProseLanguage = "en",
 ) -> ExecutiveReportResponse:
     """The final report: the model's prose, with every structured figure from the audit.
 
     One pattern per class the audit found: the model's first pattern for it, with the class total
     as its count, the class's highest persisted severity, and only columns the dataset has. A
-    class the model left out gets its deterministic pattern. Every numeral in the kept prose must
-    be an audit figure (`_validate_prose_numerals`), else `AdvisorUnavailableError` is raised.
+    class the model left out gets its deterministic pattern, in English. Every numeral in the kept
+    prose must be an audit figure (`_validate_prose_numerals`), else `AdvisorUnavailableError` is
+    raised.
     """
     summary = context.summary
     counts = summary.anomaly_counts_by_type
@@ -790,6 +693,7 @@ def reconcile_synthesis(
         ],
         context,
         exposure,
+        language,
     )
     patterns = [
         chosen.get(anomaly_type, reference) for anomaly_type, reference in deterministic.items()
@@ -811,6 +715,7 @@ def reconcile_synthesis(
         model_name=model_name,
         is_fallback=False,
         generated_at=generated_at,
+        language=language,
     )
 
 
@@ -1096,13 +1001,16 @@ def generate_executive_report(
     context: ReportContext,
     settings: Settings,
     *,
+    language: ProseLanguage = "en",
     advisor: VertexAIAdvisor | None = None,
     permit: Callable[[], bool] | None = None,
     now: Callable[[], datetime] = _utcnow,
 ) -> ExecutiveReportResponse:
-    """Vertex AI's reconciled synthesis, or the deterministic fallback. Blocking."""
+    """Vertex AI's reconciled synthesis in `language`, or the deterministic fallback, which is
+    always in English. Blocking."""
     exposure = compute_financial_exposure(context.summary, context.findings)
-    advisor = advisor if advisor is not None else VertexAIAdvisor(settings, permit=permit)
+    if advisor is None:
+        advisor = VertexAIAdvisor(settings, language=language, permit=permit)
     if advisor.enabled:
         try:
             synthesis = advisor.synthesize(build_advisor_prompt(context, exposure))
@@ -1112,6 +1020,7 @@ def generate_executive_report(
                 exposure,
                 model_name=settings.VERTEX_MODEL_NAME,
                 generated_at=now(),
+                language=language,
             )
         except AdvisorUnavailableError:
             logger.warning(
@@ -1223,8 +1132,11 @@ async def get_or_generate_executive_report(
     job_id: uuid.UUID,
     *,
     force: bool = False,
+    language: ProseLanguage = "en",
 ) -> ExecutiveReportResponse:
-    """The cached report, or a new one (cache miss or `force`), cached on the job.
+    """The cached report in `language`, or a new one (cache miss or `force`), cached on the job.
+
+    Each language has its own column, and everything below holds for each by itself.
 
     `force` never replaces the AI report of a shared sample (`_served_as_saved`).
 
@@ -1238,7 +1150,7 @@ async def get_or_generate_executive_report(
     generation refunded.
     """
     job = await audit_service.get_audit_job_for_user(
-        session, user, job_id, with_summary=True, with_report=True
+        session, user, job_id, with_summary=True, with_report=language
     )
     if job.status != "COMPLETED":
         raise AppError(
@@ -1247,7 +1159,8 @@ async def get_or_generate_executive_report(
             status_code=status.HTTP_409_CONFLICT,
         )
     is_sample = job.is_sample
-    saved = _served_as_saved(job.executive_report, force=force, is_sample=is_sample)
+    column = audit_service.REPORT_COLUMNS[language]
+    saved = _served_as_saved(getattr(job, column.key), force=force, is_sample=is_sample)
     if saved is not None:
         return saved
 
@@ -1258,9 +1171,7 @@ async def get_or_generate_executive_report(
 
     async with report_worker_slot():
         if not force or is_sample:
-            current = await session.scalar(
-                select(AuditJob.executive_report).where(AuditJob.id == job_id)
-            )
+            current = await session.scalar(select(column).where(AuditJob.id == job_id))
             saved = _served_as_saved(current, force=force, is_sample=is_sample)
             if saved is not None:
                 await session.commit()
@@ -1282,39 +1193,47 @@ async def get_or_generate_executive_report(
         await session.commit()
         settings = get_settings()
         report = await asyncio.to_thread(
-            generate_executive_report, context, settings, permit=vertex_permit(settings)
+            generate_executive_report,
+            context,
+            settings,
+            language=language,
+            permit=vertex_permit(settings),
         )
-    return await _save_report(session, job_id, report)
+    return await _save_report(session, job_id, report, language)
 
 
 async def _save_report(
-    session: AsyncSession, job_id: uuid.UUID, report: ExecutiveReportResponse
+    session: AsyncSession,
+    job_id: uuid.UUID,
+    report: ExecutiveReportResponse,
+    language: ProseLanguage,
 ) -> ExecutiveReportResponse:
-    """Cache `report` on the job, and return the report the job now has.
+    """Cache `report` as the job's report in `language`, and return the one the job now has. A
+    fallback is kept in the column of the language it was asked for in, though it is in English.
 
     A fallback never replaces a valid AI report (specs/domain.md section 2.5): samples are shared,
     so one visitor's regeneration during an outage would cost everybody the better report. The
     database decides, since another request may have saved one while this fallback was written.
     """
+    column = audit_service.REPORT_COLUMNS[language]
+    values: dict[str, Any] = {column.key: report.model_dump(mode="json")}
+    if language == "en":
+        # The workbook's dashboard quotes the English report, so a cached export is now stale.
+        values |= {"executive_report_generated_at": report.generated_at, "export_storage_key": None}
     save = (
         update(AuditJob)
         .where(AuditJob.id == job_id)
-        .values(
-            executive_report=report.model_dump(mode="json"),
-            executive_report_generated_at=report.generated_at,
-            # The workbook's dashboard quotes the report, so a cached export is now stale.
-            export_storage_key=None,
-        )
+        .values(values)
         .execution_options(synchronize_session=False)
     )
     if report.is_fallback:
-        saved_is_fallback = func.jsonb_extract_path_text(AuditJob.executive_report, "is_fallback")
+        saved_is_fallback = func.jsonb_extract_path_text(column, "is_fallback")
         saved_id = await session.scalar(
             save.where(func.coalesce(saved_is_fallback, "true") != "false").returning(AuditJob.id)
         )
         if saved_id is None:
             current = await session.scalar(
-                select(AuditJob.executive_report).where(AuditJob.id == job_id).with_for_update()
+                select(column).where(AuditJob.id == job_id).with_for_update()
             )
             if (kept := cached_report(current)) is not None:
                 await session.commit()

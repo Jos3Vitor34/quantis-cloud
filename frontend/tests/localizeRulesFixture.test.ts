@@ -8,7 +8,7 @@ import {
   localizeObservedValue,
 } from "../src/i18n/localizeRules";
 import { ptBR } from "../src/i18n/ptBR";
-import type { ExecutiveReportResponse } from "../src/types/audit";
+import type { ExecutiveKeyPattern, ExecutiveReportResponse } from "../src/types/audit";
 import { executiveReport } from "./auditFixtures";
 import { batchEvaluation, flagged } from "./batchFixtures";
 // Written by backend/tests/unit/test_rules_prose_fixture.py from the real rules engine.
@@ -98,5 +98,57 @@ describe("model-written prose stays as the model wrote it", () => {
   it("leaves an AI-enriched batch evaluation untouched in pt-BR", () => {
     const aiWritten = batchOf(prose.batches[0] as (typeof prose.batches)[number], false);
     expect(localizeBatchEvaluation(aiWritten, "pt-BR")).toEqual(aiWritten);
+  });
+
+  // A class the model left out, or a finding after the 15th, keeps the engine's sentences.
+  it("translates the engine's sentences in a Portuguese executive report, and only those", () => {
+    const byModel: ExecutiveKeyPattern = {
+      anomaly_type: "FORMULA_INJECTION",
+      severity: "CRITICAL",
+      affected_columns: ["memo"],
+      anomaly_count: 1,
+      headline: "Fórmula executável na coluna memo",
+      narrative: "Uma célula traz um comando DDE que roda ao abrir o arquivo.",
+      financial_risk_impact: "Abrir o arquivo pode executar comandos.",
+    };
+    for (const deterministic of fallbackReports) {
+      const mixed: ExecutiveReportResponse = {
+        ...deterministic,
+        is_fallback: false,
+        language: "pt-BR",
+        executive_summary: "O razão precisa de uma revisão: 1.234,56 dólares em risco.",
+        key_patterns: [byModel, ...deterministic.key_patterns],
+      };
+
+      const localized = localizeExecutiveReport(mixed, "pt-BR");
+
+      expect(localized.executive_summary).toBe(mixed.executive_summary);
+      expect(localized.key_patterns[0]).toEqual(byModel);
+      expect(
+        englishLeftIn(
+          localized.key_patterns.flatMap((p) => [p.headline, p.narrative, p.financial_risk_impact]),
+        ),
+      ).toEqual([]);
+      expect(localizeExecutiveReport(mixed, "en")).toEqual(mixed);
+    }
+  });
+
+  it("translates the engine's sentences in a Portuguese batch, and only those", () => {
+    const written = "O pagamento repete o da linha 14: confirme a fatura.";
+    for (const entry of prose.batches) {
+      const mixed = batchEvaluation({
+        ...batchOf(entry, false),
+        language: "pt-BR",
+        summary_narrative: "O lote traz 1 pagamento com fórmula.",
+        anomalies: [flagged({ explanation: written }), ...batchOf(entry).anomalies],
+      });
+
+      const localized = localizeBatchEvaluation(mixed, "pt-BR");
+
+      expect(localized.summary_narrative).toBe(mixed.summary_narrative);
+      expect(localized.anomalies[0]?.explanation).toBe(written);
+      expect(englishLeftIn(localized.anomalies.map((item) => item.explanation))).toEqual([]);
+      expect(localizeBatchEvaluation(mixed, "en")).toEqual(mixed);
+    }
   });
 });

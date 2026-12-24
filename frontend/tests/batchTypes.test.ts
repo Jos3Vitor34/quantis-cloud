@@ -1,6 +1,6 @@
 import { describe, expectTypeOf, it } from "vitest";
 
-import type { AnomalySeverity } from "../src/types/audit";
+import type { AnomalySeverity, ProseLanguage } from "../src/types/audit";
 import type {
   BatchEvaluationMode,
   BatchEvaluationStatus,
@@ -46,6 +46,7 @@ describe("batch types mirror specs/openapi.yaml", () => {
     expectTypeOf<TransactionBatchCreateRequest>().toEqualTypeOf<{
       batch_name: string;
       currency?: string;
+      language?: ProseLanguage;
       sync?: boolean;
       transactions: TransactionItemInput[];
     }>();
@@ -80,6 +81,7 @@ describe("batch types mirror specs/openapi.yaml", () => {
       is_fallback: boolean;
       model_name: string;
       currency: string;
+      language: ProseLanguage;
       total_transactions: number;
       total_monetary_volume: number;
       total_anomalous_exposure: number;

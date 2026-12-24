@@ -8,6 +8,7 @@ import type {
   ExecutiveKeyPattern,
   ExecutiveRemediationPriority,
   ExecutiveReportResponse,
+  ProseLanguage,
 } from "../types/audit";
 import { Breakable, SEVERITIES, SeverityBadge } from "./auditLabels";
 import { JudgementChip } from "./ui/Badges";
@@ -18,10 +19,13 @@ import { SectionIcon } from "./ui/SectionIcon";
 import { Panel } from "./ui/Surface";
 import { SECTION_IDS } from "./WorkspaceOutline";
 
-/** Fetches a job's executive report; `force` regenerates it (rate limited on the server). */
+/**
+ * Fetches a job's executive report in one language; `force` regenerates it (rate limited on the
+ * server).
+ */
 export type ExecutiveReportLoader = (
   jobId: string,
-  options: { force: boolean },
+  options: { force: boolean; language: ProseLanguage },
 ) => Promise<ExecutiveReportResponse>;
 
 export interface ExecutiveReportPanelProps {
@@ -55,7 +59,7 @@ const PRIORITY_RANK: Record<ExecutiveRemediationPriority, Rank> = {
   MEDIUM_TERM: 1,
 };
 
-/** The settled first load of one (job, attempt). */
+/** The settled first load of one (job, language, attempt). */
 interface Outcome {
   key: string;
   report: ExecutiveReportResponse | null;
@@ -63,7 +67,10 @@ interface Outcome {
   error: { error: unknown } | null;
 }
 
-/** One job's latest regeneration; kept per job, so switching jobs never mixes them up. */
+/**
+ * The latest regeneration of one job's report in one language; kept apart, so switching job or
+ * language never mixes them up.
+ */
 interface Regeneration {
   pending: boolean;
   error: { error: unknown } | null;
@@ -88,8 +95,8 @@ function keepNewest(previous: Outcome | null, next: Outcome): Outcome {
 }
 
 /**
- * The executive report of a completed audit: the server's cached report, or a new one written
- * on first request, with an on-demand regeneration.
+ * The executive report of a completed audit in the page's language: the server's cached report, or
+ * a new one written on first request, with an on-demand regeneration.
  */
 export function ExecutiveReportPanel({
   jobId,
@@ -103,13 +110,14 @@ export function ExecutiveReportPanel({
   const [attempt, setAttempt] = useState(0);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [regenerations, setRegenerations] = useState<Record<string, Regeneration>>({});
-  const shown = useRef({ jobId, key: "" });
-  const key = `${jobId}:${String(attempt)}`;
+  const reportId = `${jobId}:${locale}`;
+  const key = `${reportId}:${String(attempt)}`;
+  const shown = useRef({ reportId, key: "" });
 
   useEffect(() => {
-    shown.current = { jobId, key };
+    shown.current = { reportId, key };
     let active = true;
-    loadReport(jobId, { force: false }).then(
+    loadReport(jobId, { force: false, language: locale }).then(
       (report) => {
         if (active) {
           setOutcome((previous) => keepNewest(previous, { key, report, error: null }));
@@ -126,12 +134,12 @@ export function ExecutiveReportPanel({
     return () => {
       active = false;
     };
-  }, [jobId, key, loadReport]);
+  }, [jobId, locale, reportId, key, loadReport]);
 
   const settled = outcome?.key === key ? outcome : null;
   const rawReport = settled?.report ?? null;
   const report = rawReport === null ? null : localizeExecutiveReport(rawReport, locale);
-  const regeneration = regenerations[jobId] ?? null;
+  const regeneration = regenerations[reportId] ?? null;
   const regenerating = regeneration?.pending ?? false;
 
   function track(id: string, next: Regeneration) {
@@ -142,12 +150,12 @@ export function ExecutiveReportPanel({
     if (regenerating) {
       return;
     }
-    const requestedFor = jobId;
+    const requestedFor = reportId;
     track(requestedFor, { pending: true, error: null, done: false });
-    loadReport(requestedFor, { force: true }).then(
+    loadReport(jobId, { force: true, language: locale }).then(
       (fresh) => {
         const current = shown.current;
-        if (current.jobId === requestedFor) {
+        if (current.reportId === requestedFor) {
           setOutcome((previous) =>
             keepNewest(previous, { key: current.key, report: fresh, error: null }),
           );

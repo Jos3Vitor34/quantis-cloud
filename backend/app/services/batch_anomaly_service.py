@@ -53,7 +53,7 @@ from app.core.database import get_sessionmaker
 from app.core.exceptions import AppError, ErrorCode
 from app.models import FlaggedTransactionAnomaly, TransactionBatchEvaluation, User
 from app.models.anomaly import AnomalySeverity
-from app.models.base import utcnow
+from app.models.base import ProseLanguage, utcnow
 from app.models.transaction_batch import (
     BatchEvaluationMode,
     BatchRiskTier,
@@ -68,9 +68,7 @@ from app.schemas.batch import (
 )
 from app.services import demo_seed
 from app.services.executive_report_service import (
-    _SOURCE_NUMERAL_PATTERN,
     BACKOFF_BASE_SECONDS,
-    EXEMPT_PROSE_FIGURES,
     TEMPERATURE,
     TOP_P,
     AdvisorUnavailableError,
@@ -78,16 +76,14 @@ from app.services.executive_report_service import (
     ReportSlotTimeoutError,
     _finish_reason,
     _GenerativeClient,
-    _is_audit_figure,
     _is_transient,
-    _numerals,
-    _prose_figures,
     _thinking_config,
     build_vertex_client,
     default_jitter,
     report_worker_slot,
 )
 from app.services.file_validator import is_formula_injection, neutralize_formula_value
+from app.services.prose_guard import source_numerals, unverified_figures
 from app.services.storage_service import StorageProvider, batch_key, get_storage_provider
 from app.services.vertex_usage_service import vertex_permit
 
@@ -209,6 +205,8 @@ class BatchAssessment:
     is_fallback: bool
     model_name: str
     summary_narrative: str
+    # Of the model's text. The rules write English only.
+    language: ProseLanguage = "en"
     anomalies: list[CandidateAnomaly] = field(default_factory=list)
 
 
@@ -605,6 +603,32 @@ STRICT OPERATING RULES:
 3. FIVE ANOMALY CATEGORIES: Classify each flagged transaction under its primary category:
    AMOUNT_OUTLIER, DUPLICATE_TRANSACTION, ROUND_NUMBER_SPIKE, THRESHOLD_SPLITTING, or
    SUSPICIOUS_DESCRIPTION_OR_INJECTION."""
+BATCH_ANOMALY_SYSTEM_PROMPT_PT_BR = """\
+You are the Chief Financial Crime & Transaction Risk Auditor for Quantis Cloud.
+Your role is to evaluate deterministic candidate transaction anomalies detected in a financial
+disbursement or ledger batch, calibrate overall batch risk and entry confidence scores, and
+produce concise, audit-defensible explanatory flags and narratives in Brazilian Portuguese.
+
+STRICT OPERATING RULES:
+1. GROUNDING ONLY: Evaluate only the candidate transactions and batch summary metrics provided
+   in the prompt. Never fabricate transaction_id values, row_index positions, counterparties, or
+   monetary amounts.
+2. DETERMINISTIC RECONCILIATION: Do not alter transaction amounts or total counts. Assign each
+   flagged candidate a severity (CRITICAL, HIGH, MEDIUM, LOW), a calibrated confidence_score
+   between 0.0 and 1.0, 1 to 10 concise uppercase/snake_case audit_flags in English, and a clear
+   Brazilian Portuguese explanation (10 to 1500 characters) suitable for an internal audit
+   workpaper.
+3. FIVE ANOMALY CATEGORIES: Classify each flagged transaction under its primary category:
+   AMOUNT_OUTLIER, DUPLICATE_TRANSACTION, ROUND_NUMBER_SPIKE, THRESHOLD_SPLITTING, or
+   SUSPICIOUS_DESCRIPTION_OR_INJECTION.
+4. BRAZILIAN NUMBER FORMATTING & IDENTIFIERS: Write numbers the Brazilian way (`1.234,56`,
+   `45,5%`, `R$ 1,2 milhão`), converted from the JSON, which uses `1234.56`. Keep column names,
+   transaction ids, category names, and `audit_flags` exactly as they are given or in English
+   upper snake case."""
+_SYSTEM_PROMPTS: dict[ProseLanguage, str] = {
+    "en": BATCH_ANOMALY_SYSTEM_PROMPT,
+    "pt-BR": BATCH_ANOMALY_SYSTEM_PROMPT_PT_BR,
+}
 
 # The gravest candidates only. Each enrichment costs about 150-190 output tokens, so 15 of them,
 # the narrative and gemini-4-hydrogen's LOW thinking fit in MAX_OUTPUT_TOKENS (8,192) with room to
@@ -658,12 +682,14 @@ class VertexAIBatchAdvisor:
         self,
         settings: Settings,
         *,
+        language: ProseLanguage = "en",
         client_factory: Callable[[Settings], _GenerativeClient] = build_vertex_client,
         sleep: Callable[[float], object] = time.sleep,
         jitter: Callable[[], float] = default_jitter,
         permit: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
+        self._system_prompt = _SYSTEM_PROMPTS[language]
         self._permit = permit
         self._client_factory = client_factory
         self._sleep = sleep
@@ -685,7 +711,7 @@ class VertexAIBatchAdvisor:
         except Exception as exc:  # e.g. no Application Default Credentials
             raise AdvisorUnavailableError("Could not create the Vertex AI client.") from exc
         config = types.GenerateContentConfig(
-            system_instruction=BATCH_ANOMALY_SYSTEM_PROMPT,
+            system_instruction=self._system_prompt,
             temperature=TEMPERATURE,
             top_p=TOP_P,
             max_output_tokens=MAX_OUTPUT_TOKENS,
@@ -930,7 +956,7 @@ def batch_ground_truth_figures(
         if median > 0:
             values.append(amount / median)
         for text in (candidate.explanation, *candidate.audit_flags):
-            values += [value for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)]
+            values += source_numerals(text)
     return sorted({float(value) for value in values if math.isfinite(value)})
 
 
@@ -962,13 +988,17 @@ def batch_identifier_figures(
     return frozenset(
         [
             *lengths,
-            *(value for text in texts for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)),
+            *(value for text in texts for value in source_numerals(text)),
         ]
     )
 
 
 def _validate_batch_prose_numerals(
-    texts: Iterable[str], *, allowed: list[float], exempt: AbstractSet[float]
+    texts: Iterable[str],
+    *,
+    allowed: list[float],
+    exempt: AbstractSet[float],
+    language: ProseLanguage,
 ) -> None:
     """Raise `AdvisorUnavailableError` for any numeral in `texts` that is not a batch figure.
 
@@ -976,16 +1006,10 @@ def _validate_batch_prose_numerals(
     tokens pass as exact values; any other figure must be one of `allowed` at the precision it is
     written with, a magnitude suffix (`$171.8K`) included.
     """
-    for text in texts:
-        for figure in _prose_figures(text):
-            if figure.scale is None and (
-                figure.value in EXEMPT_PROSE_FIGURES or figure.value in exempt
-            ):
-                continue
-            if not _is_audit_figure(figure, allowed):
-                raise AdvisorUnavailableError(
-                    f"LLM batch prose contains unverified quantitative figure: {figure.literal!r}"
-                )
+    for figure in unverified_figures(texts, allowed=allowed, exempt=exempt, language=language):
+        raise AdvisorUnavailableError(
+            f"LLM batch prose contains unverified quantitative figure: {figure.literal!r}"
+        )
 
 
 def reconcile_batch_synthesis(
@@ -995,6 +1019,7 @@ def reconcile_batch_synthesis(
     model_name: str,
     batch_name: str,
     transactions: Sequence[TransactionItemInput],
+    language: ProseLanguage = "en",
 ) -> BatchAssessment:
     """Stage C: the model's scores clamped (the batch score floored at Stage A's), its text
     neutralized, and everything else Stage A's.
@@ -1026,6 +1051,7 @@ def reconcile_batch_synthesis(
         is_fallback=False,
         model_name=model_name,
         summary_narrative=narrative or baseline.summary_narrative,
+        language=language,
         anomalies=anomalies,
     )
     _validate_batch_prose_numerals(
@@ -1046,6 +1072,7 @@ def reconcile_batch_synthesis(
         ],
         allowed=batch_ground_truth_figures(transactions, baseline, reconciled),
         exempt=batch_identifier_figures(batch_name, baseline.anomalies),
+        language=language,
     )
     return reconciled
 
@@ -1056,17 +1083,20 @@ def evaluate_batch(
     transactions: Sequence[TransactionItemInput],
     settings: Settings,
     *,
+    language: ProseLanguage = "en",
     advisor: VertexAIBatchAdvisor | None = None,
     permit: Callable[[], bool] | None = None,
 ) -> BatchAssessment:
     """Stages A to C. Blocking (it may wait on Vertex AI): run it in a worker thread.
 
-    A clean batch is attested by the rules alone; the model is not asked about it.
+    A clean batch is attested by the rules alone; the model is not asked about it. `language` is
+    the model's: what the rules write is English.
     """
     baseline = build_deterministic_assessment(transactions, currency=currency)
     if not baseline.anomalies:
         return baseline
-    advisor = advisor if advisor is not None else VertexAIBatchAdvisor(settings, permit=permit)
+    if advisor is None:
+        advisor = VertexAIBatchAdvisor(settings, language=language, permit=permit)
     if not advisor.enabled:
         return baseline
     try:
@@ -1077,6 +1107,7 @@ def evaluate_batch(
             model_name=advisor.model_name,
             batch_name=batch_name,
             transactions=transactions,
+            language=language,
         )
     except AdvisorUnavailableError as exc:
         # The reason is in the message, so a refused figure can be told from an outage.
@@ -1281,6 +1312,7 @@ def _assessment_values(assessment: BatchAssessment) -> dict[str, Any]:
         "risk_tier": assessment.risk_tier,
         "anomaly_count": assessment.anomaly_count,
         "summary_narrative": assessment.summary_narrative,
+        "language": assessment.language,
     }
 
 
@@ -1385,11 +1417,13 @@ DISPATCH_FAILURE_MESSAGE = (
 
 
 class QueuedBatchPayload(BaseModel):
-    """`{batch_id}.batch.json`: the transactions of a queued batch, as submitted."""
+    """`{batch_id}.batch.json`: the transactions of a queued batch, as submitted, and the language
+    asked for, which a payload from before there were two does not have."""
 
     transactions: list[TransactionItemInput] = Field(
         min_length=1, max_length=MAX_BATCH_TRANSACTIONS
     )
+    language: ProseLanguage = "en"
 
 
 def _visible_to(user: User) -> ColumnElement[bool]:
@@ -1460,6 +1494,7 @@ async def create_batch_evaluation(
                 request.currency,
                 request.transactions,
                 settings,
+                language=request.language,
                 permit=vertex_permit(settings),
             )
         for name, value in _assessment_values(assessment).items():
@@ -1471,7 +1506,7 @@ async def create_batch_evaluation(
         await session.commit()
         return batch
     key = batch_key(batch_id)
-    payload = QueuedBatchPayload(transactions=request.transactions)
+    payload = QueuedBatchPayload(transactions=request.transactions, language=request.language)
     await storage.save(key, payload.model_dump_json().encode("utf-8"))
     batch.status = "QUEUED"
     batch.storage_key = key
@@ -1622,6 +1657,7 @@ async def process_batch_evaluation(
                 claimed.currency,
                 payload.transactions,
                 settings,
+                language=payload.language,
                 permit=vertex_permit(settings),
             )
             await _complete(sessions, claimed.id, assessment)

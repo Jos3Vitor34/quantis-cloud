@@ -88,6 +88,7 @@ async def test_a_new_batch_gets_the_data_model_defaults(db_session: AsyncSession
     assert batch.risk_tier == "LOW"
     assert batch.anomaly_count == 0
     assert batch.summary_narrative == ""
+    assert batch.language == "en"
     assert batch.storage_key is None
     assert batch.error_message is None
     assert batch.completed_at is None
@@ -136,7 +137,8 @@ async def test_a_row_inserted_without_the_orm_gets_the_same_defaults(
         row["batch_risk_score"],
         row["anomaly_count"],
         row["summary_narrative"],
-    ) == (0.0, 0.0, 0.0, 0, "")
+        row["language"],
+    ) == (0.0, 0.0, 0.0, 0, "", "en")
     assert row["created_at"] is not None
     assert row["updated_at"] is not None
 
@@ -147,6 +149,7 @@ async def test_a_row_inserted_without_the_orm_gets_the_same_defaults(
         {"status": "PENDING"},
         {"evaluation_mode": "HYBRID"},
         {"risk_tier": "HIGH"},
+        {"language": "pt"},
         {"total_transactions": 0},
         {"total_transactions": 1001},
         {"total_monetary_volume": -0.01},

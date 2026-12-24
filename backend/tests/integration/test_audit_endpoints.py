@@ -1255,7 +1255,7 @@ async def test_the_executive_report_is_loaded_only_when_requested(
         db_session, await fresh_owner(), job_id, with_summary=True
     )
     with_report = await audit_service.get_audit_job_for_user(
-        db_session, await fresh_owner(), job_id, with_report=True
+        db_session, await fresh_owner(), job_id, with_report="en"
     )
 
     for loaded in (listed, polled, for_report):

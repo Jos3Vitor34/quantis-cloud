@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-24 (through PR #62, plus google-genai 3). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-24 (through PR #67, plus Brazilian ledgers and AI text in two languages). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -47,10 +47,10 @@ Per-feature contract copies and the tests that police them:
 
 ## 5. Verification
 Backend (from `backend/`, with the repo-root `.venv`: `..\.venv\Scripts\python.exe -m <tool>`):
-- `pytest -v` (needs `docker compose up -d postgres`; ~100 s for ~3,200 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
+- `pytest -v` (needs `docker compose up -d postgres`; ~100 s for ~3,500 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
 - `ruff check .` · `ruff format --check .` · `mypy app tests`
 
-Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~600 tests) · `npm run test:e2e` (Playwright, see below).
+Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~650 tests) · `npm run test:e2e` (Playwright, see below).
 
 Local stack: `docker compose up -d postgres`; then from `backend/` with `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY`: `alembic upgrade head` and `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`; `npm run dev` on `:5173`. Open the app at `http://localhost:5173` (the only default `CORS_ORIGINS`). Install the hook once per clone: `uvx pre-commit install`. Scenarios: each feature's `quickstart.md`.
 
@@ -94,6 +94,8 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | Polls during a large export | `2026-12-24-export-stalls` | `main.THREAD_SWITCH_INTERVAL_SECONDS`, `demo_seed._building_samples`, `load/limits.json` |
 | Row number of the sheet | `2026-12-24-physical-row-index` | `statistical_engine._Table.row_numbers`, migration `0007`, `excel_exporter._write_data` |
 | google-genai 3 | `2026-12-24-google-genai-3` | `executive_report_service._is_transient`, `tests/unit/test_vertex_sdk.py` |
+| Brazilian ledgers | `2026-12-24-brazilian-ledgers` | `statistical_engine._decimal_marks`, `PARTY_TOKENS`, `PORTUGUESE_MONETARY_TOKENS` |
+| AI text in the reader's language | `2026-12-24-ai-language` | `services/prose_guard`, `audit_service.REPORT_COLUMNS`, migration `0008`, `localizeRules.batchTextLang` |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -126,6 +128,8 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 **LLM output**: model prose is never trusted with numbers. `_validate_prose_numerals` (reports) and `_validate_batch_prose_numerals` (batches) refuse any figure not in the deterministic allow-list (`ground_truth_figures` / `batch_ground_truth_figures`) and fall back to the deterministic result. Counts, severities, exposure and scores always come from Python; the model's batch score is floored at the deterministic one. The project has a daily ceiling of model attempts, counted in `vertex_daily_usage` (§2.10); past it, the deterministic engine writes. A fallback never replaces a saved AI report that still validates, and a shared sample keeps its AI report under `force=true` (§2.5).
 
+**Language of the AI's text** (`language`, `en` or `pt-BR`): an audit has one saved report per language, each in its own column, and every rule above holds for each by itself. Only the English one enters the export, dates `executive_report_generated_at` and makes a cached workbook stale. A batch is written once, in the language it was submitted in. The rules engine writes English only, so a fallback always says `en`, and the page translates it. The guard reads each text in the number format of its language and refuses the other's.
+
 ## 8. Gotchas & Open Items
 
 ### Environment (Windows host)
@@ -142,7 +146,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - `tests/conftest.py` recreates `quantis_test` per run; each test runs in an outer transaction rolled back at teardown (`join_transaction_mode="create_savepoint"`), so services may `commit()`. Fixtures: `db_session`, `app`, `client`. `db_session` also patches `get_sessionmaker` in `audit_service`, `batch_anomaly_service` and `vertex_usage_service`.
 - `app.security` does not propagate: read its events with `SecurityLog.capture()` (`tests/utils.py`), not `caplog`.
 - Races need real connections: `committed_db` (conftest) commits and truncates every table afterwards; `live_app` (`test_concurrency.py`) runs the app on its own pool. Hold a worker mid-job with `HeldCall`.
-- Never run two pytest processes that use `db_session` at once (shared test DB). `tests/unit` must stay DB-free.
+- Two pytest processes that use `db_session` at once need a `TEST_DATABASE_SUFFIX` each (every run drops and creates its test DB). `tests/unit` must stay DB-free.
 - `conftest.py` sets `ENV`/`DATABASE_URL`/`JWT_SECRET_KEY` at import, since `app.main` builds `app` on import. `get_settings()`, `get_engine()`, `get_sessionmaker()` are `lru_cache`d — `cache_clear()` after changing env.
 - httpx's ASGI transport returns after background tasks finish; use `paused_worker` to inspect a PENDING job.
 - `CORS_ORIGINS` is a JSON array in the environment.
@@ -159,11 +163,13 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - `functools.cache` lets simultaneous first calls each do the work. Around anything slow that runs in threads, add a lock, as `_sample_rows` does.
 - Every call to the model needs a permit: pass `vertex_permit(settings)`, made on the event loop, to the advisor that runs in the worker thread. An advisor without one is not limited (only `scripts/vertex_smoke_test.py` does that).
 - Cloud Tasks are named (`audit-job-{id}`, `batch-eval-{id}`), so a repeated dispatch gets `AlreadyExists`, which counts as success. Their `dispatch_deadline` (600 s) matches the API's `--timeout=600` in `cd.yml`: change both.
+- The text of a cell is a number only in the format of its column: inside the engine read it with `_to_number(cell, mark)`, the mark from `_decimal_marks`. Outside it, read an outlier's `details["value"]`, never its `observed_value` (`1.500` may be 1500).
 - In an .xlsx formula, a `[` that `_FORMULA_SPANS` does not recognise is a link to another workbook, so CRITICAL. A new harmless form goes into that pattern, next to the lookalikes in `test_a_bracket_that_may_leave_the_workbook_is_dangerous`; never loosen the check itself.
 - The advisors retry the timeouts of the SDK's own HTTP client (`httpx2` since google-genai 3), and the SDK must not retry by itself: a permit pays for one request. `test_vertex_sdk.py` checks both on the real client; the other tests raise the errors by hand and would not notice.
+- `prose_guard` has one table of patterns per language: a new pattern goes into both, and a figure it cannot read must be refused (NaN), never skipped. After changing it or a prompt, run `scripts/vertex_smoke_test.py` in both languages.
 - Vertex SDK imports stay lazy; services never import `task_dispatcher` (dispatch belongs in endpoints).
 - Gemini 4 ignores `temperature`/`top_p`/`top_k`; determinism comes from reconciliation and the numeral guard.
-- pt-BR prose: the UI translates only rules-engine text, never the model's (`is_fallback`). `localizeRules.ts` matches the backend's English wording. `test_rules_prose_fixture.py` pins that wording in `frontend/tests/fixtures/rulesEngineProse.json`; after changing any rules-engine sentence, regenerate it (`UPDATE_RULES_PROSE_FIXTURE=1`) and teach `localizeRules.ts` the new text until `localizeRulesFixture.test.ts` passes.
+- pt-BR prose: the UI translates only rules-engine sentences, never the model's: all of a fallback, and those left in an AI text whose `language` is `pt-BR`. `localizeRules.ts` matches the backend's English wording. `test_rules_prose_fixture.py` pins that wording in `frontend/tests/fixtures/rulesEngineProse.json`; after changing any rules-engine sentence, regenerate it (`UPDATE_RULES_PROSE_FIXTURE=1`) and teach `localizeRules.ts` the new text until `localizeRulesFixture.test.ts` passes.
 - Frontend: call authenticated APIs through `authorizedRequest` (renews once on 401; `AUTH_TOKEN_REVOKED` ends the session, unless a password change in flight is about to bring new tokens). Whatever replaces the tokens awaits `tokensSettled()` first. Whatever ends a session because the server refused it goes through `endRefusedSession`, so the landing page can say why. An action whose outcome must outlive its panel is a `useAttempt` held by the page; a modal dialog gets its focus and keys from `useDialogFocus`. Only a 4xx proves that a password change did not happen; any other failure is `password_change_unconfirmed`. Tokens live in memory only. Outside `I18nProvider`, `useI18n()` is English; `ptBR.ts` is typed `Messages`, so a missing key fails `tsc`.
 
 ### Maintenance
@@ -178,8 +184,8 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
-- **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc); AI prose in the visitor's language (today it is English in the pt-BR UI too; needs a locale in the prompt and the contract).
+- **Low**: storage `OSError` → `AppError`; in pt-BR the volume of a batch breaks inside the number at 1280 px (`BatchAnomalyPanel`).
+- **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc).
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only; the 10-character date fallback for non-ISO timestamps; older `tasks.md` files that still name `gemini-2.5-flash`.
 - **Numeral guard limits accepted with feature 006**: `120m` after a standard horizon is minutes, but any other bare `25m` is checked as `25`; no pattern reads a figure right after `word-` (`FY2026-250,000`).
 

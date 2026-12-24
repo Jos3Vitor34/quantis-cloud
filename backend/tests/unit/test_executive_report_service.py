@@ -12,6 +12,7 @@ import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -22,13 +23,14 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.models.anomaly import AnomalySeverity, AnomalyType
+from app.models.base import ProseLanguage
 from app.schemas.audit import (
     AuditMetadataSummary,
     BenfordColumnAnalysis,
     ColumnProfile,
     ExecutiveReportResponse,
 )
-from app.services import audit_service
+from app.services import audit_service, prose_guard
 from app.services import executive_report_service as service
 from app.services.executive_report_service import (
     EXECUTIVE_ADVISOR_SYSTEM_PROMPT,
@@ -239,10 +241,15 @@ def test_the_monetary_token_set_is_the_ruled_one() -> None:
     assert {
         "amount", "total", "price", "cost", "balance", "payment", "usd", "eur", "gbp", "brl",
         "revenue", "expense", "debit", "credit", "net", "gross", "fee", "value", "claim",
+        "valor", "montante", "preco", "custo", "saldo", "pagamento", "receita", "despesa",
+        "debito", "credito", "liquido", "bruto", "tarifa", "imposto", "desconto", "juros",
+        "multa", "reais",
     } == MONETARY_TOKENS  # fmt: skip
     assert {
         "id", "uuid", "code", "number", "num", "no", "sku", "email", "date", "time", "dt",
         "timestamp", "period", "year", "month", "day",
+        "codigo", "cod", "numero", "data", "hora", "mes", "ano", "dia", "periodo", "cpf", "cnpj",
+        "centro", "quantidade", "qtd", "taxa", "percentual", "aliquota",
     } == MONETARY_EXCLUSION_TOKENS  # fmt: skip
 
 
@@ -1529,7 +1536,7 @@ def test_an_invented_grouped_figure_is_not_split_into_exempt_fragments(text: str
 
 
 def test_the_benford_expected_shares_are_the_first_digit_law() -> None:
-    assert service.BENFORD_EXPECTED_PCTS == (30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6)
+    assert prose_guard.BENFORD_EXPECTED_PCTS == (30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6)
 
 
 @pytest.mark.parametrize("share", [30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6])
@@ -1551,9 +1558,9 @@ def test_a_share_that_is_neither_benford_nor_an_audit_figure_is_rejected() -> No
 
 def test_the_remediation_timeframes_are_the_ruled_ones() -> None:
     assert frozenset({14.0, 24.0, 30.0, 48.0, 60.0, 72.0, 90.0}) == (
-        service.EXEMPT_TIMEFRAME_FIGURES
+        prose_guard.EXEMPT_TIMEFRAME_FIGURES
     )
-    assert service.EXEMPT_TIMEFRAME_FIGURES <= service.EXEMPT_PROSE_FIGURES
+    assert prose_guard.EXEMPT_TIMEFRAME_FIGURES <= prose_guard.EXEMPT_PROSE_FIGURES
 
 
 @pytest.mark.parametrize(
@@ -1948,3 +1955,152 @@ def test_invented_figures_are_still_rejected_next_to_the_new_phrasing(
 ) -> None:
     with pytest.raises(AdvisorUnavailableError, match=re.escape(repr(literal))):
         reconcile(grounded_payload(summary_text=text), threshold_context())
+
+
+# --- Brazilian ledgers: figures written in the other number format -----------------------------
+
+OTHER_FORMAT_FIGURES = [
+    ("Exposure could reach 9.999.999,99.", "9.999.999,99"),
+    ("Row 55 holds $1.245,80.", "1.245,80"),
+    ("Row 55 holds USD1.245,80 of credit.", "1.245,80"),
+    ("The share is 45,5% of the ledger.", "45,5"),
+    ("Exposure could reach 1.234.567 in all.", "1.234.567"),
+    ("Exposure could reach $9,9M.", "9,9"),
+    ("Exposure could reach $9,9 million.", "9,9"),
+    ("Payments go from $10-9.999,99 in the ledger.", "9.999,99"),
+    ("Payments of 9.999,99-10 are open.", "9.999,99"),
+    ("The total is 9,999,99.", "9,999,99"),
+]
+
+
+@pytest.mark.parametrize(("text", "literal"), OTHER_FORMAT_FIGURES)
+def test_a_figure_in_the_other_format_is_refused(text: str, literal: str) -> None:
+    with pytest.raises(AdvisorUnavailableError, match=re.escape(f"figure: {literal!r}")):
+        reconcile(grounded_payload(summary_text=text), ledger_context())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Rows 55, 56 and 61 need review.",
+        "Of classes 1, 2 and 3, the first matters most.",
+        "Release 3.1.4 of the ledger holds invoice INV-20419, posted on 2026-11-06.",
+        "The exposure is $143,000.00, of which $98,000, or more, is in row 55.",
+    ],
+)
+def test_lists_versions_and_english_figures_are_not_in_the_other_format(text: str) -> None:
+    report = reconcile(grounded_payload(summary_text=text), ledger_context())
+
+    assert report.executive_summary == text
+
+
+def brazilian_outlier_context(observed: str, value: float) -> ReportContext:
+    return context(
+        summary([column("valor")], by_type={"OUTLIER_IQR": 1}),
+        [
+            finding(
+                "OUTLIER_IQR",
+                row_index=214,
+                column_name="valor",
+                severity="HIGH",
+                observed_value=observed,
+                details={"value": value},
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("observed", "value", "shown"),
+    [
+        ("1.245,80", 1245.8, "1245.8"),
+        ("-R$ 1.245,80", -1245.8, "-1245.8"),
+        ("1.500", 1500.0, "1500.0"),  # an English number too, but another one
+        ("12,5%", 0.125, "0.125"),
+        # Read right in English, but the model's copy of it could be either number.
+        ("3.450", 3.45, "3.45"),
+        ("1,245", 1245.0, "1245.0"),
+        ("1,245.80", 1245.8, "1,245.80"),
+        ("(1,245.80)", -1245.8, "(1,245.80)"),
+        ("187500", 187500.0, "187500"),
+    ],
+)
+def test_the_prompt_shows_the_number_the_engine_read(
+    observed: str, value: float, shown: str
+) -> None:
+    prompt = build_advisor_prompt(
+        brazilian_outlier_context(observed, value), FinancialExposure(0.0, "BRL", None)
+    )
+
+    assert f'"observed_value": "{shown}"' in prompt
+
+
+def test_the_guard_accepts_only_the_figures_of_the_prompt() -> None:
+    ctx = brazilian_outlier_context("1.277,83", 1277.83)
+
+    reconcile(grounded_payload(summary_text="Row 214 holds a payment of 1,277.83."), ctx)
+    # Pieces of the cell's text, read as English numbers, which the prompt does not show.
+    for piece in ("1.277", "83"):
+        with pytest.raises(AdvisorUnavailableError, match=re.escape(f"figure: {piece!r}")):
+            reconcile(grounded_payload(summary_text=f"Row 214 holds a payment of {piece}."), ctx)
+
+
+# --- AI text in the reader's language ----------------------------------------------------------
+
+
+def planned_prompt(marker: str) -> str:
+    plan = (
+        Path(__file__).resolve().parents[3] / "specs/003-executive-reporting-engine/plan.md"
+    ).read_text(encoding="utf-8")
+    block = plan.split(marker, 1)[1].split("```text\n", 1)[1].split("```", 1)[0]
+    return "\n".join(line.removeprefix("   ") for line in block.splitlines()).strip()
+
+
+@pytest.mark.parametrize(
+    ("language", "marker"),
+    [
+        ("en", "**System Instruction (`EXECUTIVE_ADVISOR_SYSTEM_PROMPT`)**"),
+        ("pt-BR", "**Portuguese System Instruction (`EXECUTIVE_ADVISOR_SYSTEM_PROMPT_PT_BR`"),
+    ],
+)
+def test_the_advisor_is_told_to_write_in_the_language_asked_for(
+    language: ProseLanguage, marker: str
+) -> None:
+    client = FakeClient([json.dumps(llm_payload())])
+    advisor = VertexAIAdvisor(
+        settings(), language=language, client_factory=lambda _settings: client
+    )
+
+    advisor.synthesize("prompt")
+
+    assert client.models.calls[0]["config"].system_instruction == planned_prompt(marker)
+
+
+def test_portuguese_prose_is_checked_as_portuguese_and_says_so() -> None:
+    text = "A exposição calculada do razão é de 143.000,00 dólares."
+    advisor, _ = advisor_for([json.dumps(grounded_payload(summary_text=text))] * 2)
+
+    report = generate_executive_report(
+        ledger_context(), settings(), advisor=advisor, language="pt-BR", now=lambda: GENERATED_AT
+    )
+    as_english = generate_executive_report(
+        ledger_context(), settings(), advisor=advisor, now=lambda: GENERATED_AT
+    )
+
+    assert (report.is_fallback, report.language, report.executive_summary) == (
+        False,
+        "pt-BR",
+        text,
+    )
+    assert (as_english.is_fallback, as_english.language) == (True, "en")
+
+
+def test_the_engine_writes_english_whatever_the_language_asked_for() -> None:
+    report = generate_executive_report(
+        ledger_context(),
+        settings(VERTEX_AI_ENABLED=False),
+        language="pt-BR",
+        now=lambda: GENERATED_AT,
+    )
+
+    assert (report.is_fallback, report.language) == (True, "en")

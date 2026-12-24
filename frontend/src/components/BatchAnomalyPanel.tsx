@@ -3,7 +3,11 @@ import type { FormEvent } from "react";
 
 import { useAuth } from "../context/AuthContext";
 import { useI18n } from "../i18n/I18nProvider";
-import { localizeAuditFlag, localizeBatchEvaluation } from "../i18n/localizeRules";
+import {
+  batchTextLang,
+  localizeAuditFlag,
+  localizeBatchEvaluation,
+} from "../i18n/localizeRules";
 import type { Locale, Messages } from "../i18n/messages";
 import {
   createTransactionBatch,
@@ -11,6 +15,7 @@ import {
   listTransactionBatches,
 } from "../services/batchApi";
 import { describeError } from "../services/describeError";
+import type { ProseLanguage } from "../types/audit";
 import type {
   BatchEvaluationStatus,
   BatchRiskTier,
@@ -309,7 +314,7 @@ function BatchForm({
   onEvaluated: (evaluation: TransactionBatchEvaluationResponse) => void;
 }) {
   const { authorizedRequest } = useAuth();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const headingId = useId();
   const nameId = useId();
   const transactionsId = useId();
@@ -348,7 +353,13 @@ function BatchForm({
     }
     setError(null);
     setSubmitting(true);
-    const request = { batch_name: name.trim(), currency, sync: !background, transactions: parsed };
+    const request = {
+      batch_name: name.trim(),
+      currency,
+      language: locale,
+      sync: !background,
+      transactions: parsed,
+    };
     authorizedRequest((token) => createTransactionBatch(token, request)).then(
       (evaluation) => {
         setSubmitting(false);
@@ -605,7 +616,12 @@ function BatchDetail({
             </div>
 
             <div id={SECTION_IDS.batchNarrative} className="mt-6 scroll-mt-20 border-t border-rule pt-5">
-              <p className="max-w-[65ch] text-prose">{evaluation.summary_narrative}</p>
+              <p
+                lang={batchTextLang(evaluation.summary_narrative, evaluation.language, locale)}
+                className="max-w-[65ch] text-prose"
+              >
+                {evaluation.summary_narrative}
+              </p>
               <p className="mt-3 max-w-[65ch] text-ui text-ink-3">
                 {evaluation.is_fallback ? t.batch.fallbackNote : t.batch.modelNote}
                 {t.batch.computedNote}
@@ -630,7 +646,12 @@ function BatchDetail({
                 className="mt-4 divide-y divide-rule rounded-md border border-rule bg-sunken/25"
               >
                 {evaluation.anomalies.map((finding) => (
-                  <FindingItem key={finding.id} finding={finding} currency={evaluation.currency} />
+                  <FindingItem
+                    key={finding.id}
+                    finding={finding}
+                    currency={evaluation.currency}
+                    language={evaluation.language}
+                  />
                 ))}
               </ul>
             )}
@@ -706,9 +727,11 @@ function RiskScale({ score, tier }: { score: number; tier: BatchRiskTier }) {
 function FindingItem({
   finding,
   currency,
+  language,
 }: {
   finding: FlaggedTransactionAnomalyResponse;
   currency: string;
+  language: ProseLanguage;
 }) {
   const headingId = useId();
   const confidenceId = useId();
@@ -751,7 +774,12 @@ function FindingItem({
           {percent}
         </span>
       </div>
-      <p className="mt-2 max-w-[65ch] text-prose">{finding.explanation}</p>
+      <p
+        lang={batchTextLang(finding.explanation, language, locale)}
+        className="mt-2 max-w-[65ch] text-prose"
+      >
+        {finding.explanation}
+      </p>
       <p id={flagsId} className="sr-only">
         {t.batch.auditFlags}
       </p>

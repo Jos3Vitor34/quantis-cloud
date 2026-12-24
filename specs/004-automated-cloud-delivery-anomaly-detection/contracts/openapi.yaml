@@ -553,12 +553,14 @@ paths:
       description: >-
         Returns the structured executive financial risk synthesis for a `COMPLETED`
         `AuditJob` owned by the authenticated user (or one of the 2 preloaded sample
-        audits when `is_demo = true`). When `force=false` (default), returns the
-        cached report from PostgreSQL (`200 OK`) if already generated, or synthesizes,
-        reconciles 1:1 against `metadata_summary`, caches, and returns it on first
-        request. When `force=true`, bypasses cache and regenerates the report (rate-limited
-        to 10 requests per hour per client IP), except that the AI-written report of a shared
-        sample audit is returned as saved.
+        audits when `is_demo = true`), in the requested `language` (`en` default, or
+        `pt-BR`), cached independently per language. When `force=false` (default),
+        returns the cached report for that language from PostgreSQL (`200 OK`) if already
+        generated, or synthesizes, reconciles 1:1 against `metadata_summary`, caches,
+        and returns it on first request. When `force=true`, bypasses cache and
+        regenerates the report for that language (rate-limited to 10 requests per hour
+        per client IP), except that the AI-written report of a shared sample audit in
+        that language is returned as saved.
       operationId: getExecutiveReport
       security:
         - BearerAuth: []
@@ -572,11 +574,21 @@ paths:
             format: uuid
         - name: force
           in: query
-          description: When `true`, generates the report again, which counts towards the hourly limit. A shared sample that already has an AI-written report returns it as saved, without counting. A saved AI-written report is also kept when the new attempt falls back to the rules engine.
+          description: When `true`, generates the report again for the requested `language`, which counts towards the hourly limit. A shared sample that already has an AI-written report in that language returns it as saved, without counting. A saved AI-written report is also kept when the new attempt falls back to the rules engine.
           required: false
           schema:
             type: boolean
             default: false
+        - name: language
+          in: query
+          description: Language for the narrative prose (`en` default, or `pt-BR`). Each language is cached independently on the job. When generation falls back to the deterministic rules engine, the response reports `language` as `en`.
+          required: false
+          schema:
+            type: string
+            enum:
+              - en
+              - pt-BR
+            default: en
       responses:
         "200":
           description: Reconciled executive financial report for the completed audit job.
@@ -839,7 +851,7 @@ paths:
       description: >-
         Returns the persisted `TransactionBatchEvaluation` and its ordered list of
         `FlaggedTransactionAnomaly` entries (including severity levels, clamped
-        confidence scores in `[0.0, 1.0]`, and plain-English explanatory audit flags).
+        confidence scores in `[0.0, 1.0]`, and explanatory audit flags and narratives).
         Enforces strict tenant isolation (`404 BATCH_EVALUATION_NOT_FOUND` on unknown
         or cross-tenant batch IDs).
       operationId: getTransactionBatchEvaluation
@@ -1606,6 +1618,7 @@ components:
       type: object
       required:
         - job_id
+        - language
         - executive_summary
         - total_calculated_financial_exposure
         - exposure_currency
@@ -1623,6 +1636,13 @@ components:
           type: string
           format: uuid
           description: Audit job the report is about.
+        language:
+          type: string
+          enum:
+            - en
+            - pt-BR
+          default: en
+          description: Language the report prose is written in (`en` or `pt-BR`). Always `en` when `is_fallback` is true.
         executive_summary:
           type: string
           description: Summary of the findings for a non-technical reader.
@@ -1631,7 +1651,7 @@ components:
           description: Sum of the absolute values of the stored outliers in `exposure_column`, each row counted once, rounded to 2 decimal places. Computed by the engine, never by the model.
         exposure_currency:
           type: string
-          description: Currency inferred from the name of `exposure_column` (`USD` when it names none).
+          description: Currency inferred from the name of `exposure_column` (explicit token or symbol first, then `BRL` for Portuguese monetary headers, otherwise `USD`).
         exposure_column:
           anyOf:
             - type: string
@@ -1762,6 +1782,14 @@ components:
           default: USD
           description: ISO 4217 uppercase currency code for the batch.
           example: USD
+        language:
+          type: string
+          enum:
+            - en
+            - pt-BR
+          default: en
+          description: Language for the AI-written batch summary and anomaly explanations (`en` default, or `pt-BR`). Deterministic fallbacks always persist `en`.
+          example: en
         sync:
           type: boolean
           default: true
@@ -1864,6 +1892,7 @@ components:
         - evaluation_mode
         - is_fallback
         - model_name
+        - language
         - currency
         - total_transactions
         - total_monetary_volume
@@ -1914,6 +1943,12 @@ components:
         model_name:
           type: string
           description: "What wrote the text: a Vertex AI model name, or `deterministic-fallback-v1`."
+        language:
+          type: string
+          enum:
+            - en
+            - pt-BR
+          description: Language the batch summary and AI-enriched anomaly explanations are written in (`en` or `pt-BR`). Always `en` when `is_fallback` is true.
         currency:
           type: string
           description: ISO 4217 currency code of every amount in the batch.
@@ -1944,7 +1979,7 @@ components:
           description: Number of flagged transactions.
         summary_narrative:
           type: string
-          description: Plain-English assessment of the batch's risk and main findings.
+          description: Concise assessment of the batch's risk and main findings, written in `language`.
         error_message:
           anyOf:
             - type: string
@@ -1976,6 +2011,7 @@ components:
         - evaluation_mode
         - is_fallback
         - model_name
+        - language
         - currency
         - total_transactions
         - total_monetary_volume
@@ -2027,6 +2063,12 @@ components:
         model_name:
           type: string
           description: "What wrote the text: a Vertex AI model name, or `deterministic-fallback-v1`."
+        language:
+          type: string
+          enum:
+            - en
+            - pt-BR
+          description: Language the batch summary and AI-enriched anomaly explanations are written in (`en` or `pt-BR`). Always `en` when `is_fallback` is true.
         currency:
           type: string
           description: ISO 4217 currency code of every amount in the batch.
@@ -2057,7 +2099,7 @@ components:
           description: Number of flagged transactions.
         summary_narrative:
           type: string
-          description: Plain-English assessment of the batch's risk and main findings.
+          description: Concise assessment of the batch's risk and main findings, written in `language`.
         error_message:
           anyOf:
             - type: string

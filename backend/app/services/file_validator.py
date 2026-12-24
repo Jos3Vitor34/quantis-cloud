@@ -56,10 +56,13 @@ OOXML_CONTENT_TYPES = "[Content_Types].xml"
 FORMULA_TRIGGERS = ("=", "+", "-", "@")
 # Ledger text that starts with a sign but is not a formula (matched against the stripped cell):
 # a lone `-`/`+` (a GAAP/IFRS zero-balance placeholder) or a signed number or currency amount
-# such as -125.50, - 125.50, +12.5%, -$1,200.00 or -1.5e3. The mantissa needs a digit, so
-# "-e5" (a cell reference to Excel) is not mistaken for a number.
+# such as -125.50, - 125.50, +12.5%, -$1,200.00 or -1.5e3, or with a decimal comma: -1.245,80,
+# -R$ 1.245,80. The mantissa needs a digit, so "-e5" (a cell reference to Excel) is not mistaken
+# for a number.
 _SIGNED_NUMBER_OR_PLACEHOLDER = re.compile(
-    r"[+-](?:\s*[$€£¥]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?%?)?"
+    r"[+-](?:\s*(?:(?:R\$|[$€£¥])\s*)?"
+    r"(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+|(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d*)?|,\d+)"
+    r"(?:[eE][+-]?\d+)?%?)?"
 )
 # Formula content that reaches outside the workbook (research.md section 3, T029b). A `|` is DDE
 # (`program|topic!item`); a plain `Sheet2!A1` bang is an in-workbook reference and is not

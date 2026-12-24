@@ -13,12 +13,12 @@ import weakref
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 from fastapi import UploadFile, status
 from sqlalchemy import ColumnElement, case, func, null, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import InstrumentedAttribute, defer, undefer
 
 from app.core.config import Settings, get_settings
 from app.core.database import get_sessionmaker
@@ -26,7 +26,7 @@ from app.core.exceptions import AppError, ErrorCode
 from app.models import Anomaly, AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.models.audit_job import AuditFileFormat
-from app.models.base import utcnow
+from app.models.base import ProseLanguage, utcnow
 from app.schemas.audit import (
     AnomalyResponse,
     AuditJobResponse,
@@ -156,12 +156,20 @@ REPORT_ORDER = (
 
 
 # Large JSONB that AuditJobResponse never shows; only the report reads metadata_summary, and
-# only the executive report endpoint (feature 003) reads executive_report.
+# only the executive report endpoint (feature 003) and the export read executive_report. Its
+# Portuguese version is deferred by the model itself.
 _NOT_IN_JOB_RESPONSE = (
     defer(AuditJob.metadata_summary),
     defer(AuditJob.key_columns),
     defer(AuditJob.executive_report),
 )
+
+
+# The executive report is saved once per language.
+REPORT_COLUMNS: dict[ProseLanguage, InstrumentedAttribute[dict[str, Any] | None]] = {
+    "en": AuditJob.executive_report,
+    "pt-BR": AuditJob.executive_report_pt_br,
+}
 
 
 def _visible_to(user: User) -> ColumnElement[bool]:
@@ -189,21 +197,21 @@ async def get_audit_job_for_user(
     job_id: uuid.UUID,
     *,
     with_summary: bool = False,
-    with_report: bool = False,
+    with_report: ProseLanguage | None = None,
 ) -> AuditJob:
     """The job, or 404 `AUDIT_JOB_NOT_FOUND` whether it is missing or someone else's.
 
-    `metadata_summary` (and `key_columns`) are loaded only `with_summary`, and
-    `executive_report` only `with_report`; reading them otherwise would need a lazy load, which
-    an AsyncSession refuses.
+    `metadata_summary` (and `key_columns`) are loaded only `with_summary`, and the executive
+    report only in the language of `with_report`; reading them otherwise would need a lazy load,
+    which an AsyncSession refuses.
     """
     if user.is_demo:
         await demo_seed.ensure_demo_sample_audits(session)
     query = select(AuditJob).where(AuditJob.id == job_id, _visible_to(user))
     if not with_summary:
         query = query.options(defer(AuditJob.metadata_summary), defer(AuditJob.key_columns))
-    if not with_report:
-        query = query.options(defer(AuditJob.executive_report))
+    for language, column in REPORT_COLUMNS.items():
+        query = query.options(undefer(column) if language == with_report else defer(column))
     job = await session.scalar(query)
     if job is None:
         raise AppError(

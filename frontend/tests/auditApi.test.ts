@@ -123,6 +123,21 @@ describe("audit query client", () => {
       expect(lastCall().url).toBe(`${AUDITS_URL}/${JOB_ID}/executive-report`);
     });
 
+    it.each([
+      { force: false, search: "?language=pt-BR" },
+      { force: true, search: "?force=true&language=pt-BR" },
+    ])("asks for a Portuguese report with force $force", async ({ force, search }) => {
+      await getExecutiveReport("token-1", JOB_ID, { force, language: "pt-BR" });
+
+      expect(lastCall().url).toBe(`${AUDITS_URL}/${JOB_ID}/executive-report${search}`);
+    });
+
+    it("omits English, the server's default", async () => {
+      await getExecutiveReport("token-1", JOB_ID, { language: "en" });
+
+      expect(lastCall().url).toBe(`${AUDITS_URL}/${JOB_ID}/executive-report`);
+    });
+
     it("escapes the job id in the path", async () => {
       await getExecutiveReport("token-1", "../me");
 

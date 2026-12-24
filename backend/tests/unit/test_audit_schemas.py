@@ -72,7 +72,10 @@ def _normalize(node: Any) -> Any:
 
 @pytest.mark.parametrize("model", SCHEMAS, ids=lambda model: model.__name__)
 def test_schema_matches_the_openapi_component(model: type[BaseModel]) -> None:
-    generated = model.model_json_schema(ref_template="#/components/schemas/{model}")
+    # As FastAPI documents a response: a field with a default is always in it.
+    generated = model.model_json_schema(
+        ref_template="#/components/schemas/{model}", mode="serialization"
+    )
     generated.pop("$defs", None)
 
     assert _normalize(generated) == _normalize(COMPONENTS[model.__name__])

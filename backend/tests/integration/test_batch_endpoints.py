@@ -846,3 +846,96 @@ async def test_a_nul_character_in_a_batch_is_a_validation_error(
     }
     stored = select(func.count()).select_from(TransactionBatchEvaluation)
     assert await db_session.scalar(stored) == 0
+
+
+# --- AI text in the reader's language -----------------------------------------------------------
+
+NARRATIVES = {
+    "en": "The batch carries one executable formula payload.",
+    "pt-BR": "O lote traz uma fórmula executável em uma das descrições.",
+}
+
+
+@pytest.fixture
+def bilingual_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model that writes only the narrative, in the language it is told to."""
+
+    class ScriptedAdvisor:
+        enabled = True
+        model_name = "gemini-x"
+
+        def __init__(self, settings: Any, *, language: str = "en", **_options: Any) -> None:
+            self.narrative = NARRATIVES[language]
+
+        def synthesize(self, prompt: str) -> batch_anomaly_service.LLMBatchEvaluationSynthesis:
+            return batch_anomaly_service.LLMBatchEvaluationSynthesis(
+                batch_risk_score=10.0, summary_narrative=self.narrative, anomalies=[]
+            )
+
+    monkeypatch.setattr(batch_anomaly_service, "VertexAIBatchAdvisor", ScriptedAdvisor)
+
+
+@pytest.mark.usefixtures("bilingual_model", "upload_dir")
+@pytest.mark.parametrize("sync", [True, False], ids=["sync", "queued"])
+@pytest.mark.parametrize("asked", [None, "en", "pt-BR"])
+async def test_a_batch_is_written_in_the_language_asked_for(
+    asked: str | None, sync: bool, client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    headers = await standard_headers(client)
+    request = batch_request(sync=sync, **({} if asked is None else {"language": asked}))
+
+    created = await client.post(BATCHES_PATH, json=request, headers=headers)
+
+    assert created.status_code == (201 if sync else 202), created.text
+    batch_id = created.json()["id"]
+    body = (await client.get(batch_url(batch_id), headers=headers)).json()
+    language = asked or "en"
+    assert (body["status"], body["is_fallback"], body["language"], body["summary_narrative"]) == (
+        "COMPLETED",
+        False,
+        language,
+        NARRATIVES[language],
+    )
+    assert (await stored_batch(db_session, batch_id)).language == language
+
+
+async def test_a_batch_the_rules_wrote_says_it_is_english(client: httpx.AsyncClient) -> None:
+    created = await client.post(
+        BATCHES_PATH,
+        json=batch_request(language="pt-BR"),
+        headers=await standard_headers(client),
+    )
+
+    assert (created.json()["is_fallback"], created.json()["language"]) == (True, "en")
+
+
+@pytest.mark.usefixtures("bilingual_model", "cloud_tasks_oidc")
+async def test_a_payload_queued_by_the_previous_revision_is_english(
+    client: httpx.AsyncClient, upload_dir: Path, recording_dispatcher: RecordingBatchDispatcher
+) -> None:
+    headers = await standard_headers(client)
+    queued = await client.post(
+        BATCHES_PATH, json=batch_request(sync=False, language="pt-BR"), headers=headers
+    )
+    path = payload_path(upload_dir, queued.json()["id"])
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload.pop("language") == "pt-BR"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    await client.post(task_url(queued.json()["id"]), headers=OIDC_HEADERS)
+
+    body = (await client.get(batch_url(queued.json()["id"]), headers=headers)).json()
+    assert (body["status"], body["language"]) == ("COMPLETED", "en")
+
+
+async def test_an_unknown_batch_language_is_refused(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    response = await client.post(
+        BATCHES_PATH, json=batch_request(language="fr"), headers=await standard_headers(client)
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "VALIDATION_ERROR"
+    assert "language" in response.json()["detail"]
+    assert await batch_count(db_session) == 0

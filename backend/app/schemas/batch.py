@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.models.anomaly import AnomalySeverity
+from app.models.base import ProseLanguage
 from app.models.transaction_batch import (
     BatchEvaluationMode,
     BatchEvaluationStatus,
@@ -100,6 +101,7 @@ class TransactionItemInput(_RequestModel):
 class TransactionBatchCreateRequest(_RequestModel):
     batch_name: Annotated[str, _trimmed(1, 255), STORABLE]
     currency: str = Field(default="USD", min_length=3, max_length=8, pattern=r"^[A-Z]{3,8}$")
+    language: ProseLanguage = "en"
     sync: bool = True
     transactions: list[TransactionItemInput] = Field(
         min_length=1, max_length=MAX_BATCH_TRANSACTIONS
@@ -133,6 +135,7 @@ class TransactionBatchEvaluationSummaryResponse(_ResponseModel):
     is_fallback: bool
     model_name: str
     currency: str
+    language: ProseLanguage
     total_transactions: int
     total_monetary_volume: float
     total_anomalous_exposure: float

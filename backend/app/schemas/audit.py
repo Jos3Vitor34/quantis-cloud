@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.anomaly import AnomalySeverity, AnomalyType
 from app.models.audit_job import AuditFileFormat, AuditJobStatus
+from app.models.base import ProseLanguage
 
 ColumnInferredType = Literal["NUMERIC", "CATEGORICAL", "DATETIME", "BOOLEAN", "EMPTY"]
 BenfordStatus = Literal["CONFORMS", "VIOLATION", "INSUFFICIENT_SAMPLE_SIZE"]
@@ -143,6 +144,9 @@ class ExecutiveRemediationAction(_AuditModel):
 
 
 class ExecutiveReportResponse(_AuditModel):
+    # A report always says its language; one saved before there were two has none, and is English.
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
     job_id: uuid.UUID
     executive_summary: str
     total_calculated_financial_exposure: float
@@ -155,6 +159,7 @@ class ExecutiveReportResponse(_AuditModel):
     model_name: str
     is_fallback: bool
     generated_at: datetime
+    language: ProseLanguage = "en"
 
 
 class AuditExportSignedUrlResponse(_AuditModel):

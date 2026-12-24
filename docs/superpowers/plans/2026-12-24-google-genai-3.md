@@ -63,17 +63,17 @@ Written against 1.75, where it passes: it pins today's behaviour before anything
   `test_vertex_sdk.py` is what notices when the SDK changes client.
 - [x] Commit `docs: sync CLAUDE.md with google-genai 3`.
 
-## 4. [ ] Outside the test suite
+## 4. [x] Outside the test suite
 
 - [x] `docker build -t quantis-api .`. Inside the image, as its own user: `import httpx` fails, the
   API starts, and a call with a fake token gets 401 from Google, not a certificate error.
 - [x] Review of the whole branch, in the session: no subagents, by the user's choice.
-- [ ] **By the user**, because it uses their Google credentials:
+- [x] **By the user**, because it uses their Google credentials:
   `..\.venv\Scripts\python.exe scripts\vertex_smoke_test.py --project-id quantis-cloud-jvf`. Exit
   status 0 and "All checks passed for 3 batches". It makes 3 paid calls, 9 at most, which the daily
   ceiling does not count.
-- [ ] Pull request; the four required jobs and `load` pass. Merge only after the smoke test.
-- [ ] After the deployment: as a demo visitor, one report and one batch come back with
+- [x] Pull request; the four required jobs and `load` pass. Merge only after the smoke test.
+- [x] After the deployment: as a demo visitor, one report and one batch come back with
   `is_fallback=false`. They count towards the 15 attempts of the day.
 
 ## Review focus

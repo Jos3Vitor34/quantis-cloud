@@ -22,13 +22,14 @@ import itertools
 import math
 import operator
 import re
+import unicodedata
 import zipfile
 from array import array
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from typing import Any, get_args
+from typing import Any, Literal, get_args
 
 import numpy as np
 
@@ -79,6 +80,7 @@ STANDARD_Z_HIGH = 4.5
 
 SEVERITY_WEIGHT: dict[str, int] = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
 
+# Header tokens are compared without accents: `preco` also stands for `Preço`.
 # Header tokens that mark a column as an identifier for partial-duplicate detection.
 IDENTIFIER_TOKENS = frozenset(
     {
@@ -95,7 +97,6 @@ IDENTIFIER_TOKENS = frozenset(
         "num",
         "no",
         "sku",
-        "account",
         "email",
         "po",
         # Feature 005: voucher, check (cheque) and line-item numbers, and sequence counters.
@@ -103,8 +104,22 @@ IDENTIFIER_TOKENS = frozenset(
         "check",
         "seq",
         "line",
+        # Portuguese: number, invoice, order, document, payment slip and cheque.
+        "numero",
+        "nota",
+        "nf",
+        "nfe",
+        "fatura",
+        "pedido",
+        "documento",
+        "doc",
+        "boleto",
+        "cheque",
     }
 )
+# Header tokens of who or what an entry is about, rather than of the entry. A ledger repeats its
+# accounts, so these columns are a key only beside an identifier (specs/domain.md section 2.4).
+PARTY_TOKENS = frozenset({"account", "conta", "cpf", "cnpj", "codigo", "cod", "matricula"})
 # Header tokens that mark a date or period column: never an inferred key, never Benford-tested.
 TEMPORAL_TOKENS = frozenset(
     {
@@ -120,10 +135,43 @@ TEMPORAL_TOKENS = frozenset(
         "year",
         "month",
         "day",
+        # Portuguese
+        "data",
+        "hora",
+        "mes",
+        "ano",
+        "dia",
+        "periodo",
+        "vencimento",
+        "emissao",
+        "competencia",
+    }
+)
+# A column named with one of these is in reais unless its header names another currency.
+PORTUGUESE_MONETARY_TOKENS = frozenset(
+    {
+        "valor",
+        "montante",
+        "preco",
+        "custo",
+        "saldo",
+        "pagamento",
+        "receita",
+        "despesa",
+        "debito",
+        "credito",
+        "liquido",
+        "bruto",
+        "tarifa",
+        "imposto",
+        "desconto",
+        "juros",
+        "multa",
+        "reais",
     }
 )
 # Header tokens of a money column (the executive report's exposure column, Feature 003).
-MONETARY_TOKENS = frozenset(
+MONETARY_TOKENS = PORTUGUESE_MONETARY_TOKENS | frozenset(
     {
         "amount",
         "total",
@@ -166,6 +214,24 @@ MONETARY_EXCLUSION_TOKENS = frozenset(
         "year",
         "month",
         "day",
+        # Portuguese: identifiers and dates, cost centers, quantities, rates and percentages.
+        "codigo",
+        "cod",
+        "numero",
+        "data",
+        "hora",
+        "mes",
+        "ano",
+        "dia",
+        "periodo",
+        "cpf",
+        "cnpj",
+        "centro",
+        "quantidade",
+        "qtd",
+        "taxa",
+        "percentual",
+        "aliquota",
     }
 )
 # Column types that are never inferred partial-duplicate keys.
@@ -243,11 +309,32 @@ NO_VISIBLE_SHEET_MESSAGE = "The workbook has no visible worksheet with data."
 
 _FORMULA_EXPECTATION = "Plain value (no leading =, +, - or @)"
 _BINARY_CONTROL_BYTES = re.compile(rb"[\x00-\x08\x0e-\x1f]")
-_NUMBER = re.compile(
-    r"(?P<sign>[+-])?\s*[$€£¥]?"
-    r"(?P<digits>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)"
-    r"(?P<exponent>[eE][+-]?\d+)?(?P<percent>%)?"
-)
+# What stands before the decimals: a point (`1,234.56`) or a comma (`1.234,56`).
+DecimalMark = Literal[".", ","]
+_CURRENCY = r"(?:R\$|[$€£¥])"
+
+
+def _number_pattern(mark: DecimalMark) -> re.Pattern[str]:
+    """Numbers with `mark` before the decimals and the other mark between the thousands.
+
+    A thousands group never starts with zero, so `0,123` can only have a decimal comma. The sign
+    stands before or after the currency symbol, never both. No two `\\s*` may touch: a cell full of
+    spaces would take quadratic time.
+    """
+    decimal, thousands = re.escape(mark), "," if mark == "." else r"\."
+    return re.compile(
+        rf"(?:(?P<sign>[+-])?\s*(?:{_CURRENCY}\s*)?|{_CURRENCY}\s*(?P<late_sign>[+-])\s*)"
+        rf"(?P<digits>(?:[1-9]\d{{0,2}}(?:{thousands}\d{{3}})+|\d+)(?:{decimal}\d*)?|{decimal}\d+)"
+        r"(?P<exponent>[eE][+-]?\d+)?(?P<percent>%)?"
+    )
+
+
+_NUMBERS: dict[DecimalMark, re.Pattern[str]] = {
+    ".": _number_pattern("."),
+    ",": _number_pattern(","),
+}
+# An accounting zero: `R$ -`.
+_CURRENCY_ZERO = re.compile(rf"{_CURRENCY}\s*-")
 _PARENTHESIZED = re.compile(r"\((?P<inner>[^()]*)\)")
 _LEDGER_ZERO = frozenset({"-", "+"})
 _BOOLEAN_TEXT = {"true": True, "false": False}
@@ -642,34 +729,68 @@ def _load_xlsx(
 # --- Cell interpretation -----------------------------------------------------------------------
 
 
-def _parse_number(text: str) -> float | None:
-    """Ledger number text: signs, currency, thousands commas, (parentheses), %, '-' as zero."""
+def _parse_number(text: str, mark: DecimalMark = ".") -> float | None:
+    """Ledger number text: signs, currency, thousands, (parentheses), %, `-` and `R$ -` as zero."""
     text = text.strip()
-    if text in _LEDGER_ZERO:
+    if text in _LEDGER_ZERO or _CURRENCY_ZERO.fullmatch(text):
         return 0.0
     negate = False
     if parenthesized := _PARENTHESIZED.fullmatch(text):
         text, negate = parenthesized["inner"].strip(), True
-    match = _NUMBER.fullmatch(text)
-    if match is None or (negate and match["sign"]):
+    match = _NUMBERS[mark].fullmatch(text)
+    if match is None:
         return None
-    value = float(match["digits"].replace(",", "") + (match["exponent"] or ""))
+    sign = match["sign"] or match["late_sign"]
+    if negate and sign:
+        return None
+    digits = match["digits"].replace("," if mark == "." else ".", "").replace(mark, ".")
+    value = float(digits + (match["exponent"] or ""))
     if match["percent"]:
         value /= 100
-    if (match["sign"] == "-") != negate:
+    if (sign == "-") != negate:
         value = -value
     return value if math.isfinite(value) else None
 
 
-def _to_number(cell: object) -> float | None:
+def _to_number(cell: object, mark: DecimalMark = ".") -> float | None:
     if isinstance(cell, bool):
         return None
     if isinstance(cell, int | float):
         value = float(cell)
         return value if math.isfinite(value) else None
     if isinstance(cell, str):
-        return _parse_number(cell)
+        return _parse_number(cell, mark)
     return None
+
+
+def _fitting_marks(cells: Iterable[object]) -> tuple[DecimalMark, ...]:
+    """The decimal marks every value of a column can be read with; none when it is not numeric.
+
+    Reading stops at the first value that fits neither. Missing and formula cells say nothing.
+    """
+    marks: tuple[DecimalMark, ...] = (".", ",")
+    for cell in cells:
+        if cell is None or type(cell) in (int, float):  # a number has no format to guess
+            continue
+        fitting = tuple(mark for mark in marks if _to_number(cell, mark) is not None)
+        if fitting:
+            marks = fitting
+        elif not (_is_missing(cell) or _is_formula(cell)):
+            return ()
+    return marks
+
+
+def _decimal_marks(table: _Table) -> list[DecimalMark]:
+    """The decimal mark of each column (specs/domain.md section 2.3).
+
+    A column that can be read both ways (`1.500`) follows the rest of the file: a comma when some
+    column fits only the comma and none only the point. Otherwise it is read with the point.
+    """
+    fits = [
+        _fitting_marks(row[index] for row in table.rows) for index in range(len(table.raw_headers))
+    ]
+    either: DecimalMark = "," if (",",) in fits and (".",) not in fits else "."
+    return [marks[0] if len(marks) == 1 else either for marks in fits]
 
 
 def _is_boolean(cell: object) -> bool:
@@ -758,13 +879,24 @@ class _Column:
     numeric_rows: np.ndarray[Any, np.dtype[np.int64]]
 
 
-def _infer_type(values: list[object], non_null_count: int) -> ColumnInferredType:
+def _numbers(values: list[object], mark: DecimalMark) -> list[float] | None:
+    """The values as numbers, or None as soon as one is not a number."""
+    numbers: list[float] = []
+    for cell in values:
+        number = _to_number(cell, mark)
+        if number is None:
+            return None
+        numbers.append(number)
+    return numbers
+
+
+def _infer_type(values: list[object], non_null_count: int, *, numeric: bool) -> ColumnInferredType:
     """`values` are the non-missing cells that are not formulas."""
     if non_null_count == 0:
         return "EMPTY"
     if not values:  # only formula cells, which are text
         return "CATEGORICAL"
-    if all(_to_number(cell) is not None for cell in values):
+    if numeric:
         return "NUMERIC"
     if all(_is_boolean(cell) for cell in values):
         return "BOOLEAN"
@@ -774,7 +906,11 @@ def _infer_type(values: list[object], non_null_count: int) -> ColumnInferredType
 
 
 def _build_column(
-    table: _Table, normalized_rows: list[tuple[object, ...]], index: int, name: str
+    table: _Table,
+    normalized_rows: list[tuple[object, ...]],
+    index: int,
+    name: str,
+    mark: DecimalMark,
 ) -> _Column:
     """Formula-first: formula cells are excluded before typing and numeric coercion."""
     values: list[object] = []
@@ -792,11 +928,10 @@ def _build_column(
         else:
             values.append(cell)
             value_rows.append(position)
-    inferred = _infer_type(values, len(values) + formulas)
+    numbers = _numbers(values, mark)
+    inferred = _infer_type(values, len(values) + formulas, numeric=numbers is not None)
     if inferred == "NUMERIC":
-        numeric_values = np.fromiter(
-            (_to_number(cell) for cell in values), dtype=np.float64, count=len(values)
-        )
+        numeric_values = np.array(numbers, dtype=np.float64)
         numeric_rows = np.array(value_rows, dtype=np.int64)
     else:
         numeric_values, numeric_rows = np.empty(0), np.empty(0, dtype=np.int64)
@@ -948,7 +1083,7 @@ def _benford_ineligible(column: _Column, sample: np.ndarray[Any, np.dtype[np.flo
     if sample.size < BENFORD_MIN_SAMPLE_SIZE:
         return True
     if not _is_monetary_header(column.name) and _header_tokens(column.name) & (
-        IDENTIFIER_TOKENS | TEMPORAL_TOKENS
+        IDENTIFIER_TOKENS | PARTY_TOKENS | TEMPORAL_TOKENS
     ):
         return True
     return _is_arithmetic_sequence(sample)
@@ -1147,7 +1282,9 @@ def _exact_duplicates(
 
 
 def _header_tokens(name: str) -> set[str]:
-    return {token.lower() for token in _HEADER_TOKEN.findall(name)}
+    """The words of a header, in lower case and without accents."""
+    letters = (c for c in unicodedata.normalize("NFKD", name) if not unicodedata.combining(c))
+    return {token.lower() for token in _HEADER_TOKEN.findall("".join(letters))}
 
 
 def _is_monetary_header(name: str) -> bool:
@@ -1158,7 +1295,8 @@ def _is_monetary_header(name: str) -> bool:
 def _resolve_key_columns(requested: list[str] | None, columns: list[_Column]) -> list[str]:
     """Caller names (sanitized, then raw header text) first; otherwise inferred key columns.
 
-    There is no further fallback: without identifier-named columns no key is used.
+    There is no further fallback: without identifier-named columns no key is used. Inferred
+    columns that all name a party (`conta`, `account_id`) are no key either.
     """
     names = [column.name for column in columns]
     by_raw: dict[str, str] = {}
@@ -1171,7 +1309,10 @@ def _resolve_key_columns(requested: list[str] | None, columns: list[_Column]) ->
             chosen.append(match)
     if chosen:
         return chosen
-    return [column.name for column in columns if _is_inferred_key(column)]
+    inferred = [column.name for column in columns if _is_inferred_key(column)]
+    if all(_header_tokens(name) & PARTY_TOKENS for name in inferred):
+        return []
+    return inferred
 
 
 def _is_inferred_key(column: _Column) -> bool:
@@ -1182,7 +1323,7 @@ def _is_inferred_key(column: _Column) -> bool:
     """
     tokens = _header_tokens(column.name)
     return (
-        bool(tokens & IDENTIFIER_TOKENS)
+        bool(tokens & (IDENTIFIER_TOKENS | PARTY_TOKENS))
         and not tokens & TEMPORAL_TOKENS
         and column.inferred_type not in NON_KEY_TYPES
         and not _holds_fractions(column)
@@ -1274,7 +1415,8 @@ def audit_spreadsheet(
     trimmed: dict[str, str] = {}
     normalized_rows = [tuple(_normalized(cell, trimmed) for cell in row) for row in table.rows]
     columns = [
-        _build_column(table, normalized_rows, index, name) for index, name in enumerate(headers)
+        _build_column(table, normalized_rows, index, name, mark)
+        for index, (name, mark) in enumerate(zip(headers, _decimal_marks(table), strict=True))
     ]
     numeric = [column for column in columns if column.inferred_type == "NUMERIC"]
 

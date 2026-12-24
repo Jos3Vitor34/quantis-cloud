@@ -239,6 +239,18 @@ def test_batch_request_trims_the_batch_name() -> None:
     assert request.batch_name == "Q4 wires"
 
 
+def test_batch_request_is_english_unless_it_asks_for_portuguese() -> None:
+    assert TransactionBatchCreateRequest.model_validate(_request()).language == "en"
+    portuguese = TransactionBatchCreateRequest.model_validate(_request(language="pt-BR"))
+    assert portuguese.language == "pt-BR"
+
+
+@pytest.mark.parametrize("language", ["fr", "pt", "PT-BR", "", None])
+def test_batch_request_rejects_an_unknown_language(language: str | None) -> None:
+    with pytest.raises(ValidationError, match="language"):
+        TransactionBatchCreateRequest.model_validate(_request(language=language))
+
+
 @pytest.mark.parametrize("currency", ["EUR", "GBP", "BRL", "USDT", "ABCDEFGH"])
 def test_batch_request_accepts_uppercase_currency_codes(currency: str) -> None:
     assert (
@@ -331,6 +343,7 @@ def _batch(**overrides: Any) -> TransactionBatchEvaluation:
         "is_fallback": True,
         "model_name": "deterministic-fallback-v1",
         "currency": "USD",
+        "language": "en",
         "total_transactions": 6,
         "total_monetary_volume": 171805.0,
         "total_anomalous_exposure": 170000.0,
