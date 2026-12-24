@@ -58,6 +58,14 @@ def test_a_clean_run_passes_without_a_warning(limits: Limits) -> None:
         ("Upload or queued batch accepted", "steady", "accept_ms", "p(95)", 500, 2_500),
         ("Cached executive report", "steady", "report_cached_ms", "p(95)", 150, 750),
         ("Job status during the 100,000-row audit", "heavy", "poll_ms", "p(95)", 200, 1_000),
+        (
+            "Job status during the 100,000-row export",
+            "heavy",
+            "poll_export_ms",
+            "p(95)",
+            200,
+            1_000,
+        ),
         ("100,000-row audit", "heavy", "audit_ms", "max", 45_000, 135_000),
         ("100,000-row export", "heavy", "export_ms", "max", 30_000, 90_000),
     ],
@@ -209,7 +217,9 @@ def test_the_report_shows_the_numbers_the_expected_429s_and_the_memory(limits: L
 
 
 def test_a_measure_without_a_ceiling_is_shown_and_never_judged(limits: Limits) -> None:
-    # Polling during the export stalls for seconds at times, and no spec sets a time for it.
+    for measure in limits["measures"]:
+        if measure["metric"] == "poll_export_ms":
+            del measure["target_ms"], measure["ceiling_ms"]
     run = clean_run(limits)
     edited(run, "heavy", "poll_export_ms", **{"p(95)": 9_000, "max": 9_500})
     slow = judge(limits, run, HEALTHY)
@@ -221,11 +231,11 @@ def test_a_measure_without_a_ceiling_is_shown_and_never_judged(limits: Limits) -
 
     assert (slow.failures, slow.warnings) == ([], [])
     assert (
-        "| Job status during the 100,000-row export | heavy | 100 | 9,000 | 100 | 9,500 | 1 "
+        "| Job status during the 100,000-row export | heavy | 100 | 9,000 | 100 | 9,500 | 30 "
         "| - | - | shown |" in text
     )
     assert absent.failures == [
-        "Job status during the 100,000-row export (heavy): only 0 samples, at least 1 are needed"
+        "Job status during the 100,000-row export (heavy): only 0 samples, at least 30 are needed"
     ]
 
 
@@ -255,6 +265,7 @@ def test_the_ceilings_are_the_agreed_multiples_of_the_targets(limits: Limits) ->
         ("steady", "accept_ms"): 5,
         ("steady", "report_cached_ms"): 5,
         ("heavy", "poll_ms"): 5,
+        ("heavy", "poll_export_ms"): 5,
         ("heavy", "audit_ms"): 3,
         ("heavy", "export_ms"): 3,
     }
