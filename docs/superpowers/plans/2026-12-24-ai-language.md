@@ -73,7 +73,7 @@ payload queued by the previous revision has none); `evaluate_batch(..., language
 - [x] **Green**; the whole-API parity tests pass. Commit
   `feat(ai): write batch narratives in the reader's language`.
 
-## 5. [ ] The interface
+## 5. [x] The interface
 
 - [x] **Red**, `auditApi.test.ts`, `batchApi.test.ts`: `?language=pt-BR` with and without `force`; the
   field in the batch request.
@@ -86,14 +86,14 @@ payload queued by the previous revision has none); `evaluate_batch(..., language
   page; a Portuguese one on the English page has `lang="pt-BR"`; a translated text has none.
 - [x] **Green**: the load key and the regenerations of the panel are per job and language. Commit
   `feat(web): ask for AI text in the language of the page`.
-- [ ] `npm run lint`, `npx tsc --noEmit`, `npx vitest run`, and the e2e flow against the built image.
+- [x] `npm run lint`, `npx tsc --noEmit`, `npx vitest run`, and the e2e flow against the built image.
 
 ## 6. [ ] Outside the test suite
 
 - [x] `scripts/vertex_smoke_test.py`: `--language`, and one executive report besides the three batches.
 - [x] Both READMEs, and `CLAUDE.md`: §6 one row; §7 the rule of one report per language; §8 the backlog
   item goes, and one gotcha: a new pattern of the guard is needed in both tables.
-- [ ] All the gates of `CLAUDE.md` §5. Review of the whole branch, in the session.
+- [x] All the gates of `CLAUDE.md` §5. Review of the whole branch, in the session.
 - [ ] **By the user**, with their Google credentials: the smoke test with `--language pt-BR` and with
   `en`. All of it passes with no fallback, and the output says the tokens and the seconds. A refused
   figure is a missing pattern: a test first, then the table.

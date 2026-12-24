@@ -92,7 +92,7 @@ when all of them are party columns; keys the caller names are never dropped. `_C
 
 - [x] `README.md` and `README.pt-BR.md`: out of the roadmap, into what an audit reads. `CLAUDE.md`: §6
   one row; §8 the backlog item goes; one gotcha: read a cell with the mark of its column.
-- [ ] All the backend gates of `CLAUDE.md` §5, then the load run: 0 ceilings passed.
+- [x] All the backend gates of `CLAUDE.md` §5, then the load run: 0 ceilings passed.
 - [ ] After the deployment: upload the Brazilian ledger as a demo visitor, 12 findings.
 
 ## Review focus
