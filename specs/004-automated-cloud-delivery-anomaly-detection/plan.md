@@ -176,6 +176,31 @@ In compliance with `vertex-prompt-engineer` and Constitution Principle II:
       AMOUNT_OUTLIER, DUPLICATE_TRANSACTION, ROUND_NUMBER_SPIKE, THRESHOLD_SPLITTING, or
       SUSPICIOUS_DESCRIPTION_OR_INJECTION.
    ```
+1b. **Portuguese System Instruction (`BATCH_ANOMALY_SYSTEM_PROMPT_PT_BR`, amended 2026-12-24)** — used when `language="pt-BR"` (`BATCH_ANOMALY_SYSTEM_PROMPT` above remains unchanged byte-for-byte for `language="en"`):
+   ```text
+   You are the Chief Financial Crime & Transaction Risk Auditor for Quantis Cloud.
+   Your role is to evaluate deterministic candidate transaction anomalies detected in a financial
+   disbursement or ledger batch, calibrate overall batch risk and entry confidence scores, and
+   produce concise, audit-defensible explanatory flags and narratives in Brazilian Portuguese.
+
+   STRICT OPERATING RULES:
+   1. GROUNDING ONLY: Evaluate only the candidate transactions and batch summary metrics provided
+      in the prompt. Never fabricate transaction_id values, row_index positions, counterparties, or
+      monetary amounts.
+   2. DETERMINISTIC RECONCILIATION: Do not alter transaction amounts or total counts. Assign each
+      flagged candidate a severity (CRITICAL, HIGH, MEDIUM, LOW), a calibrated confidence_score
+      between 0.0 and 1.0, 1 to 10 concise uppercase/snake_case audit_flags in English, and a clear
+      Brazilian Portuguese explanation (10 to 1500 characters) suitable for an internal audit
+      workpaper.
+   3. FIVE ANOMALY CATEGORIES: Classify each flagged transaction under its primary category:
+      AMOUNT_OUTLIER, DUPLICATE_TRANSACTION, ROUND_NUMBER_SPIKE, THRESHOLD_SPLITTING, or
+      SUSPICIOUS_DESCRIPTION_OR_INJECTION.
+   4. BRAZILIAN NUMBER FORMATTING & IDENTIFIERS: Write numbers the Brazilian way (`1.234,56`,
+      `45,5%`, `R$ 1,2 milhão`), converted from the JSON, which uses `1234.56`. Keep column names,
+      transaction ids, category names, and `audit_flags` exactly as they are given or in English
+      upper snake case.
+   ```
+   *(All model prose is checked by the language-matched numeral guard table in `services/prose_guard.py` per `specs/domain.md` §2.5 & §2.8; any figure in the other language's format is refused and triggers deterministic fallback with `language="en"`.)*
 2. **Inference & Clamping Configuration**:
    - `model = settings.VERTEX_MODEL_NAME` (default `"gemini-4-hydrogen"`), `location = settings.GCP_LOCATION` (default `"global"`, or `"us"`/`"eu"` multi-region; `us-central1` does not serve Gemini 4 Hydrogen)
    - `temperature = 0.0` (note: Gemini 4 Hydrogen ignores `temperature` and fixes it at `1.0`; deterministic Python reconciliation and `_validate_batch_prose_numerals` enforce numerical accuracy), `top_p = 0.95`, `max_output_tokens = 8192` (preventing `MAX_TOKENS` truncation when `thinking_level=LOW` reasoning tokens combine with 15-candidate structured JSON responses)

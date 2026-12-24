@@ -104,7 +104,7 @@ As an internal auditor or risk officer reviewing batches of financial transactio
   2. Identified anomalous entries linked by transaction identifier and row index,
   3. Standardized severity level (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) for each flagged entry,
   4. Quantitative confidence score (`0.0` to `1.0`) for each flagged entry, and
-  5. Explanatory audit flags detailing the specific risk indicators and audit rationale in plain English.
+  5. Explanatory audit flags (English `UPPER_SNAKE_CASE` codes) and narrative/explanations detailing the specific risk indicators and audit rationale in the batch's requested `language` (`en` default, or `pt-BR`, with deterministic fallbacks always persisted in `en` and localized client-side when the UI is in `pt-BR`, amended 2026-12-24).
 - **FR-010 (Deterministic Reconciliation of Financial Metrics & Score Bounds)**: All quantitative totals, monetary exposures, anomaly counts, batch risk scores (`0.0`–`100.0`), and entry confidence scores (`0.0`–`1.0`) reported in the structured response MUST be deterministically clamped and reconciled against the underlying transaction batch data and deterministic baseline rules so that fabricated, out-of-bounds, or mismatched numbers can never be persisted or returned to the user.
 - **FR-011 (Bounded Retry & Graceful Degradation Fallback)**: When intelligent anomaly detection evaluation is delayed, rate-limited, or temporarily unavailable, the system MUST execute bounded retries with exponential backoff (up to 3 attempts) and, if still unavailable, gracefully degrade to a deterministic rule-based anomaly evaluation (explicitly flagged as a fallback response) so that the user always receives a valid, actionable structured result.
 
