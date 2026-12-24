@@ -21,7 +21,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
 from app.models.anomaly import AnomalySeverity, AnomalyType
-from app.models.audit_job import AuditFileFormat
+from app.models.audit_job import AuditFileFormat, AuditRowIndexBasis
 from app.services import excel_exporter, statistical_engine
 from app.services.excel_exporter import (
     COMMENT_AUTHOR,
@@ -355,6 +355,62 @@ def test_the_highest_severity_wins_on_a_cell_hit_more_than_once() -> None:
     sheet = workbook_of(SMALL_CSV, dataclasses.replace(context, findings=findings))[DATA_SHEET]
 
     assert (fill_of(sheet["B3"]), border_of(sheet["B3"])) == FILLS["HIGH"]
+
+
+def spaced_csv() -> bytes:
+    """Header on row 2 and data on rows 3, 6 and 7, as a spreadsheet numbers them."""
+    return b"\nvendor,amount,memo\nAcme,100.00,ok\n\n\nBeta,250.00,ok\nGamma,300.00,ok\n"
+
+
+def spaced_xlsx() -> bytes:
+    """The same sheet. Its file has no `<row>` at all for the rows left blank."""
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    grid = {
+        2: ("vendor", "amount", "memo"),
+        3: ("Acme", 100.0, "ok"),
+        6: ("Beta", 250.0, "ok"),
+        7: ("Gamma", 300.0, "ok"),
+    }
+    for number, values in grid.items():
+        for column, value in enumerate(values, start=1):
+            sheet.cell(row=number, column=column, value=value)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(("basis", "beta", "gamma"), [("DATA_ROW", 2, 3), ("PHYSICAL", 6, 7)])
+@pytest.mark.parametrize(
+    ("content", "file_format"),
+    [(spaced_csv(), "CSV"), (spaced_xlsx(), "XLSX")],
+    ids=["csv", "xlsx"],
+)
+def test_findings_are_placed_by_the_row_numbering_of_their_job(
+    content: bytes, file_format: AuditFileFormat, basis: AuditRowIndexBasis, beta: int, gamma: int
+) -> None:
+    # The grid leaves the blank rows out: Acme, Beta and Gamma are on its rows 2, 3 and 4.
+    context = dataclasses.replace(
+        export_context(content, file_format),
+        row_index_basis=basis,
+        findings=[
+            finding("OUTLIER_IQR", "HIGH", beta, "amount"),
+            finding("DUPLICATE_EXACT", "MEDIUM", gamma, None),
+        ],
+    )
+
+    sheet = workbook_of(content, context)[DATA_SHEET]
+
+    assert [cell.value for cell in sheet["A"]] == ["vendor", "Acme", "Beta", "Gamma"]
+    highlighted = {
+        cell.coordinate: fill_of(cell)
+        for row in sheet.iter_rows(min_row=2)
+        for cell in row
+        if cell.fill.fill_type is not None
+    }
+    medium = FILLS["MEDIUM"][0]
+    assert highlighted == {"B3": FILLS["HIGH"][0], "A4": medium, "B4": medium, "C4": medium}
 
 
 def test_a_cell_finding_above_a_row_finding_keeps_its_own_severity() -> None:

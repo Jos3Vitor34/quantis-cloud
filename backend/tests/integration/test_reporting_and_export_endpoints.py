@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_audit_task_dispatcher, get_upload_storage
 from app.core.config import get_settings
 from app.core.security import create_access_token, decode_access_token
-from app.models import AuditJob, User
+from app.models import Anomaly, AuditJob, User
 from app.models.audit_job import AuditJobStatus
 from app.schemas.audit import AuditMetadataSummary, ExecutiveReportResponse
 from app.services import (
@@ -929,6 +929,29 @@ async def test_a_csv_audit_exports_and_caches_the_highlighted_workbook(
     key = f"{job_id}.export.xlsx"
     assert (await stored_job(db_session, job_id)).export_storage_key == key
     assert (upload_dir / key).is_file()
+
+
+@pytest.mark.parametrize(("basis", "row_index"), [("DATA_ROW", 2), ("PHYSICAL", 5)])
+async def test_an_export_highlights_a_job_of_either_row_numbering(
+    client: httpx.AsyncClient, db_session: AsyncSession, basis: str, row_index: int
+) -> None:
+    # The second data row, without its amount, is row 5 of the file and row 3 of the export.
+    content = b"\nid,vendor,amount\nA,Acme,1\n\nB,Beta,\nC,Gamma,3\n"
+    token = await standard_token(client)
+    job_id = await upload(client, token, content)
+    await db_session.execute(
+        update(AuditJob).where(AuditJob.id == uuid.UUID(job_id)).values(row_index_basis=basis)
+    )
+    await db_session.execute(
+        update(Anomaly)
+        .where(Anomaly.audit_job_id == uuid.UUID(job_id), Anomaly.column_name == "amount")
+        .values(row_index=row_index)
+    )
+    await db_session.commit()
+
+    sheet = (await exported(client, token, job_id))["Highlighted Audited Data"]
+
+    assert [cell.coordinate for row in sheet["A2:C4"] for cell in row if cell.comment] == ["C3"]
 
 
 async def test_an_xlsx_audit_exports_the_highlighted_workbook(client: httpx.AsyncClient) -> None:
