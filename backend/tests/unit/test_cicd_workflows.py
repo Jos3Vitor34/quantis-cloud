@@ -635,21 +635,23 @@ def test_openpyxl_stays_on_the_minor_whose_internals_the_workbook_guard_override
 
 
 def test_google_genai_stays_on_the_major_whose_timeouts_the_advisors_retry() -> None:
-    # google-genai 3 raises httpx2 errors, which `_is_transient` does not know: a client timeout
-    # would lose its retry while every test stays green. The upgrade needs its own change.
+    # A major may change the SDK's HTTP client, and so the timeouts `_is_transient` has to know, as
+    # 3.0 did with httpx2. test_vertex_sdk.py would notice; the upgrade still needs its own change.
     pyproject = tomllib.loads(
         (REPO_ROOT / "backend" / "pyproject.toml").read_text(encoding="utf-8")
     )
-    (requirement,) = [
-        dependency
+    requirements = {
+        re.split(r"[\[<>=!~;\s]", dependency, maxsplit=1)[0]: dependency
         for dependency in pyproject["project"]["dependencies"]
-        if dependency.startswith("google-genai")
-    ]
+    }
 
-    assert requirement == "google-genai>=1.0.0,<2"
-    assert {"dependency-name": "google-genai", "versions": [">=2"]} in _dependabot_ignores(
+    assert requirements["google-genai"] == "google-genai>=3.12,<4"
+    assert {"dependency-name": "google-genai", "versions": [">=4"]} in _dependabot_ignores(
         "uv", "/backend"
     )
+    # The service imports the SDK's client for its timeouts; only the tests still use httpx.
+    assert requirements["httpx2"] == "httpx2>=2.0,<3"
+    assert "httpx" not in requirements
 
 
 def test_dependabot_leaves_planned_frontend_majors_to_a_manual_upgrade() -> None:

@@ -19,9 +19,9 @@ updates:
       # `services/workbook_guard.py` overrides private parts of openpyxl's worksheet reader.
       - dependency-name: "openpyxl"
         versions: [">=3.2"]
-      # 3.0 raises httpx2 errors, which the advisors' retry does not know yet: a planned upgrade.
+      # A major may change the SDK's HTTP client, whose timeouts the advisors' retry has to know.
       - dependency-name: "google-genai"
-        versions: [">=2"]
+        versions: [">=4"]
 
   - package-ecosystem: "npm"
     directory: "/frontend"

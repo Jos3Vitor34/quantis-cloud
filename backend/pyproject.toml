@@ -17,7 +17,6 @@ dependencies = [
     "alembic>=1.20,<2",
     "pwdlib[argon2]>=0.3",
     "pyjwt>=2.15,<3",
-    "httpx>=0.28,<1",
     "uvicorn[standard]>=0.54",
     # Feature 002: multipart uploads and the deterministic spreadsheet audit engine.
     "python-multipart>=0.0.22",
@@ -26,8 +25,9 @@ dependencies = [
     # minor is a reviewed upgrade.
     "openpyxl>=3.1.5,<3.2",
     # Features 003-004: Vertex AI (reports and batches, through google-genai alone), GCS exports
-    # and Cloud Tasks dispatch.
-    "google-genai>=1.0.0,<2",
+    # and Cloud Tasks dispatch. httpx2 is google-genai's HTTP client: the advisors retry its timeouts.
+    "google-genai>=3.12,<4",
+    "httpx2>=2.0,<3",
     "google-cloud-storage>=2.18.0,<4",
     "google-cloud-tasks>=2.16.0,<3",
     "google-auth>=2.35.0,<3",
@@ -39,6 +39,8 @@ dev = [
     "pytest-asyncio>=1.4,<2",
     # Coverage for the CI gate (`pytest --cov=app`).
     "pytest-cov>=6.0,<7",
+    # The tests call the app through its ASGI transport.
+    "httpx>=0.28,<1",
     # Keep in lockstep with the ruff rev in .pre-commit-config.yaml.
     "ruff==0.17.8",
     "mypy>=2.4,<3",
