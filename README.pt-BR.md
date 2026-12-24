@@ -45,6 +45,8 @@ O razão pode vir em qualquer um dos dois formatos de número, `1.234,56` ou `1,
 
 Se o modelo estiver desligado, demorar ou citar um valor que o motor não calculou, o usuário recebe um relatório escrito pelo motor de regras. A tela sempre informa quem escreveu.
 
+Os dois textos saem no idioma da página, português ou inglês. A exportação em Excel é em inglês.
+
 ## Telas
 
 A demonstração abre duas planilhas já auditadas e dois lotes de pagamentos. Para testar um envio, use o [`demo_ledger_anomalies.csv`](sample_data/demo_ledger_anomalies.csv), e não envie dados financeiros reais ([política de segurança](SECURITY.md)). A demonstração está disponível em português e inglês, nos temas claro e escuro. Depois de um longo período ociosa, o primeiro clique pode levar alguns segundos, porque a API escala a zero.
@@ -244,7 +246,6 @@ docker build -t quantis-api . && python -m scripts.load_test --image quantis-api
 ## Roadmap
 
 - **Lei de Benford nos dois primeiros dígitos**, para apontar valores logo abaixo de um limite de aprovação (4.600 a 4.999), e não só "4 demais".
-- **Relatórios no idioma de quem lê.** O texto escrito pelo Gemini sai em inglês mesmo com a interface em português.
 
 ## API e repositório
 

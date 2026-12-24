@@ -45,6 +45,8 @@ A ledger can come in either number format, `1,234.56` or `1.234,56`, with column
 
 If the model is off, slow, or states a figure that the engine did not compute, the user gets a report written by the rules engine instead. The screen always says which one wrote it.
 
+Both texts come in the language of the page, English or Portuguese. The Excel export is in English.
+
 ## Screens
 
 The demo opens two audited spreadsheets and two payment batches. To try an upload, use [`demo_ledger_anomalies.csv`](sample_data/demo_ledger_anomalies.csv), and please do not send real financial data ([security policy](SECURITY.md)). The demo is available in English and Portuguese, in light and dark themes. After a long idle period the first click can take a few seconds, because the API scales to zero.
@@ -244,7 +246,6 @@ docker build -t quantis-api . && python -m scripts.load_test --image quantis-api
 ## Roadmap
 
 - **Benford's Law on the first two digits**, to point at amounts just under an approval limit (4,600 to 4,999) and not only at "too many 4s".
-- **Reports in the reader's language.** Text written by Gemini is in English even when the interface is in Portuguese.
 
 ## API and repository
 

@@ -14,82 +14,84 @@ model text reaches a reader only after the guard of its own language; UI copy on
 Tasks 2 to 6 wait for them. Then, from `backend/`: `python -m scripts.sync_openapi_docs`. The parity
 tests fail until task 4: that is the Red of the contract.
 
-## 1. [ ] The guard, one table per language: `services/prose_guard.py` (new)
+## 1. [x] The guard, one table per language: `services/prose_guard.py` (new)
 
 The patterns and `_prose_figures` leave `executive_report_service.py`, which both services import from
 today, in a commit that changes no behaviour (`refactor(ai): move the numeral guard to its own module`).
 
-Interfaces: `ProseLanguage = Literal["en", "pt-BR"]` in `schemas/text.py`;
+Interfaces: `ProseLanguage = Literal["en", "pt-BR"]` in `models/base.py` (the models need it, and they
+do not import the schemas);
 `prose_figures(text: str, language: ProseLanguage) -> list[ProseFigure]`.
 
-- [ ] **Red**, `test_prose_guard.py`: the sentences of the design's table and their values: `143.000` →
+- [x] **Red**, `test_prose_guard.py`: the sentences of the design's table and their values: `143.000` →
   143,000; `R$ 45 mil` → 45,000; `R$ 1,2 milhão` and `R$ 1,2 mi` → 1,200,000; `R$ 3 bilhões`; `45,5%` →
   45.5; `linhas 50 a 100` → 50 and 100. No figure: `em 180 dias`, `em até 15 minutos`, `45 a
   180 dias`, `15 a 30 min`, `5 a 15 dias`, `24 h`, `exercício de 2026`, `exercício fiscal de 2026`,
   `ano-calendário 2026`, `AF 2026`, `Nível 2B`, `Camada 2B`, `31/12/2026`, `INV-20419`. Still read:
   `777 a 180 dias`, `R$ 45 a 180 dias`, `linhas 45 a 180`, `45/13/2026`. Refused: `US$ 1,245.80` in Portuguese, `1.245,80` in English.
-- [ ] **Red**: `143,000` in Portuguese prose is 143, so it is refused when the audit says 143,000.
-- [ ] **Green**. Mutation check: with the English table used for `pt-BR`, the tests fail. Commits
+- [x] **Red**: `143,000` in Portuguese prose is 143, so it is refused when the audit says 143,000.
+- [x] **Green**. Mutation check: with the English table used for `pt-BR`, the tests fail. Commits
   `test(ai): …`, `feat(ai): check the figures of Portuguese prose`.
 
-## 2. [ ] Migration `0008_ai_language` and the models
+## 2. [x] Migration `0008_ai_language` and the models
 
-- [ ] **Red**: `test_audit_models.py`, `test_models.py`: both columns, the default and the CHECK.
+- [x] **Red**: `test_audit_models.py`, `test_models.py`: both columns, the default and the CHECK.
   **Green**: migration and models. `test_migration_safety.py` and the CHECK comparison pass.
-- [ ] `executive_report_pt_br` joins `_NOT_IN_JOB_RESPONSE` and the other `defer` of `audit_service.py`.
+- [x] `executive_report_pt_br` is deferred in the mapping itself, not in the lists of `audit_service.py`: so
+  the worker and the export do not load it either.
 
-## 3. [ ] Reports: `executive_report_service.py`, `schemas/audit.py`
+## 3. [x] Reports: `executive_report_service.py`, `schemas/audit.py`
 
 Interfaces: `ExecutiveReportResponse.language: ProseLanguage = "en"` (a report saved before has none);
 `get_or_generate_executive_report(..., language: ProseLanguage = "en")`; the column comes from one
-function, `_report_column(language)`, used by the read, the second check inside the slot and
+table, `audit_service.REPORT_COLUMNS`, used by the read, the second check inside the slot and
 `_save_report`.
 
 **Red** (integration, with a fake advisor):
 
-- [ ] Each language is generated once and served from its own column; asking for one never returns or
+- [x] Each language is generated once and served from its own column; asking for one never returns or
   replaces the other.
-- [ ] For `pt-BR`: `force` keeps a sample's AI report; a fallback does not replace an AI report; the
+- [x] For `pt-BR`: `force` keeps a sample's AI report; a fallback does not replace an AI report; the
   second of two simultaneous requests gets the first's report and its hourly quota back.
-- [ ] A Portuguese report leaves `export_storage_key` and `executive_report_generated_at` alone, and the
+- [x] A Portuguese report leaves `export_storage_key` and `executive_report_generated_at` alone, and the
   export quotes the English report, or the deterministic one when there is none.
-- [ ] A fallback asked for in Portuguese has `language: "en"`.
-- [ ] The system prompt is `EXECUTIVE_ADVISOR_SYSTEM_PROMPT` for `en` and the text of 003's plan for
+- [x] A fallback asked for in Portuguese has `language: "en"`.
+- [x] The system prompt is `EXECUTIVE_ADVISOR_SYSTEM_PROMPT` for `en` and the text of 003's plan for
   `pt-BR`.
 
 **Green**; commits `test(ai): …`, `feat(ai): write the executive report in the reader's language`.
 
-## 4. [ ] Batches and the two endpoints
+## 4. [x] Batches and the two endpoints
 
 Interfaces: `TransactionBatchCreateRequest.language = "en"`; `QueuedBatchPayload.language = "en"` (a
 payload queued by the previous revision has none); `evaluate_batch(..., language="en")`;
 `BatchAssessment.language`, `"en"` for every deterministic assessment.
 
-- [ ] **Red**: a `pt-BR` batch, sync and queued, reaches the advisor with the Portuguese prompt, is
+- [x] **Red**: a `pt-BR` batch, sync and queued, reaches the advisor with the Portuguese prompt, is
   checked by the Portuguese table and is stored with `language="pt-BR"`; its fallback is stored with
   `en`; a payload without the field is English; `language=fr` is 422 `VALIDATION_ERROR` on both routes.
-- [ ] **Green**; the whole-API parity tests pass. Commit
+- [x] **Green**; the whole-API parity tests pass. Commit
   `feat(ai): write batch narratives in the reader's language`.
 
 ## 5. [ ] The interface
 
-- [ ] **Red**, `auditApi.test.ts`, `batchApi.test.ts`: `?language=pt-BR` with and without `force`; the
+- [x] **Red**, `auditApi.test.ts`, `batchApi.test.ts`: `?language=pt-BR` with and without `force`; the
   field in the batch request.
-- [ ] **Red**, `ExecutiveReportPanel.test.tsx`: switching language asks for the other report, says it is
+- [x] **Red**, `ExecutiveReportPanel.test.tsx`: switching language asks for the other report, says it is
   being prepared, and a late answer of the first language is not shown; a regeneration in one language
   does not mark the other as regenerated.
-- [ ] **Red**, `localizeRulesFixture.test.ts`: in an AI text with `language: "pt-BR"`, engine sentences
+- [x] **Red**, `localizeRulesFixture.test.ts`: in an AI text with `language: "pt-BR"`, engine sentences
   are translated and the model's are untouched; with `language: "en"`, nothing is.
-- [ ] **Red**, `BatchPanelPtBR.test.tsx`: an English AI narrative has `lang="en"` on the Portuguese
+- [x] **Red**, `BatchPanelPtBR.test.tsx`: an English AI narrative has `lang="en"` on the Portuguese
   page; a Portuguese one on the English page has `lang="pt-BR"`; a translated text has none.
-- [ ] **Green**: the load key and the regenerations of the panel are per job and language. Commit
+- [x] **Green**: the load key and the regenerations of the panel are per job and language. Commit
   `feat(web): ask for AI text in the language of the page`.
 - [ ] `npm run lint`, `npx tsc --noEmit`, `npx vitest run`, and the e2e flow against the built image.
 
 ## 6. [ ] Outside the test suite
 
-- [ ] `scripts/vertex_smoke_test.py`: `--language`, and one executive report besides the three batches.
-- [ ] Both READMEs, and `CLAUDE.md`: §6 one row; §7 the rule of one report per language; §8 the backlog
+- [x] `scripts/vertex_smoke_test.py`: `--language`, and one executive report besides the three batches.
+- [x] Both READMEs, and `CLAUDE.md`: §6 one row; §7 the rule of one report per language; §8 the backlog
   item goes, and one gotcha: a new pattern of the guard is needed in both tables.
 - [ ] All the gates of `CLAUDE.md` §5. Review of the whole branch, in the session.
 - [ ] **By the user**, with their Google credentials: the smoke test with `--language pt-BR` and with

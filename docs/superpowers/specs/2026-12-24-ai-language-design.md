@@ -1,7 +1,7 @@
 # AI text in the reader's language: design
 
 **Date**: 2026-12-24 · **Type**: user-directed, "Visitor-locale AI prose" of the `GEMINI.md` §6
-backlog · **Status**: approved on 2026-12-24, with the review of `agy`; the code waits for the spec
+backlog · **Status**: approved on 2026-12-24, with the review of `agy`, and built after the spec
 amendments · **Branch**: `feat/brazilian-numbers-and-ai-language`, after
 `2026-12-24-brazilian-ledgers-design.md`
 
@@ -41,15 +41,20 @@ of a sample that stays, and the AI report that a fallback never replaces.
 
 | | |
 | :--- | :--- |
-| Numbers | `1.234,56`; one in the format of the other language is refused |
-| Magnitudes | mil, milhão, milhões, bilhão, bilhões, mi, bi |
+| Numbers | `1.234,56`; one in the format of the other language is refused, thousands included (`10,000`) |
+| Magnitudes | mil, milhar, milhão, bilhão, trilhão and their plurals; mi, bi, tri; K, M, MM, B, BN |
 | Horizons | dia, semana, mês, hora, minuto and their plurals, `min`, `h`; also a span: `45 a 180 dias`, `5 a 15 dias` |
 | Fiscal years | `exercício (fiscal) (de) 2026`, `ano fiscal 2025-2026`, `ano-calendário 2026`, `AF`, `EF`, `FY` |
-| Labels | nível, fase, seção, camada, anexo, apêndice + digit + letter (`Nível 2B`) |
+| Labels | nível, fase, etapa, seção, camada, anexo, apêndice, tier + digit + letter (`Nível 2B`) |
+| Identifiers | CNPJ and CPF are not figures |
 | Dates | `31/12/2026` is not read, as `2026-12-31` is not today |
 
 A span is a horizon only when each of its numbers is a standard one or 0 to 10, and no currency comes
-before it: `777 a 180 dias` is still checked. The English table and the tolerances do not change.
+before it: `777 a 180 dias` is still checked.
+
+Both tables also refuse what they cannot read. Until now the English one passed `9.999.999,99`,
+`45,5%` and `$9,9M` without checking them, and read `R$ 10.000` as 10. A figure with three decimals is
+checked to the third one. The other tolerances do not change.
 
 **5. The rules engine keeps writing English**, and the interface keeps translating it. So a
 deterministic text always has `language: en`. An AI text in Portuguese can still hold sentences of the
@@ -58,7 +63,8 @@ translates those too when `language` is `pt-BR`.
 
 **6. The interface asks for the language it is in.** Switching language opens the report of that
 language, and the first time it is written then. Text in another language than the page is marked with
-`lang`, so a screen reader pronounces it right.
+`lang`, so a screen reader pronounces it right. Only a batch can have such text: a report is always
+asked for in the language of the page.
 
 **7. The export stays in English**, as all its labels are. It quotes the English report, or the
 deterministic one if no English report exists. A Portuguese report neither enters it nor makes it
