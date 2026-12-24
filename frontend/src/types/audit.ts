@@ -14,6 +14,9 @@ export type AnomalyType =
   | "FORMULA_INJECTION"
   | "MISSING_VALUE";
 
+/** The languages the AI writes in. The rules engine writes English only. */
+export type ProseLanguage = "en" | "pt-BR";
+
 export type AnomalySeverity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 
 export type ColumnInferredType = "NUMERIC" | "CATEGORICAL" | "DATETIME" | "BOOLEAN" | "EMPTY";
@@ -169,6 +172,8 @@ export interface ExecutiveReportResponse {
   model_name: string;
   is_fallback: boolean;
   generated_at: string;
+  /** Of the prose; always "en" when `is_fallback`. */
+  language: ProseLanguage;
 }
 
 /**

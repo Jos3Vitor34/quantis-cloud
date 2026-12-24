@@ -7,6 +7,7 @@ import type {
   AuditJobResponse,
   AuditReportResponse,
   ExecutiveReportResponse,
+  ProseLanguage,
 } from "../types/audit";
 import { API_BASE_URL } from "../types/auth";
 
@@ -102,6 +103,8 @@ export function getAuditJobReport(
 export interface ExecutiveReportOptions {
   /** Regenerate even when a report is cached; counts toward the 10/hour generation limit. */
   force?: boolean;
+  /** Each language has its own cached report; the server defaults to "en". */
+  language?: ProseLanguage;
 }
 
 /**
@@ -112,9 +115,17 @@ export interface ExecutiveReportOptions {
 export function getExecutiveReport(
   accessToken: string,
   jobId: string,
-  { force = false }: ExecutiveReportOptions = {},
+  { force = false, language = "en" }: ExecutiveReportOptions = {},
 ): Promise<ExecutiveReportResponse> {
-  const search = force ? "?force=true" : "";
+  const query = new URLSearchParams();
+  if (force) {
+    query.set("force", "true");
+  }
+  if (language !== "en") {
+    query.set("language", language);
+  }
+  const encoded = query.toString();
+  const search = encoded === "" ? "" : `?${encoded}`;
   return requestJson<ExecutiveReportResponse>(
     `${jobUrl(jobId)}/executive-report${search}`,
     authorized(accessToken),

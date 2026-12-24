@@ -1,7 +1,7 @@
 // Mirrors the feature 004 schemas in specs/openapi.yaml (components.schemas). Keep in sync by
 // hand; backend/tests/unit/test_batch_schemas.py guards the server side of the contract.
 
-import type { AnomalySeverity } from "./audit";
+import type { AnomalySeverity, ProseLanguage } from "./audit";
 
 export type BatchEvaluationStatus = "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED";
 
@@ -37,6 +37,8 @@ export interface TransactionBatchCreateRequest {
   batch_name: string;
   /** Uppercase ISO 4217 code; the server defaults it to "USD". */
   currency?: string;
+  /** For the AI's text; the server defaults it to "en". */
+  language?: ProseLanguage;
   /** true (the server default) evaluates now and answers 201; false queues and answers 202. */
   sync?: boolean;
   /** 1 to 1,000 transactions. */
@@ -75,6 +77,8 @@ export interface TransactionBatchEvaluationSummaryResponse {
   /** e.g. "gemini-4-hydrogen" or "deterministic-fallback-v1". */
   model_name: string;
   currency: string;
+  /** Of the narrative and the AI's explanations; always "en" when `is_fallback`. */
+  language: ProseLanguage;
   total_transactions: number;
   /** Sum of the absolute amounts of every transaction; computed by the server. */
   total_monetary_volume: number;

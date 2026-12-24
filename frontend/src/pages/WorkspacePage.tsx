@@ -818,7 +818,7 @@ function AuditWorkspace({
   );
 
   const loadExecutiveReport = useCallback<ExecutiveReportLoader>(
-    (jobId, { force }) => authorizedRequest((token) => getExecutiveReport(token, jobId, { force })),
+    (jobId, options) => authorizedRequest((token) => getExecutiveReport(token, jobId, options)),
     [authorizedRequest],
   );
 
