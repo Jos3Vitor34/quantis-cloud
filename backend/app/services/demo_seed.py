@@ -19,6 +19,7 @@ import io
 import json
 import random
 import re
+import threading
 import uuid
 import zipfile
 from collections.abc import Callable, Sequence
@@ -277,6 +278,9 @@ def audit_sample(sample: SampleAudit) -> AuditOutcome:
     )
 
 
+_building_samples = threading.Lock()
+
+
 @functools.cache
 def _build_sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
     """Job and anomaly rows of every sample, built once per process."""
@@ -322,7 +326,10 @@ def _build_sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], .
 
 
 def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
-    return _build_sample_rows()
+    """The built rows. Threads that ask at the same time wait for one build: the cache alone lets
+    each of them do the work, and each holds a database connection meanwhile."""
+    with _building_samples:
+        return _build_sample_rows()
 
 
 _DECIMAL_IN_TEXT = re.compile(r"-?\d+\.\d+(?:e[-+]?\d+)?")
