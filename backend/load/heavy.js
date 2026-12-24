@@ -1,7 +1,7 @@
 // One standard user audits and exports a workbook of 100,000 rows while ten others keep polling.
 // They share one VU, because k6 VUs cannot signal each other: the pollers must know when the audit
-// ends (the limit on polling is about the audit; polls during the export are only shown) and when
-// to stop, or requests to an idle API would dilute their percentile.
+// ends (polls during the export are judged apart) and when to stop, or requests to an idle API
+// would dilute their percentile.
 import {
   client,
   exportWorkbook,

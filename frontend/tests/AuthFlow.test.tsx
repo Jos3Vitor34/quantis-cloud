@@ -415,7 +415,7 @@ describe("standard sign-in", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: /^sign out$/i }));
 
-    expect(screen.getByRole("button", { name: DEMO_BUTTON })).toBeVisible();
+    expect(await screen.findByRole("button", { name: DEMO_BUTTON })).toBeVisible();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     await openSignInModal();
     expect(emailField()).toHaveValue("");

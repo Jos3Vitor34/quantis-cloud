@@ -1,12 +1,16 @@
 """The preloaded demo sample audits (T032): fixed ids and deterministic, realistic findings."""
 
 import io
+import time
 import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from types import ModuleType
+from typing import Any
 
 import pytest
 
-from app.services import demo_seed
+from app.services import batch_anomaly_service, demo_seed
 from app.services.statistical_engine import AuditOutcome
 
 ALL_ANOMALY_TYPES = {
@@ -23,6 +27,38 @@ ALL_ANOMALY_TYPES = {
 def outcome_of(filename: str) -> AuditOutcome:
     [sample] = [s for s in demo_seed.SAMPLE_AUDITS if s.filename == filename]
     return demo_seed.audit_sample(sample)
+
+
+@pytest.mark.parametrize(
+    ("module", "step", "samples"),
+    [
+        (demo_seed, "audit_sample", len(demo_seed.SAMPLE_AUDITS)),
+        (batch_anomaly_service, "sample_assessment", len(batch_anomaly_service.SAMPLE_BATCHES)),
+    ],
+    ids=["audits", "batches"],
+)
+def test_simultaneous_first_visits_build_the_samples_once(
+    module: ModuleType, step: str, samples: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each visit used to build its own copy while holding a database connection, so on an empty
+    # database a burst of twenty waited for up to 2 s.
+    build = getattr(module, step)
+    built: list[Any] = []
+
+    def slow_build(sample: Any) -> Any:
+        built.append(sample)
+        time.sleep(0.05)
+        return build(sample)
+
+    monkeypatch.setattr(module, step, slow_build)
+    module._build_sample_rows.cache_clear()
+
+    with ThreadPoolExecutor(4) as visits:
+        pending = [visits.submit(module._sample_rows) for _ in range(4)]
+        first, *others = [visit.result() for visit in pending]
+
+    assert len(built) == samples
+    assert all(rows is first for rows in others)
 
 
 def test_there_are_two_samples_with_the_specified_files() -> None:

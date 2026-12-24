@@ -28,6 +28,7 @@ import logging
 import math
 import random
 import re
+import threading
 import time
 import uuid
 from collections import Counter, defaultdict
@@ -1283,8 +1284,11 @@ def _assessment_values(assessment: BatchAssessment) -> dict[str, Any]:
     }
 
 
+_building_samples = threading.Lock()
+
+
 @functools.cache
-def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
+def _build_sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
     """Batch and finding rows of every sample, built once per process."""
     rows = []
     for sample in SAMPLE_BATCHES:
@@ -1314,6 +1318,12 @@ def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
         ]
         rows.append((batch, anomalies))
     return tuple(rows)
+
+
+def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
+    """The built rows; threads that ask at the same time wait for one build (see demo_seed)."""
+    with _building_samples:
+        return _build_sample_rows()
 
 
 def sample_fingerprint() -> str:

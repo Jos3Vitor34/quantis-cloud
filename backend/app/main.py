@@ -1,4 +1,5 @@
 import logging
+import sys
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -79,6 +80,9 @@ PATTERN_MISMATCH_MESSAGES = {
 }
 GENERIC_PATTERN_MISMATCH_MESSAGE = "Invalid format."
 MAX_VALIDATION_DETAIL_LENGTH = 500
+# How long the event loop waits for a worker thread to give up the interpreter lock. With Python's
+# 5 ms, status polls waited for seconds while a large export was being written.
+THREAD_SWITCH_INTERVAL_SECONDS = 0.0005
 
 
 def _safe_message(error: Mapping[str, Any]) -> str:
@@ -173,6 +177,7 @@ def _body_rules(settings: Settings) -> dict[tuple[str, str], BodyRule]:
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    sys.setswitchinterval(THREAD_SWITCH_INTERVAL_SECONDS)
     yield
     # Return pooled connections on shutdown (the engine is created lazily on first use).
     await get_engine().dispose()

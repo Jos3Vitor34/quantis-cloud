@@ -65,7 +65,9 @@
       "phase": "heavy",
       "metric": "poll_export_ms",
       "stat": "p(95)",
-      "minimum_samples": 1
+      "target_ms": 200,
+      "ceiling_ms": 1000,
+      "minimum_samples": 30
     },
     {
       "label": "100,000-row audit",

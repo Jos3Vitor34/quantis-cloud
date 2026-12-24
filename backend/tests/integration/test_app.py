@@ -1,6 +1,7 @@
 import subprocess
 import sys
 import uuid
+from collections.abc import Iterator
 from typing import Annotated
 
 import httpx
@@ -245,6 +246,28 @@ async def test_cors_exposes_the_export_filename_to_browsers(
     assert "content-disposition" in exposed
 
 
+@pytest.fixture
+def switch_interval() -> Iterator[float]:
+    """The interpreter's own thread switch interval, put back after the app has started."""
+    before = sys.getswitchinterval()
+    yield before
+    sys.setswitchinterval(before)
+
+
+async def test_a_running_api_hands_the_interpreter_lock_over_sooner(
+    switch_interval: float,
+) -> None:
+    # With Python's 5 ms, status polls waited for seconds while a large export was written.
+    from app.main import create_app
+
+    app = create_app()
+    assert sys.getswitchinterval() == switch_interval  # importing or building it changes nothing
+
+    async with app.router.lifespan_context(app):
+        assert sys.getswitchinterval() == pytest.approx(0.0005)
+
+
+@pytest.mark.usefixtures("switch_interval")
 async def test_shutdown_disposes_the_database_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.main import create_app
 

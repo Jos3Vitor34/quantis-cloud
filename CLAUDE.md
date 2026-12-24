@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-24 (through PR #58, plus structured references and Excel errors). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-24 (through PR #60, plus the polls during a large export). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -47,7 +47,7 @@ Per-feature contract copies and the tests that police them:
 
 ## 5. Verification
 Backend (from `backend/`, with the repo-root `.venv`: `..\.venv\Scripts\python.exe -m <tool>`):
-- `pytest -v` (needs `docker compose up -d postgres`; ~100 s for ~3,100 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
+- `pytest -v` (needs `docker compose up -d postgres`; ~100 s for ~3,200 tests, 1 POSIX-only skip; coverage floor `fail_under = 93`)
 - `ruff check .` · `ruff format --check .` · `mypy app tests`
 
 Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest run` (~600 tests) · `npm run test:e2e` (Playwright, see below).
@@ -60,8 +60,8 @@ Load run (`backend/`, ~3 min, only Docker and Python): `docker build -t quantis-
 
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
-## 6. Current State (2026-12-23)
-Features 001–006 and all the work after them are merged, signed off by `agy` and in production, and the repository is public. Feature 007 is approved by `agy`; its log metrics and alerts (`specs/007-*/monitoring.md`) are created by hand after its deployment. Feature 008 is approved by `agy` too.
+## 6. Current State (2026-12-24)
+Features 001–008 and the user-directed work below are merged, signed off by `agy` and in production, and the repository is public. The log metrics and alerts of feature 007 (`specs/007-*/monitoring.md`) were created by hand and exist only in the GCP project.
 
 | Work | Design docs | Key modules |
 | :--- | :--- | :--- |
@@ -91,6 +91,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | Session notices and drawer | `2026-12-24-session-notices-and-drawer` | `AuthContext.sessionEnd`, `AccountSecurityPanel`, `SlideOver` |
 | Session follow-ups | `2026-12-24-session-followups` | `useAttempt`, `useDialogFocus`, `LoginPage` |
 | Structured references and Excel errors | `2026-12-24-structured-refs-and-excel-errors` | `file_validator._FORMULA_SPANS`, `statistical_engine.EXCEL_ERROR_VALUES` |
+| Polls during a large export | `2026-12-24-export-stalls` | `main.THREAD_SWITCH_INTERVAL_SECONDS`, `demo_seed._building_samples`, `load/limits.json` |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -150,6 +151,8 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - `User` and `RefreshToken` have no `relationship()`: flush the parent before adding the child.
 - `TransactionBatchEvaluation.anomalies` must be loaded with `selectinload`.
 - Long work releases the DB connection first (commit), then runs in `worker_slot()` / `report_worker_slot()` + `asyncio.to_thread`. Keep that pattern.
+- The app's lifespan sets a 0.5 ms thread switch interval: with Python's 5 ms, pure-Python work in a thread made other users' polls wait for seconds. The load run fails if that comes back.
+- `functools.cache` lets simultaneous first calls each do the work. Around anything slow that runs in threads, add a lock, as `_sample_rows` does.
 - Every call to the model needs a permit: pass `vertex_permit(settings)`, made on the event loop, to the advisor that runs in the worker thread. An advisor without one is not limited (only `scripts/vertex_smoke_test.py` does that).
 - Cloud Tasks are named (`audit-job-{id}`, `batch-eval-{id}`), so a repeated dispatch gets `AlreadyExists`, which counts as success. Their `dispatch_deadline` (600 s) matches the API's `--timeout=600` in `cd.yml`: change both.
 - In an .xlsx formula, a `[` that `_FORMULA_SPANS` does not recognise is a link to another workbook, so CRITICAL. A new harmless form goes into that pattern, next to the lookalikes in `test_a_bracket_that_may_leave_the_workbook_is_dangerous`; never loosen the check itself.
@@ -170,10 +173,9 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Medium**: `row_index` = physical sheet row; `Retry-After` < 60 s shown in seconds.
+- **Medium**: `row_index` = physical sheet row. Needs `agy` first: `specs/domain.md` and `specs/openapi.yaml` define it as the data row, counted from 1 without the header.
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc); AI prose in the visitor's language (today it is English in the pt-BR UI too; needs a locale in the prompt and the contract).
-- **Export stalls**: while a 100,000-row export is written, other users' status polls can wait 1 to 3.4 s, because the pure-Python writer holds the GIL. `sys.setswitchinterval(0.0005)` cut that to 189 ms at no measured cost; turning the garbage collector off did not help. A candidate for its own change; the load run shows it without judging it.
 - **`google-genai` 3.x**: it raises `httpx2` errors, and `_is_transient` (`executive_report_service.py`, shared by the batch advisor) retries only `httpx.TimeoutException`, so a client timeout would skip the retry. CI would stay green, because the tests' fake client raises the old exception. The upgrade needs a Red test with an `httpx2` timeout, the fix, and a live `scripts/vertex_smoke_test.py` run.
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only; the 10-character date fallback for non-ISO timestamps; older `tasks.md` files that still name `gemini-2.5-flash`.
 - **Numeral guard limits accepted with feature 006**: `120m` after a standard horizon is minutes, but any other bare `25m` is checked as `25`; no pattern reads a figure right after `word-` (`FY2026-250,000`).
