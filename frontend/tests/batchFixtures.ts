@@ -44,6 +44,7 @@ export function batchSummary(
     is_fallback: true,
     model_name: "deterministic-fallback-v1",
     currency: "USD",
+    language: "en",
     total_transactions: 60,
     total_monetary_volume: 348088.33,
     total_anomalous_exposure: 202556.8,

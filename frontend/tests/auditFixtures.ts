@@ -207,6 +207,7 @@ export function executiveReport(
     model_name: "gemini-2.5-flash",
     is_fallback: false,
     generated_at: "2026-11-06T12:00:00Z",
+    language: "en",
     ...overrides,
   };
 }

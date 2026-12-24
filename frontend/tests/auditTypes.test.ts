@@ -21,6 +21,7 @@ import type {
   ExecutiveRemediationPriority,
   ExecutiveReportResponse,
   ExecutiveSeverityBreakdown,
+  ProseLanguage,
 } from "../src/types/audit";
 
 describe("audit types mirror specs/openapi.yaml", () => {
@@ -38,6 +39,7 @@ describe("audit types mirror specs/openapi.yaml", () => {
       | "FORMULA_INJECTION"
       | "MISSING_VALUE"
     >();
+    expectTypeOf<ProseLanguage>().toEqualTypeOf<"en" | "pt-BR">();
     expectTypeOf<AnomalySeverity>().toEqualTypeOf<"LOW" | "MEDIUM" | "HIGH" | "CRITICAL">();
     expectTypeOf<ColumnInferredType>().toEqualTypeOf<
       "NUMERIC" | "CATEGORICAL" | "DATETIME" | "BOOLEAN" | "EMPTY"
@@ -205,6 +207,7 @@ describe("executive report types mirror specs/openapi.yaml (feature 003)", () =>
       model_name: string;
       is_fallback: boolean;
       generated_at: string;
+      language: ProseLanguage;
     }>();
   });
 
