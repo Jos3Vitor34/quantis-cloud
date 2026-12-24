@@ -21,6 +21,8 @@ const BATCHES = `GET ${TEST_API("/batches")}`;
 const REVOKED =
   "Your session was ended. This usually happens when the password is changed, or every device is signed out, from another device. If that wasn’t you, sign in and change your password.";
 const ENDED = "Your session has ended. Sign in again.";
+const DEMO_ENDED =
+  "Your demo session has ended. Start another one to keep exploring; it begins again with the sample data.";
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -199,14 +201,59 @@ describe("why the session ended", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("is not said to a demo visitor, who has no password to change", async () => {
-    routeWorkspace(fetchMock, { [AUDITS]: refused("AUTH_DEMO_SESSION_EXPIRED") });
+  // A visitor has no password, so the sign-in form would be a dead end.
+  it.each<[string, Record<string, Route>]>([
+    ["its hour is over", { [AUDITS]: refused("AUTH_DEMO_SESSION_EXPIRED") }],
+    [
+      "its account has been deleted since",
+      { [AUDITS]: refused("AUTH_TOKEN_EXPIRED"), [REFRESH]: refused("AUTH_TOKEN_INVALID") },
+    ],
+  ])("invites a demo visitor to start again when %s, without the form", async (_name, routes) => {
+    routeWorkspace(fetchMock, routes);
     renderApp();
 
     await userEvent.click(screen.getByRole("button", { name: /explore 1-click demo/i }));
 
-    expect(await screen.findByRole("dialog", { name: "Sign in to your account" })).toBeVisible();
+    expect(await screen.findByRole("alert")).toHaveTextContent(DEMO_ENDED);
+    expect(screen.getByRole("button", { name: /explore 1-click demo/i })).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // Whoever opens the form from there is not signing back in to the demo.
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(within(screen.getByRole("dialog")).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("is forgotten once the visitor starts another demo and leaves it", async () => {
+    let listed = 0;
+    routeWorkspace(fetchMock, {
+      [LOGOUT]: () => jsonResponse({ message: "Session terminated successfully." }),
+      [AUDITS]: (init, url) => {
+        listed += 1;
+        return listed === 1
+          ? refused("AUTH_DEMO_SESSION_EXPIRED")(init, url)
+          : jsonResponse({ items: [], total: 0 });
+      },
+    });
+    renderApp();
+    await userEvent.click(screen.getByRole("button", { name: /explore 1-click demo/i }));
+    await screen.findByRole("alert");
+
+    await userEvent.click(screen.getByRole("button", { name: /explore 1-click demo/i }));
+    await userEvent.click(await screen.findByRole("button", { name: "End demo session" }));
+
+    expect(await screen.findByRole("button", { name: /explore 1-click demo/i })).toBeVisible();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("invites a demo visitor to start again in Portuguese too", async () => {
+    routeWorkspace(fetchMock, { [AUDITS]: refused("AUTH_DEMO_SESSION_EXPIRED") });
+    renderAppInPortuguese();
+
+    await userEvent.click(screen.getByRole("button", { name: /explorar demonstração/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Sua sessão de demonstração terminou. Inicie outra para continuar explorando; ela recomeça com os dados de exemplo.",
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("is said in Portuguese too", async () => {
