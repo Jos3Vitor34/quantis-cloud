@@ -142,16 +142,28 @@ async def upload(
 
 
 async def get_report(
-    client: httpx.AsyncClient, token: str, job_id: str | uuid.UUID, *, force: bool | None = None
+    client: httpx.AsyncClient,
+    token: str,
+    job_id: str | uuid.UUID,
+    *,
+    force: bool | None = None,
+    language: str | None = None,
 ) -> httpx.Response:
     params = {} if force is None else {"force": str(force).lower()}
+    if language is not None:
+        params["language"] = language
     return await client.get(report_path(job_id), headers=bearer(token), params=params)
 
 
 async def generated_report(
-    client: httpx.AsyncClient, token: str, job_id: str | uuid.UUID, *, force: bool | None = None
+    client: httpx.AsyncClient,
+    token: str,
+    job_id: str | uuid.UUID,
+    *,
+    force: bool | None = None,
+    language: str | None = None,
 ) -> dict[str, Any]:
-    response = await get_report(client, token, job_id, force=force)
+    response = await get_report(client, token, job_id, force=force, language=language)
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
     return body
@@ -739,19 +751,20 @@ async def test_a_cached_payload_that_no_longer_validates_is_regenerated(
 # agy's post-Phase 3 rulings (T017a) -------------------------------------------------------------
 
 
-def scripted_advisor(executive_summary: str) -> type:
+def scripted_advisor(executive_summary: str, portuguese: str = "") -> type:
     """A stand-in for `VertexAIAdvisor` that is enabled and returns a fixed synthesis."""
 
     class ScriptedAdvisor:
         enabled = True
 
-        def __init__(self, settings: Any, **_options: Any) -> None:
+        def __init__(self, settings: Any, *, language: str = "en", **_options: Any) -> None:
             self.settings = settings
+            self.summary = executive_summary if language == "en" else portuguese
 
         def synthesize(self, prompt: str) -> executive_report_service.LLMExecutiveSynthesis:
             return executive_report_service.LLMExecutiveSynthesis.model_validate(
                 {
-                    "executive_summary": executive_summary,
+                    "executive_summary": self.summary,
                     "total_anomalies": 1,
                     "severity_breakdown": {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0},
                     "key_patterns": [],
@@ -1705,3 +1718,227 @@ async def test_a_fresh_build_whose_url_cannot_be_signed_is_delivered_directly(
     workbook = await exported(client, token, job_id)
 
     assert workbook.sheetnames == EXPORT_SHEETS
+
+
+# AI text in the reader's language ----------------------------------------------------------------
+
+ENGLISH = "The ledger needs a review of its 63 rows."
+PORTUGUESE = "O razão precisa de uma revisão das suas 63 linhas."
+
+
+async def stored_reports(
+    db_session: AsyncSession, job_id: str | uuid.UUID
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The English and the Portuguese report saved on the job."""
+    row = await db_session.execute(
+        select(AuditJob.executive_report, AuditJob.executive_report_pt_br).where(
+            AuditJob.id == uuid.UUID(str(job_id))
+        )
+    )
+    english, portuguese = row.one()
+    return english, portuguese
+
+
+@pytest.fixture
+def bilingual_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        executive_report_service, "VertexAIAdvisor", scripted_advisor(ENGLISH, PORTUGUESE)
+    )
+
+
+@pytest.mark.usefixtures("bilingual_model")
+@pytest.mark.parametrize("order", [("en", "pt-BR"), ("pt-BR", "en")])
+async def test_each_language_is_written_once_and_kept_apart(
+    order: tuple[str, str], client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    written = {code: await generated_report(client, token, job_id, language=code) for code in order}
+
+    assert (written["en"]["language"], written["en"]["executive_summary"]) == ("en", ENGLISH)
+    assert (written["pt-BR"]["language"], written["pt-BR"]["executive_summary"]) == (
+        "pt-BR",
+        PORTUGUESE,
+    )
+    assert await stored_reports(db_session, job_id) == (written["en"], written["pt-BR"])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(executive_report_service, "generate_executive_report", no_model_call)
+        for code in order:
+            assert await generated_report(client, token, job_id, language=code) == written[code]
+        # A client that says nothing gets English, as before.
+        assert await generated_report(client, token, job_id) == written["en"]
+
+
+@pytest.mark.usefixtures("bilingual_model")
+async def test_force_writes_only_the_language_asked_for(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    english = await generated_report(client, token, job_id)
+    portuguese = await generated_report(client, token, job_id, language="pt-BR")
+
+    forced = await generated_report(client, token, job_id, force=True, language="pt-BR")
+
+    assert parse_generated_at(forced) > parse_generated_at(portuguese)
+    assert await stored_reports(db_session, job_id) == (english, forced)
+
+
+async def test_a_fallback_asked_for_in_portuguese_says_it_is_english(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+
+    report = await generated_report(client, token, job_id, language="pt-BR")
+
+    assert (report["is_fallback"], report["language"]) == (True, "en")
+    assert await stored_reports(db_session, job_id) == (None, report)
+
+
+async def test_an_english_figure_in_a_portuguese_report_falls_back(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 284,250.00 is the exposure of the sample ledger: right, but not as Portuguese writes it.
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    for amount, is_fallback in (("284,250.00", True), ("284.250,00", False)):
+        text = f"A exposição calculada do razão é de US$ {amount}."
+        monkeypatch.setattr(
+            executive_report_service, "VertexAIAdvisor", scripted_advisor(ENGLISH, text)
+        )
+
+        report = await generated_report(client, token, job_id, force=True, language="pt-BR")
+
+        assert report["is_fallback"] is is_fallback
+
+
+async def test_a_fallback_never_replaces_a_portuguese_ai_report(
+    client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            executive_report_service, "VertexAIAdvisor", scripted_advisor(ENGLISH, PORTUGUESE)
+        )
+        by_ai = await generated_report(client, token, job_id, language="pt-BR")
+
+    # The model is off again: the engine writes, and the English column takes its report.
+    assert await generated_report(client, token, job_id, force=True, language="pt-BR") == by_ai
+    english = await generated_report(client, token, job_id, force=True)
+
+    assert english["is_fallback"] is True
+    assert await stored_reports(db_session, job_id) == (english, by_ai)
+
+
+async def test_force_keeps_the_portuguese_ai_report_of_a_shared_sample(
+    limited_client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await demo_token(limited_client)
+    first, second = await sample_ids(limited_client, token)
+    monkeypatch.setattr(
+        executive_report_service, "VertexAIAdvisor", scripted_advisor(ENGLISH, PORTUGUESE)
+    )
+    saved = await generated_report(limited_client, token, first, language="pt-BR")
+    assert saved["language"] == "pt-BR"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(executive_report_service, "generate_executive_report", no_model_call)
+        for _ in range(3):
+            forced = await generated_report(
+                limited_client, token, first, force=True, language="pt-BR"
+            )
+            assert forced == saved
+
+    # One of the two generations is still left.
+    assert (await get_report(limited_client, token, second)).status_code == 200
+
+
+async def test_a_portuguese_report_saved_while_another_request_waited_is_reused(
+    limited_client: httpx.AsyncClient, db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = await standard_token(limited_client)
+    job_id = await upload(limited_client, token)
+    other = await upload(limited_client, token)
+    english = await generated_report(limited_client, token, job_id)
+    saved = {**english, "language": "pt-BR", "executive_summary": PORTUGUESE}
+
+    @asynccontextmanager
+    async def slot_after_another_request() -> AsyncIterator[None]:
+        await db_session.execute(
+            update(AuditJob)
+            .where(AuditJob.id == uuid.UUID(job_id))
+            .values(executive_report_pt_br=saved)
+            .execution_options(synchronize_session=False)
+        )
+        await db_session.commit()
+        yield
+
+    with monkeypatch.context() as patch:
+        patch.setattr(executive_report_service, "report_worker_slot", slot_after_another_request)
+        patch.setattr(executive_report_service, "generate_executive_report", no_model_call)
+        assert await generated_report(limited_client, token, job_id, language="pt-BR") == saved
+
+    # The generation it did not need was refunded: the second of the two is still left.
+    assert (await get_report(limited_client, token, other)).status_code == 200
+
+
+@pytest.mark.usefixtures("bilingual_model")
+async def test_a_portuguese_report_leaves_the_cached_export_alone(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    english = await generated_report(client, token, job_id)
+    await exported(client, token, job_id)
+
+    await generated_report(client, token, job_id, language="pt-BR")
+
+    job = await stored_job(db_session, job_id)
+    assert job.export_storage_key == f"{job_id}.export.xlsx"
+    assert job.executive_report_generated_at == parse_generated_at(english)
+
+
+@pytest.mark.usefixtures("bilingual_model")
+async def test_the_export_quotes_the_engine_when_only_a_portuguese_report_exists(
+    client: httpx.AsyncClient,
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    await generated_report(client, token, job_id, language="pt-BR")
+
+    dashboard = (await exported(client, token, job_id))["Executive KPI Dashboard"]
+
+    texts = [str(cell.value) for row in dashboard.iter_rows() for cell in row]
+    assert PORTUGUESE not in texts
+    assert any("deterministic fallback engine" in text for text in texts)
+
+
+async def test_a_report_saved_before_the_languages_is_english(
+    client: httpx.AsyncClient, db_session: AsyncSession
+) -> None:
+    token = await standard_token(client)
+    job_id = await upload(client, token)
+    report = await generated_report(client, token, job_id)
+    old = {key: value for key, value in report.items() if key != "language"}
+    await db_session.execute(
+        update(AuditJob).where(AuditJob.id == uuid.UUID(job_id)).values(executive_report=old)
+    )
+    await db_session.commit()
+
+    assert await generated_report(client, token, job_id) == report
+    assert report["language"] == "en"
+
+
+@pytest.mark.parametrize("language", ["fr", "pt", "PT-BR", ""])
+async def test_an_unknown_report_language_is_refused(
+    language: str, client: httpx.AsyncClient
+) -> None:
+    token = await standard_token(client)
+
+    response = await get_report(client, token, uuid.uuid4(), language=language)
+
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "VALIDATION_ERROR"

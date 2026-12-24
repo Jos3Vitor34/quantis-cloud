@@ -12,6 +12,7 @@ import re
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -22,6 +23,7 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.models.anomaly import AnomalySeverity, AnomalyType
+from app.models.base import ProseLanguage
 from app.schemas.audit import (
     AuditMetadataSummary,
     BenfordColumnAnalysis,
@@ -2041,3 +2043,64 @@ def test_the_guard_accepts_only_the_figures_of_the_prompt() -> None:
     for piece in ("1.277", "83"):
         with pytest.raises(AdvisorUnavailableError, match=re.escape(f"figure: {piece!r}")):
             reconcile(grounded_payload(summary_text=f"Row 214 holds a payment of {piece}."), ctx)
+
+
+# --- AI text in the reader's language ----------------------------------------------------------
+
+
+def planned_prompt(marker: str) -> str:
+    plan = (
+        Path(__file__).resolve().parents[3] / "specs/003-executive-reporting-engine/plan.md"
+    ).read_text(encoding="utf-8")
+    block = plan.split(marker, 1)[1].split("```text\n", 1)[1].split("```", 1)[0]
+    return "\n".join(line.removeprefix("   ") for line in block.splitlines()).strip()
+
+
+@pytest.mark.parametrize(
+    ("language", "marker"),
+    [
+        ("en", "**System Instruction (`EXECUTIVE_ADVISOR_SYSTEM_PROMPT`)**"),
+        ("pt-BR", "**Portuguese System Instruction (`EXECUTIVE_ADVISOR_SYSTEM_PROMPT_PT_BR`"),
+    ],
+)
+def test_the_advisor_is_told_to_write_in_the_language_asked_for(
+    language: ProseLanguage, marker: str
+) -> None:
+    client = FakeClient([json.dumps(llm_payload())])
+    advisor = VertexAIAdvisor(
+        settings(), language=language, client_factory=lambda _settings: client
+    )
+
+    advisor.synthesize("prompt")
+
+    assert client.models.calls[0]["config"].system_instruction == planned_prompt(marker)
+
+
+def test_portuguese_prose_is_checked_as_portuguese_and_says_so() -> None:
+    text = "A exposição calculada do razão é de 143.000,00 dólares."
+    advisor, _ = advisor_for([json.dumps(grounded_payload(summary_text=text))] * 2)
+
+    report = generate_executive_report(
+        ledger_context(), settings(), advisor=advisor, language="pt-BR", now=lambda: GENERATED_AT
+    )
+    as_english = generate_executive_report(
+        ledger_context(), settings(), advisor=advisor, now=lambda: GENERATED_AT
+    )
+
+    assert (report.is_fallback, report.language, report.executive_summary) == (
+        False,
+        "pt-BR",
+        text,
+    )
+    assert (as_english.is_fallback, as_english.language) == (True, "en")
+
+
+def test_the_engine_writes_english_whatever_the_language_asked_for() -> None:
+    report = generate_executive_report(
+        ledger_context(),
+        settings(VERTEX_AI_ENABLED=False),
+        language="pt-BR",
+        now=lambda: GENERATED_AT,
+    )
+
+    assert (report.is_fallback, report.language) == (True, "en")
