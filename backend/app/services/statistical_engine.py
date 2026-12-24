@@ -199,6 +199,28 @@ NA_TOKENS = frozenset(
         "null",
     }
 )
+# What a broken formula leaves in its cell: a missing value too, but its finding shows the error. An
+# .xlsx stores the English names; a CSV saved by Excel in Portuguese has the names it displays.
+EXCEL_ERROR_VALUES = frozenset(
+    {
+        "#CALC!",
+        "#DIV/0!",
+        "#N/A",
+        "#NAME?",
+        "#NULL!",
+        "#NUM!",
+        "#REF!",
+        "#SPILL!",
+        "#VALUE!",
+        "#DESPEJAR!",
+        "#N/D",
+        "#NOME?",
+        "#NULO!",
+        "#NÚM!",
+        "#VALOR!",
+    }
+)
+_MISSING_TEXT = NA_TOKENS | EXCEL_ERROR_VALUES
 # Long observed values (wide key tuples, huge cells) are cut so 1,000 findings stay small.
 MAX_OBSERVED_CHARS = 500
 # Duplicate groups can hold thousands of rows; details list only the first ones.
@@ -298,10 +320,16 @@ def _is_blank(cell: object) -> bool:
 
 
 def _is_missing(cell: object) -> bool:
-    """A data cell without a value: blank, or an NA token such as N/A or NULL."""
+    """A data cell without a value: blank, an NA token such as N/A, or an Excel error."""
     return cell is None or (
-        isinstance(cell, str) and (not (text := cell.strip()) or text in NA_TOKENS)
+        isinstance(cell, str) and (not (text := cell.strip()) or text in _MISSING_TEXT)
     )
+
+
+def _missing_text(cell: object) -> str:
+    """What the finding on a missing cell shows: its Excel error, or `(blank)`."""
+    text = cell.strip() if isinstance(cell, str) else ""
+    return text if text in EXCEL_ERROR_VALUES else "(blank)"
 
 
 def _plain_cell(cell: object) -> object:
@@ -846,7 +874,7 @@ def _cell_findings(table: _Table, columns: list[_Column]) -> Iterator[Finding]:
                     severity="LOW",
                     row_index=row_index,
                     column_name=column.name,
-                    observed_value="(blank)",
+                    observed_value=_missing_text(cell),
                     expected_or_threshold="A value",
                     details=None,
                 )
