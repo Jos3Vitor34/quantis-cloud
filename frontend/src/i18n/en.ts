@@ -94,6 +94,14 @@ export const en = {
     authModalTabsLabel: "Authentication options",
     signInHeading: "Sign in to your account",
     accountCreated: "Account created. Sign in to continue.",
+    /** Why the server ended the session (`SessionEnd`). */
+    sessionEnd: {
+      revoked:
+        "Your session was ended. This usually happens when the password is changed, or every device is signed out, from another device. If that wasn’t you, sign in and change your password.",
+      ended: "Your session has ended. Sign in again.",
+      password_unconfirmed:
+        "Your session ended after a password change that could not be confirmed. Sign in with the new password; if it doesn’t work, use the old one.",
+    },
     email: "Email",
     password: "Password",
     signIn: "Sign in",
@@ -157,6 +165,9 @@ export const en = {
     change: "Change password",
     changing: "Changing password…",
     changed: "Password changed. Your other devices were signed out.",
+    /** Goes before the reason, outside the panel. */
+    notChanged: "Your password was not changed.",
+    dismiss: "Dismiss",
     signOutAll: "Sign out of all devices",
     signOutAllIntro:
       "Ends every session of your account, including this one. Use it if you lost a device or signed in on one you don’t trust.",
@@ -457,6 +468,8 @@ export const en = {
       unexpected: "Something went wrong. Please try again.",
       malformed_export: "The export could not be started. Please try again.",
       session_ended: "Your session has ended. Sign in again.",
+      password_change_unconfirmed:
+        "The change could not be confirmed, so your password may already be the new one. If you are signed out, sign in with the new password; if it doesn’t work, use the old one.",
     },
     /** Codes the UI words itself; English shows the server's `detail` for the others. */
     codes: {

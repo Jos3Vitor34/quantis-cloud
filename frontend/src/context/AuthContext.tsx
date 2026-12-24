@@ -27,8 +27,16 @@ export interface Session {
   refreshToken: string;
 }
 
+/**
+ * Why the server ended a standard session the user had not left: its tokens were revoked, it
+ * could not be renewed any more, or a password change that got no answer seems to have worked.
+ */
+export type SessionEnd = "revoked" | "ended" | "password_unconfirmed";
+
 interface AuthContextValue {
   session: Session | null;
+  /** Null while signed in, after a sign-out the user asked for, and after a demo session. */
+  sessionEnd: SessionEnd | null;
   /** Rejects with `ApiError` when the demo session cannot be created. */
   startDemoSession: () => Promise<void>;
   /** Rejects with `ApiError` when the credentials are refused or the server is unreachable. */
@@ -83,17 +91,40 @@ async function settled(action: Promise<unknown> | null): Promise<void> {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
+  const [sessionEnd, setSessionEnd] = useState<SessionEnd | null>(null);
   // Mirrors `session` so async callbacks see the newest tokens, not those of the render that
   // created them.
   const sessionRef = useRef<Session | null>(null);
   const renewal = useRef<Promise<Session> | null>(null);
   const passwordChange = useRef<Promise<void> | null>(null);
   const signOutInFlight = useRef<Promise<void> | null>(null);
+  // True from a password change that got no answer until the tokens are replaced.
+  const changeUnconfirmed = useRef(false);
 
-  const replaceSession = useCallback((next: Session | null) => {
+  const replaceSession = useCallback((next: Session | null, end: SessionEnd | null = null) => {
     sessionRef.current = next;
+    changeUnconfirmed.current = false;
     setSession(next);
+    setSessionEnd(end);
   }, []);
+
+  /** Ends the session because the server refused it, and keeps the reason for the sign-in form. */
+  const endRefusedSession = useCallback(
+    (refusal: ApiError) => {
+      const current = sessionRef.current;
+      if (current === null) {
+        return; // a request that failed together with this one has already ended it
+      }
+      if (current.user.is_demo) {
+        replaceSession(null);
+      } else if (changeUnconfirmed.current) {
+        replaceSession(null, "password_unconfirmed");
+      } else {
+        replaceSession(null, refusal.errorCode === "AUTH_TOKEN_REVOKED" ? "revoked" : "ended");
+      }
+    },
+    [replaceSession],
+  );
 
   const startDemoSession = useCallback(async () => {
     replaceSession(toSession(await createDemoSession()));
@@ -119,11 +150,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Only a refusal ends the session; an unreachable server may recover, and the same
       // refresh token is still usable then.
       if (caught instanceof ApiError && caught.status === 401) {
-        replaceSession(null);
+        endRefusedSession(caught);
       }
       throw caught;
     }
-  }, [replaceSession]);
+  }, [endRefusedSession, replaceSession]);
 
   /** Refresh tokens work once, so concurrent callers must share a single renewal. */
   const renewSession = useCallback((): Promise<Session> => {
@@ -155,7 +186,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         if (caught.errorCode === "AUTH_DEMO_SESSION_EXPIRED") {
           // The hour is over; there is nothing to renew.
-          replaceSession(null);
+          endRefusedSession(caught);
           throw caught;
         }
         await beforeJudging();
@@ -169,14 +200,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
         if (caught.errorCode === "AUTH_TOKEN_REVOKED") {
           // The refresh token was revoked with it, so a renewal could only be refused.
-          replaceSession(null);
+          endRefusedSession(caught);
           throw caught;
         }
         const renewed = await renewSession();
         return call(renewed.accessToken);
       }
     },
-    [renewSession, replaceSession],
+    [endRefusedSession, renewSession],
   );
 
   const authorizedRequest = useCallback(
@@ -197,11 +228,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (change: ChangePasswordRequest) => {
       await tokensSettled();
       const attempt = (async () => {
-        const tokens = await requestWithSession(
-          (accessToken) => changePasswordRequest(accessToken, change),
-          () => Promise.resolve(),
-        );
-        replaceSession(toSession(tokens));
+        try {
+          const tokens = await requestWithSession(
+            (accessToken) => changePasswordRequest(accessToken, change),
+            () => Promise.resolve(),
+          );
+          replaceSession(toSession(tokens));
+        } catch (caught) {
+          // Noted before `attempt` settles: a refused request may be waiting for it to be judged.
+          if (caught instanceof ApiError && caught.kind === "password_change_unconfirmed") {
+            changeUnconfirmed.current = true;
+          }
+          throw caught;
+        }
       })().finally(() => {
         passwordChange.current = null;
       });
@@ -246,6 +285,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       session,
+      sessionEnd,
       startDemoSession,
       signIn,
       authorizedRequest,
@@ -253,7 +293,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signOutAll,
       changePassword,
     }),
-    [session, startDemoSession, signIn, authorizedRequest, signOut, signOutAll, changePassword],
+    [
+      session,
+      sessionEnd,
+      startDemoSession,
+      signIn,
+      authorizedRequest,
+      signOut,
+      signOutAll,
+      changePassword,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

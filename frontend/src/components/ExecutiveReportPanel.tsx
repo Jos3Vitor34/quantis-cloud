@@ -341,7 +341,8 @@ function ReportBody({
                     aria-hidden="true"
                     className="mt-2.5 h-1.5 w-1.5 shrink-0 rounded-full bg-pen"
                   />
-                  <span>{sentence}</span>
+                  {/* A flex item does not shrink below its longest word without `min-w-0`. */}
+                  <span className="min-w-0">{sentence}</span>
                 </li>
               ))}
             </ul>

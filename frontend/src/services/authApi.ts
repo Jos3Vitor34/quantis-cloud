@@ -40,11 +40,18 @@ export const KNOWN_ERROR_CODES: Record<ErrorCode, true> = {
 const NETWORK_ERROR_MESSAGE = "Unable to reach the server. Check your connection and try again.";
 const GENERIC_ERROR_MESSAGE = "Something went wrong. Please try again.";
 const TIMEOUT_ERROR_MESSAGE = "The server is taking too long to respond. Try again in a moment.";
+const UNCONFIRMED_CHANGE_MESSAGE = "The password change could not be confirmed.";
 // Long enough for a Cloud Run + Neon cold start, short enough that the UI never spins forever.
 const REQUEST_TIMEOUT_MS = 15_000;
 
 /** Failures the frontend detects itself; `describeError` words them in the active language. */
-export type ApiErrorKind = "network" | "timeout" | "unexpected" | "malformed_export" | "session_ended";
+export type ApiErrorKind =
+  | "network"
+  | "timeout"
+  | "unexpected"
+  | "malformed_export"
+  | "session_ended"
+  | "password_change_unconfirmed";
 
 /** A failed API call. `status` is 0 when the server could not be reached at all. */
 export class ApiError extends Error {
@@ -193,12 +200,30 @@ export function logoutAllSessions(accessToken: string): Promise<MessageResponse>
   });
 }
 
-/** Changes the password. Every older token is revoked; the reply holds this device's new ones. */
-export function changePassword(
+/**
+ * Changes the password. Every older token is revoked; the reply holds this device's new ones.
+ * Only a 4xx proves that nothing changed. Any other failure (no answer, a 5xx, an unreadable
+ * reply) may hide a change that was made, and rejects as `password_change_unconfirmed`.
+ */
+export async function changePassword(
   accessToken: string,
   change: ChangePasswordRequest,
 ): Promise<TokenResponse> {
-  return postJson<TokenResponse>("/change-password", change, bearer(accessToken));
+  try {
+    return await postJson<TokenResponse>("/change-password", change, bearer(accessToken));
+  } catch (caught) {
+    const status = caught instanceof ApiError ? caught.status : 0;
+    if (status >= 400 && status < 500) {
+      throw caught;
+    }
+    throw new ApiError(
+      status,
+      UNCONFIRMED_CHANGE_MESSAGE,
+      null,
+      null,
+      "password_change_unconfirmed",
+    );
+  }
 }
 
 export function getCurrentUser(accessToken: string): Promise<UserResponse> {

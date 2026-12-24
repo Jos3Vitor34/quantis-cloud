@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 
-import { AccountSecurityPanel } from "../components/AccountSecurityPanel";
+import { AccountSecurityPanel, PasswordChangeNotice } from "../components/AccountSecurityPanel";
 import { AnomalyTable } from "../components/AnomalyTable";
 import type { AnomalyFilters } from "../components/AnomalyTable";
 import { AuditUploadForm } from "../components/AuditUploadForm";
@@ -40,6 +40,7 @@ import { SectionIcon } from "../components/ui/SectionIcon";
 import { SlideOver } from "../components/ui/SlideOver";
 import { Inset, Panel, Skeleton } from "../components/ui/Surface";
 import { useAuth } from "../context/AuthContext";
+import { usePasswordChange } from "../hooks/usePasswordChange";
 import type { Formatters } from "../i18n/format";
 import { useI18n } from "../i18n/I18nProvider";
 import type { Messages } from "../i18n/messages";
@@ -925,6 +926,7 @@ export function WorkspacePage() {
   const { t } = useI18n();
   const [signingOut, setSigningOut] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
+  const passwordChange = usePasswordChange();
   const [activeModule, setActiveModule] = useState<WorkspaceModule>("audits");
   const [auditTab, setAuditTab] = useState<AuditDetailTab>("risks");
 
@@ -1001,6 +1003,14 @@ export function WorkspacePage() {
             </button>
           </div>
         </div>
+        {!securityOpen && passwordChange.outcome !== null && (
+          <div className={`${PAGE_WIDTH} pb-2`}>
+            <PasswordChangeNotice
+              outcome={passwordChange.outcome}
+              onDismiss={passwordChange.dismiss}
+            />
+          </div>
+        )}
       </header>
       <main className={`${PAGE_WIDTH} px-4 py-8 sm:px-6`}>
         <h1 className="font-display text-figure font-semibold">
@@ -1083,9 +1093,11 @@ export function WorkspacePage() {
         closeLabel={t.navigation.closeDialog}
         onClose={() => {
           setSecurityOpen(false);
+          // What the panel has already shown is not repeated in the page.
+          passwordChange.dismiss();
         }}
       >
-        <AccountSecurityPanel onSignOutAll={handleSignOutAll} />
+        <AccountSecurityPanel passwordChange={passwordChange} onSignOutAll={handleSignOutAll} />
       </SlideOver>
     </>
   );

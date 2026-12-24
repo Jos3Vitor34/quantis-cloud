@@ -83,6 +83,13 @@ export const ptBR: Messages = {
     authModalTabsLabel: "Opções de autenticação",
     signInHeading: "Entre na sua conta",
     accountCreated: "Conta criada. Entre para continuar.",
+    sessionEnd: {
+      revoked:
+        "Sua sessão foi encerrada. Isso costuma acontecer quando a senha é alterada, ou todos os dispositivos são desconectados, a partir de outro dispositivo. Se não foi você, entre e altere a sua senha.",
+      ended: "Sua sessão terminou. Entre novamente.",
+      password_unconfirmed:
+        "Sua sessão terminou depois de uma troca de senha que não pôde ser confirmada. Entre com a nova senha; se ela não funcionar, use a antiga.",
+    },
     email: "E-mail",
     password: "Senha",
     signIn: "Entrar",
@@ -146,6 +153,8 @@ export const ptBR: Messages = {
     change: "Alterar senha",
     changing: "Alterando a senha…",
     changed: "Senha alterada. As sessões em outros dispositivos foram encerradas.",
+    notChanged: "A sua senha não foi alterada.",
+    dismiss: "Dispensar",
     signOutAll: "Sair de todos os dispositivos",
     signOutAllIntro:
       "Encerra todas as sessões da sua conta, inclusive esta. Use se você perdeu um dispositivo ou entrou em um que não é de confiança.",
@@ -429,6 +438,8 @@ export const ptBR: Messages = {
       unexpected: GENERIC,
       malformed_export: "Não foi possível iniciar a exportação. Tente novamente.",
       session_ended: "Sua sessão terminou. Entre novamente.",
+      password_change_unconfirmed:
+        "Não foi possível confirmar a troca, então a sua senha pode já ser a nova. Se a sessão terminar, entre com a nova senha; se ela não funcionar, use a antiga.",
     },
     // Every code has its own text: the server's `detail` is English.
     codes: {
