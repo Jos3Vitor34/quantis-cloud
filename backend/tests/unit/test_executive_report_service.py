@@ -28,7 +28,7 @@ from app.schemas.audit import (
     ColumnProfile,
     ExecutiveReportResponse,
 )
-from app.services import audit_service
+from app.services import audit_service, prose_guard
 from app.services import executive_report_service as service
 from app.services.executive_report_service import (
     EXECUTIVE_ADVISOR_SYSTEM_PROMPT,
@@ -1534,7 +1534,7 @@ def test_an_invented_grouped_figure_is_not_split_into_exempt_fragments(text: str
 
 
 def test_the_benford_expected_shares_are_the_first_digit_law() -> None:
-    assert service.BENFORD_EXPECTED_PCTS == (30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6)
+    assert prose_guard.BENFORD_EXPECTED_PCTS == (30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6)
 
 
 @pytest.mark.parametrize("share", [30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6])
@@ -1556,9 +1556,9 @@ def test_a_share_that_is_neither_benford_nor_an_audit_figure_is_rejected() -> No
 
 def test_the_remediation_timeframes_are_the_ruled_ones() -> None:
     assert frozenset({14.0, 24.0, 30.0, 48.0, 60.0, 72.0, 90.0}) == (
-        service.EXEMPT_TIMEFRAME_FIGURES
+        prose_guard.EXEMPT_TIMEFRAME_FIGURES
     )
-    assert service.EXEMPT_TIMEFRAME_FIGURES <= service.EXEMPT_PROSE_FIGURES
+    assert prose_guard.EXEMPT_TIMEFRAME_FIGURES <= prose_guard.EXEMPT_PROSE_FIGURES
 
 
 @pytest.mark.parametrize(

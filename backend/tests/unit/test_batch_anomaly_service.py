@@ -42,10 +42,8 @@ from app.services.batch_anomaly_service import (
     evaluate_batch,
     reconcile_batch_synthesis,
 )
-from app.services.executive_report_service import (
-    EXEMPT_PROSE_FIGURES,
-    AdvisorUnavailableError,
-)
+from app.services.executive_report_service import AdvisorUnavailableError
+from app.services.prose_guard import EXEMPT_PROSE_FIGURES
 
 CATEGORIES = set(get_args(TransactionAnomalyCategory))
 FORMULA = '=HYPERLINK("http://evil.test","pay")'

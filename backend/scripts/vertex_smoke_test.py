@@ -46,12 +46,8 @@ from google.auth.transport.requests import Request
 from app.core.config import Settings
 from app.schemas.batch import TransactionItemInput
 from app.services import batch_anomaly_service as svc
-from app.services.executive_report_service import (
-    EXEMPT_PROSE_FIGURES,
-    _is_audit_figure,
-    _prose_figures,
-    build_vertex_client,
-)
+from app.services.executive_report_service import build_vertex_client
+from app.services.prose_guard import prose_figures, unverified_figures
 
 # The service's own defaults, so the smoke test always exercises what production would run.
 MODEL = str(Settings.model_fields["VERTEX_MODEL_NAME"].default)
@@ -284,14 +280,11 @@ def refused_figures(
     def collect(texts: Any, *, allowed: list[float], exempt: Any) -> None:
         for item in texts:
             checked["texts"] += 1
-            for figure in _prose_figures(item):
-                checked["figures"] += 1
-                if figure.scale is None and (
-                    figure.value in EXEMPT_PROSE_FIGURES or figure.value in exempt
-                ):
-                    continue
-                if not _is_audit_figure(figure, allowed):
-                    refused.append({"figure": figure.literal, "text": item[:300]})
+            checked["figures"] += len(prose_figures(item))
+            refused.extend(
+                {"figure": figure.literal, "text": item[:300]}
+                for figure in unverified_figures([item], allowed=allowed, exempt=exempt)
+            )
 
     original = svc._validate_batch_prose_numerals
     svc._validate_batch_prose_numerals = collect

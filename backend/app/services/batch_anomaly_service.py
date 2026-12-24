@@ -68,9 +68,7 @@ from app.schemas.batch import (
 )
 from app.services import demo_seed
 from app.services.executive_report_service import (
-    _SOURCE_NUMERAL_PATTERN,
     BACKOFF_BASE_SECONDS,
-    EXEMPT_PROSE_FIGURES,
     TEMPERATURE,
     TOP_P,
     AdvisorUnavailableError,
@@ -78,16 +76,14 @@ from app.services.executive_report_service import (
     ReportSlotTimeoutError,
     _finish_reason,
     _GenerativeClient,
-    _is_audit_figure,
     _is_transient,
-    _numerals,
-    _prose_figures,
     _thinking_config,
     build_vertex_client,
     default_jitter,
     report_worker_slot,
 )
 from app.services.file_validator import is_formula_injection, neutralize_formula_value
+from app.services.prose_guard import source_numerals, unverified_figures
 from app.services.storage_service import StorageProvider, batch_key, get_storage_provider
 from app.services.vertex_usage_service import vertex_permit
 
@@ -930,7 +926,7 @@ def batch_ground_truth_figures(
         if median > 0:
             values.append(amount / median)
         for text in (candidate.explanation, *candidate.audit_flags):
-            values += [value for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)]
+            values += source_numerals(text)
     return sorted({float(value) for value in values if math.isfinite(value)})
 
 
@@ -962,7 +958,7 @@ def batch_identifier_figures(
     return frozenset(
         [
             *lengths,
-            *(value for text in texts for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)),
+            *(value for text in texts for value in source_numerals(text)),
         ]
     )
 
@@ -976,16 +972,10 @@ def _validate_batch_prose_numerals(
     tokens pass as exact values; any other figure must be one of `allowed` at the precision it is
     written with, a magnitude suffix (`$171.8K`) included.
     """
-    for text in texts:
-        for figure in _prose_figures(text):
-            if figure.scale is None and (
-                figure.value in EXEMPT_PROSE_FIGURES or figure.value in exempt
-            ):
-                continue
-            if not _is_audit_figure(figure, allowed):
-                raise AdvisorUnavailableError(
-                    f"LLM batch prose contains unverified quantitative figure: {figure.literal!r}"
-                )
+    for figure in unverified_figures(texts, allowed=allowed, exempt=exempt):
+        raise AdvisorUnavailableError(
+            f"LLM batch prose contains unverified quantitative figure: {figure.literal!r}"
+        )
 
 
 def reconcile_batch_synthesis(
