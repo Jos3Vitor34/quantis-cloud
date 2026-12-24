@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
@@ -382,6 +382,39 @@ describe("SlideOver", () => {
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open" })).toHaveFocus();
+  });
+
+  it("goes from its last control back to its first one, and the other way with Shift", async () => {
+    render(<Drawer />);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    await userEvent.click(screen.getByLabelText("Inside"));
+
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+
+    await userEvent.tab({ shift: true });
+    expect(screen.getByLabelText("Inside")).toHaveFocus();
+  });
+
+  it("goes to its last control with Shift+Tab as soon as it opens", async () => {
+    render(<Drawer />);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    await userEvent.tab({ shift: true });
+
+    expect(screen.getByLabelText("Inside")).toHaveFocus();
+  });
+
+  it("brings the focus back in when it is no longer on any control", async () => {
+    render(<Drawer />);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    act(() => {
+      screen.getByRole("dialog").blur();
+    });
+
+    await userEvent.tab();
+
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
   });
 });
 
