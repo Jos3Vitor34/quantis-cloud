@@ -8,14 +8,14 @@ subagents. Each task is a failing test (Red commit), then the code (Green commit
 `missing_ratio` still count non-blank data rows; whole-column and header findings keep a null row;
 batches do not change.
 
-## 1. [ ] The marker: `models/audit_job.py`, migration `0007_row_index_basis`
+## 1. [x] The marker: `models/audit_job.py`, migration `0007_row_index_basis`
 
 - `AuditRowIndexBasis = Literal["DATA_ROW", "PHYSICAL"]`; `row_index_basis`, `String(16)`, not null,
   default `DATA_ROW` in the ORM and in SQL, CHECK `ck_audit_jobs_row_index_basis`.
 - Tests: the model; the column after the upgrade; the previous revision still inserts and its rows
   read `DATA_ROW`; the CHECK refuses another value; the downgrade drops only this.
 
-## 2. [ ] The export reads either numbering: `statistical_engine._Table`, `excel_exporter.py`
+## 2. [x] The export reads either numbering: `statistical_engine._Table`, `excel_exporter.py`
 
 - `_Table.row_numbers: array[int]`, filled by `_collect`.
 - `ExportContext.row_index_basis`, required, taken from the job. `_write_data` matches by number or by
@@ -23,7 +23,7 @@ batches do not change.
 - Tests: one source with blank rows before the header and between the data, exported with each basis:
   the same cells are highlighted. A missing row in the .xlsx counts like a blank one.
 
-## 3. [ ] Findings say the sheet row: `statistical_engine.py`, `audit_service._complete`, `demo_seed.py`
+## 3. [x] Findings say the sheet row: `statistical_engine.py`, `audit_service._complete`, `demo_seed.py`
 
 Together, because a job must never have one without the other.
 
@@ -34,7 +34,7 @@ Together, because a job must never have one without the other.
   the existing tests go up by one, for their header.
 - The export of an uploaded file with blank rows, through the API.
 
-## 4. [ ] What describes it
+## 4. [x] What describes it
 
 `python -m scripts.sync_openapi_docs`; `UPDATE_RULES_PROSE_FIXTURE=1` for the prose fixture; the
 comment in `types/audit.ts`; the docstrings; `CLAUDE.md`.
