@@ -636,7 +636,10 @@ def test_a_bracket_inside_a_string_literal_is_not_dangerous(formula: str) -> Non
         # Shaped like a structured reference, but part of a link.
         "=[@book.xlsx]Sheet1!A1",
         "=[@book.xlsx]!Total",
+        "=[@book].xlsx!Total",
         "=Table1[Amount]!A1",
+        "='Q 1'Table1[Amount]",
+        "=1.Table1[Amount]",
         "=Table1[Amount]Sheet1!A1",
         "=Table1[Amount]'Q 1'!A1",
         "='Table1[Amount]'!A1",
@@ -659,6 +662,7 @@ def test_a_bracket_inside_a_string_literal_is_not_dangerous(formula: str) -> Non
         '=_xlfn.INDIRECT("[rates.xlsx]Q1!B2")',
         # An unclosed quote hides nothing.
         '="a"" & [1]S!A1',
+        '="[1]S!A1""',
         # The other rules still read the whole formula.
         "=Table1[Amount]&cmd|'/C calc'!A0",
         '=HYPERLINK(Table1[Link],"[h]")',

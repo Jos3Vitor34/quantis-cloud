@@ -63,15 +63,14 @@ _SIGNED_NUMBER_OR_PLACEHOLDER = re.compile(
 )
 # Formula content that reaches outside the workbook (research.md section 3, T029b). A `|` is DDE
 # (`program|topic!item`); a plain `Sheet2!A1` bang is an in-workbook reference and is not
-# matched. `[` marks an external workbook (`[1]Sheet1!A1`, `'C:\dir\[book.xlsx]Sheet'!A1`).
-# IMAGE (also `_xlfn.IMAGE`) fetches a remote picture; REGISTER loads an XLM/DLL entry point.
+# matched. IMAGE (also `_xlfn.IMAGE`) fetches a remote picture; REGISTER loads an XLM/DLL entry
+# point.
 _DANGEROUS_XLSX_FORMULA = re.compile(
     r"\|"
     r"|\b(?:WEBSERVICE|FILTERXML|HYPERLINK|CALL|REGISTER(?:\.ID)?|EXEC|SYSTEM|SHELL|RTD|INFO"
     r"|(?:_xlfn\.)?IMAGE)\s*\("
     r"|\b(?:https?|ftp|file)://"
-    r"|\\\\"
-    r"|\[",
+    r"|\\\\",
     re.IGNORECASE,
 )
 # Feature 005: a command word is dangerous only where Excel would run it, right after the
@@ -81,8 +80,31 @@ _COMMAND_WORDS = r"(?:cmd|powershell|pwsh|msexe|sh|bash)"
 _EXECUTED_COMMAND_WORD = re.compile(
     rf"^[=+\-@]\s*{_COMMAND_WORDS}\b|\b{_COMMAND_WORDS}\s*[|!]", re.IGNORECASE
 )
-# A run of double-quoted literals; Excel escapes a quote by doubling it (`"say ""hi"""`).
-_STRING_LITERALS = re.compile(r'(?:"[^"]*")+')
+# A `[` marks another workbook (`[1]Sheet1!A1`, `'C:\dir\[book.xlsx]Sheet'!A1`), except in a string
+# literal and in a structured reference to a Table of this one. In a column name `[`, `]`, `'` and
+# `#` are escaped with `'`, and so is a leading `@`, which means "this row" by itself.
+_COLUMN = r"(?:[^\[\]'#@]|'[\[\]'#@])(?:[^\[\]'#]|'[\[\]'#@])*+"
+_ITEM = r"#(?:All|Data|Headers|Totals|This Row)"
+_THIS_ROW = rf"@(?:{_COLUMN}|\[{_COLUMN}\](?::\[{_COLUMN}\])?)?"
+_MORE_PARTS = rf"(?:\s*+[,:]\s*+\[(?:{_ITEM}|{_COLUMN})\])*+\s*+"
+_NAMED = (
+    rf"[^\W\d][\w.]*+"
+    rf"\[(?:{_ITEM}|{_THIS_ROW}|{_COLUMN}|\s*+\[(?:{_ITEM}|{_COLUMN})\]{_MORE_PARTS})?\]"
+)
+# Without the Table's name `[Amount]` would read like the `[1]` of a link: only `@` and `#` forms.
+_UNNAMED = rf"\[(?:{_ITEM}|{_THIS_ROW}|\s*+\[{_ITEM}\]{_MORE_PARTS})\]"
+# What a formula quotes or names, read in one pass so that a quote inside one kind of span never
+# opens another. Excel escapes a quote by doubling it (`"say ""hi"""`, `'Bob''s'!A1`). A structured
+# reference touches no `!`, quote or name, or it is part of a link (`Book.xlsx!Table1[Amount]`).
+# The possessive quantifiers keep hostile text linear.
+_FORMULA_SPANS = re.compile(
+    r"(?P<quoted>'(?:[^']|'')*+')"
+    r'|(?P<literal>"(?:[^"]|"")*+")'
+    rf"|(?P<table>(?<![\w.!'\\])(?:{_NAMED}|{_UNNAMED})(?![\w.!']))",
+    re.IGNORECASE,
+)
+# INDIRECT (also `_xlfn.INDIRECT`) turns text into a reference.
+_INDIRECT_CALL = re.compile(r"\bINDIRECT\s*\(", re.IGNORECASE)
 _PANDAS_PLACEHOLDER = re.compile(r"Unnamed:\s*\d+")
 _WHITESPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f]+")
 
@@ -219,24 +241,42 @@ def is_formula_injection(value: object) -> bool:
     )
 
 
+def _set_aside(formula: str, *kinds: str) -> str:
+    """The formula with `""` in place of its spans of these kinds (groups of `_FORMULA_SPANS`)."""
+    return _FORMULA_SPANS.sub(lambda span: '""' if span.lastgroup in kinds else span[0], formula)
+
+
+def _may_leave_the_workbook(formula: str) -> bool:
+    """Whether a `[` is left once the harmless ones, in Tables and literals, are set aside.
+
+    What is not recognised counts as a link: a mistake is a false alarm, never a missed link.
+    """
+    if "[" not in formula:
+        return False
+    kinds = ("table",) if _INDIRECT_CALL.search(formula) else ("table", "literal")
+    return "[" in _set_aside(formula, *kinds)
+
+
 def is_dangerous_xlsx_formula(value: object) -> bool:
     """True for formula text that runs commands or reaches outside the workbook.
 
     DDE (`=cmd|' /C calc'!A0`), command names where they run (right after the formula prefix,
     or before `|` / `!`, outside string literals), WEBSERVICE/FILTERXML/HYPERLINK/CALL/REGISTER/
     REGISTER.ID/EXEC/SYSTEM/SHELL/RTD/INFO/IMAGE calls, URIs, UNC paths and external workbook
-    references. Plain computations (`=SUM(A1:A9)`, `=A2*B2`, `=Rates!B4`) and command words
-    inside a string literal (`=VLOOKUP("cmd",A:B,2)`) are not dangerous. Only text that starts
-    with a formula trigger (`=`, `+`, `-`, `@`) can be dangerous.
+    references. Plain computations (`=SUM(A1:A9)`, `=A2*B2`, `=Rates!B4`), structured references
+    (`=SUM(Table1[Amount])`) and command words or brackets inside a string literal
+    (`=VLOOKUP("cmd",A:B,2)`, `=TEXT(A2,"[h]:mm")`) are not dangerous. Only text that starts with a
+    formula trigger (`=`, `+`, `-`, `@`) can be dangerous.
     """
     if not isinstance(value, str):
         return False
     text = value.strip()
     if not text.startswith(FORMULA_TRIGGERS):
         return False
-    if _DANGEROUS_XLSX_FORMULA.search(text) is not None:
+    if _DANGEROUS_XLSX_FORMULA.search(text) is not None or _may_leave_the_workbook(text):
         return True
-    return _EXECUTED_COMMAND_WORD.search(_STRING_LITERALS.sub('""', text)) is not None
+    code = _set_aside(text, "literal") if '"' in text else text
+    return _EXECUTED_COMMAND_WORD.search(code) is not None
 
 
 def neutralize_formula_value(value: str) -> str:
