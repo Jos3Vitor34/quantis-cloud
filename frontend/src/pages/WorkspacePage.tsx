@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Navigate } from "react-router-dom";
 
-import { AccountSecurityPanel, PasswordChangeNotice } from "../components/AccountSecurityPanel";
+import { AccountSecurityNotices, AccountSecurityPanel } from "../components/AccountSecurityPanel";
 import { AnomalyTable } from "../components/AnomalyTable";
 import type { AnomalyFilters } from "../components/AnomalyTable";
 import { AuditUploadForm } from "../components/AuditUploadForm";
@@ -40,7 +40,7 @@ import { SectionIcon } from "../components/ui/SectionIcon";
 import { SlideOver } from "../components/ui/SlideOver";
 import { Inset, Panel, Skeleton } from "../components/ui/Surface";
 import { useAuth } from "../context/AuthContext";
-import { usePasswordChange } from "../hooks/usePasswordChange";
+import { useAttempt } from "../hooks/useAttempt";
 import type { Formatters } from "../i18n/format";
 import { useI18n } from "../i18n/I18nProvider";
 import type { Messages } from "../i18n/messages";
@@ -922,16 +922,23 @@ function AuditWorkspace({
 
 /** Landing page after sign-in: upload, audit list with live status, and reports. */
 export function WorkspacePage() {
-  const { session, signOut, signOutAll } = useAuth();
+  const { session, sessionEnd, signOut, signOutAll: endEverySession, changePassword } = useAuth();
   const { t } = useI18n();
   const [signingOut, setSigningOut] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
-  const passwordChange = usePasswordChange();
+  const passwordChange = useAttempt(changePassword);
+  const signOutAll = useAttempt(endEverySession);
   const [activeModule, setActiveModule] = useState<WorkspaceModule>("audits");
   const [auditTab, setAuditTab] = useState<AuditDetailTab>("risks");
 
+  // The user asked to go, so the sign-in form does not open, whatever `sessionEnd` says: a request
+  // refused while they sign out everywhere would blame another device for it.
+  const leaving = signingOut || signOutAll.pending || signOutAll.outcome?.done === true;
+
   if (session === null) {
-    return <Navigate to="/" replace state={signingOut ? undefined : { requireAuth: true }} />;
+    // Nor for a demo that ended: its visitor has no password to type.
+    const requireAuth = !leaving && sessionEnd !== "demo_ended";
+    return <Navigate to="/" replace state={requireAuth ? { requireAuth } : undefined} />;
   }
 
   function handleOutlineNavigate(sectionId: string) {
@@ -948,23 +955,12 @@ export function WorkspacePage() {
   const busyLabel = session.user.is_demo ? t.banner.endingDemo : t.banner.signingOut;
 
   function handleSignOut() {
-    if (signingOut) {
+    if (leaving) {
       return;
     }
     // No reset afterwards: signing out always ends the session, which leaves this page.
     setSigningOut(true);
     void signOut();
-  }
-
-  async function handleSignOutAll() {
-    setSigningOut(true);
-    try {
-      await signOutAll();
-    } catch (caught) {
-      // The server did not do it, so the session goes on; the panel says why.
-      setSigningOut(false);
-      throw caught;
-    }
   }
 
   return (
@@ -995,21 +991,16 @@ export function WorkspacePage() {
               type="button"
               onClick={handleSignOut}
               // aria-disabled instead of `disabled` keeps keyboard focus on the button.
-              aria-disabled={signingOut}
-              aria-busy={signingOut}
+              aria-disabled={leaving}
+              aria-busy={leaving}
               className={HEADER_ACTION}
             >
-              {signingOut ? busyLabel : idleLabel}
+              {leaving ? busyLabel : idleLabel}
             </button>
           </div>
         </div>
-        {!securityOpen && passwordChange.outcome !== null && (
-          <div className={`${PAGE_WIDTH} pb-2`}>
-            <PasswordChangeNotice
-              outcome={passwordChange.outcome}
-              onDismiss={passwordChange.dismiss}
-            />
-          </div>
+        {!securityOpen && (
+          <AccountSecurityNotices passwordChange={passwordChange} signOutAll={signOutAll} />
         )}
       </header>
       <main className={`${PAGE_WIDTH} px-4 py-8 sm:px-6`}>
@@ -1095,9 +1086,10 @@ export function WorkspacePage() {
           setSecurityOpen(false);
           // What the panel has already shown is not repeated in the page.
           passwordChange.dismiss();
+          signOutAll.dismiss();
         }}
       >
-        <AccountSecurityPanel passwordChange={passwordChange} onSignOutAll={handleSignOutAll} />
+        <AccountSecurityPanel passwordChange={passwordChange} signOutAll={signOutAll} />
       </SlideOver>
     </>
   );

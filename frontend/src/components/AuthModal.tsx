@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 
 import { TextField } from "./TextField";
@@ -6,6 +6,7 @@ import { Button } from "./ui/Button";
 import { LINK } from "./ui/controls";
 import { cx } from "./ui/cx";
 import { useAuth } from "../context/AuthContext";
+import { useDialogFocus } from "../hooks/useDialogFocus";
 import { useI18n } from "../i18n/I18nProvider";
 import { ApiError, registerUser } from "../services/authApi";
 import { describeError } from "../services/describeError";
@@ -298,21 +299,7 @@ export function AuthModal({
   const { sessionEnd } = useAuth();
   const { t } = useI18n();
   const titleId = useId();
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        onClose();
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, onClose]);
+  const dialogRef = useDialogFocus(open, onClose);
 
   if (!open) {
     return null;
@@ -327,10 +314,12 @@ export function AuthModal({
         className="fixed inset-0 bg-ink/35 backdrop-blur-[2px] transition-opacity duration-200 motion-reduce:transition-none"
       />
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="relative z-10 w-full max-w-md animate-fade-up rounded-lg border border-rule bg-surface p-5 shadow-panel-hover md:p-6 motion-reduce:animate-none"
+        className="relative z-10 w-full max-w-md animate-fade-up rounded-lg border border-rule bg-surface p-5 shadow-panel-hover outline-none md:p-6 motion-reduce:animate-none"
       >
         <div className="flex items-start justify-between gap-4">
           <h2 id={titleId} className="font-display text-h2 font-semibold text-ink">
@@ -388,7 +377,9 @@ export function AuthModal({
                 {t.login.accountCreated}
               </p>
             ) : (
-              sessionEnd !== null && (
+              // A demo visitor has no password; the landing page tells them instead.
+              sessionEnd !== null &&
+              sessionEnd !== "demo_ended" && (
                 <p
                   role="alert"
                   className="mt-4 rounded-md border border-rule bg-sunken px-3 py-2 text-ui"

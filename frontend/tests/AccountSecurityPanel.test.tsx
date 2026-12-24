@@ -486,6 +486,71 @@ describe("signing out of every device in the panel", () => {
   });
 });
 
+describe("closing the panel while signing out of every device", () => {
+  const FAILED =
+    "Your other devices may still be signed in. Unable to reach the server. Check your connection and try again.";
+  const close = () => userEvent.click(screen.getByRole("button", { name: "Close" }));
+  const reopen = () => userEvent.click(screen.getByRole("button", { name: "Account security" }));
+
+  /** Starts a sign-out the server has not answered yet; the function returned loses its answer. */
+  async function startHeldSignOut(): Promise<() => void> {
+    let lose: (reason: Error) => void = () => undefined;
+    route({
+      [LOGOUT_ALL]: () =>
+        new Promise<Response>((_resolve, reject) => {
+          lose = reject;
+        }),
+    });
+    await openPanel();
+    await userEvent.click(screen.getByRole("button", { name: "Sign out of all devices" }));
+    return () => {
+      lose(new TypeError("Failed to fetch"));
+    };
+  }
+
+  it("says in the workspace that it failed, until the user dismisses it", async () => {
+    const loseAnswer = await startHeldSignOut();
+    await close();
+
+    loseAnswer();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(FAILED);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign out" })).toHaveAttribute(
+      "aria-disabled",
+      "false",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows the same attempt, still running, when the panel is opened again", async () => {
+    const loseAnswer = await startHeldSignOut();
+    await close();
+
+    await reopen();
+
+    const pending = screen.getByRole("button", { name: "Signing out of all devices…" });
+    expect(pending).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(pending);
+    loseAnswer();
+    // One alert: the panel says it, so the workspace behind it does not.
+    expect(await screen.findByRole("alert")).toHaveTextContent(/unable to reach the server/i);
+    expect(screen.getByRole("dialog")).toContainElement(screen.getByRole("alert"));
+    expect(callsTo(LOGOUT_ALL)).toHaveLength(1);
+  });
+
+  it("does not repeat in the workspace what the panel already said", async () => {
+    const loseAnswer = await startHeldSignOut();
+    loseAnswer();
+    await screen.findByRole("alert");
+
+    await close();
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
+
 describe("account security panel in Portuguese", () => {
   async function openPanelInPortuguese(): Promise<HTMLElement> {
     renderAppInPortuguese();
@@ -589,6 +654,25 @@ describe("account security panel in Portuguese", () => {
       "A sua senha não foi alterada. A senha atual está incorreta.",
     );
     expect(screen.getByRole("button", { name: "Dispensar" })).toBeVisible();
+  });
+
+  it("says in the workspace that signing out of every device failed", async () => {
+    let lose: (reason: Error) => void = () => undefined;
+    route({
+      [LOGOUT_ALL]: () =>
+        new Promise<Response>((_resolve, reject) => {
+          lose = reject;
+        }),
+    });
+    await openPanelInPortuguese();
+    await userEvent.click(screen.getByRole("button", { name: "Sair de todos os dispositivos" }));
+    await userEvent.click(screen.getByRole("button", { name: "Fechar" }));
+
+    lose(new TypeError("Failed to fetch"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Os seus outros dispositivos podem continuar conectados. Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.",
+    );
   });
 
   it("signs out of every device", async () => {

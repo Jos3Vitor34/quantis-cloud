@@ -89,6 +89,8 @@ export const ptBR: Messages = {
       ended: "Sua sessão terminou. Entre novamente.",
       password_unconfirmed:
         "Sua sessão terminou depois de uma troca de senha que não pôde ser confirmada. Entre com a nova senha; se ela não funcionar, use a antiga.",
+      demo_ended:
+        "Sua sessão de demonstração terminou. Inicie outra para continuar explorando; ela recomeça com os dados de exemplo.",
     },
     email: "E-mail",
     password: "Senha",
@@ -159,6 +161,7 @@ export const ptBR: Messages = {
     signOutAllIntro:
       "Encerra todas as sessões da sua conta, inclusive esta. Use se você perdeu um dispositivo ou entrou em um que não é de confiança.",
     signingOutAll: "Saindo de todos os dispositivos…",
+    signOutAllFailed: "Os seus outros dispositivos podem continuar conectados.",
   },
   banner: {
     mode: "Modo de avaliação.",

@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-24 (through PR #56, plus the session notices). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-24 (through PR #57, plus the session follow-ups). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -88,7 +88,8 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | Abuse and cost limits | `2026-12-22-abuse-and-cost-limits` | `core/rate_limit`, `cd.yml`, `frontend/nginx.conf.template` |
 | Standard-account retention | `2026-12-22-standard-account-retention` | `maintenance_service` |
 | READMEs and API descriptions | `2026-12-23-readme-and-openapi` | `core/openapi_docs.py`, `scripts/sync_openapi_docs.py` |
-| Session notices and drawer | `2026-12-24-session-notices-and-drawer` | `AuthContext.sessionEnd`, `usePasswordChange`, `SlideOver` |
+| Session notices and drawer | `2026-12-24-session-notices-and-drawer` | `AuthContext.sessionEnd`, `AccountSecurityPanel`, `SlideOver` |
+| Session follow-ups | `2026-12-24-session-followups` | `useAttempt`, `useDialogFocus`, `LoginPage` |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -153,7 +154,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - Vertex SDK imports stay lazy; services never import `task_dispatcher` (dispatch belongs in endpoints).
 - Gemini 4 ignores `temperature`/`top_p`/`top_k`; determinism comes from reconciliation and the numeral guard.
 - pt-BR prose: the UI translates only rules-engine text, never the model's (`is_fallback`). `localizeRules.ts` matches the backend's English wording. `test_rules_prose_fixture.py` pins that wording in `frontend/tests/fixtures/rulesEngineProse.json`; after changing any rules-engine sentence, regenerate it (`UPDATE_RULES_PROSE_FIXTURE=1`) and teach `localizeRules.ts` the new text until `localizeRulesFixture.test.ts` passes.
-- Frontend: call authenticated APIs through `authorizedRequest` (renews once on 401; `AUTH_TOKEN_REVOKED` ends the session, unless a password change in flight is about to bring new tokens). Whatever replaces the tokens awaits `tokensSettled()` first. Whatever ends a session because the server refused it goes through `endRefusedSession`, so the sign-in form can say why. Only a 4xx proves that a password change did not happen; any other failure is `password_change_unconfirmed`. Tokens live in memory only. Outside `I18nProvider`, `useI18n()` is English; `ptBR.ts` is typed `Messages`, so a missing key fails `tsc`.
+- Frontend: call authenticated APIs through `authorizedRequest` (renews once on 401; `AUTH_TOKEN_REVOKED` ends the session, unless a password change in flight is about to bring new tokens). Whatever replaces the tokens awaits `tokensSettled()` first. Whatever ends a session because the server refused it goes through `endRefusedSession`, so the landing page can say why. An action whose outcome must outlive its panel is a `useAttempt` held by the page; a modal dialog gets its focus and keys from `useDialogFocus`. Only a 4xx proves that a password change did not happen; any other failure is `password_change_unconfirmed`. Tokens live in memory only. Outside `I18nProvider`, `useI18n()` is English; `ptBR.ts` is typed `Messages`, so a missing key fails `tsc`.
 
 ### Maintenance
 - A new `*_RATE_LIMIT_PER_*` setting must also be raised in `load_test.RAISED_BUDGETS` (a test counts them): the load run has one address.

@@ -28,14 +28,14 @@ export interface Session {
 }
 
 /**
- * Why the server ended a standard session the user had not left: its tokens were revoked, it
- * could not be renewed any more, or a password change that got no answer seems to have worked.
+ * Why the server ended a session the user had not left: its tokens were revoked, it could not be
+ * renewed any more, a password change that got no answer seems to have worked, or it was a demo.
  */
-export type SessionEnd = "revoked" | "ended" | "password_unconfirmed";
+export type SessionEnd = "revoked" | "ended" | "password_unconfirmed" | "demo_ended";
 
 interface AuthContextValue {
   session: Session | null;
-  /** Null while signed in, after a sign-out the user asked for, and after a demo session. */
+  /** Null while signed in and after a sign-out the user asked for. */
   sessionEnd: SessionEnd | null;
   /** Rejects with `ApiError` when the demo session cannot be created. */
   startDemoSession: () => Promise<void>;
@@ -108,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSessionEnd(end);
   }, []);
 
-  /** Ends the session because the server refused it, and keeps the reason for the sign-in form. */
+  /** Ends the session because the server refused it, and keeps the reason for the landing page. */
   const endRefusedSession = useCallback(
     (refusal: ApiError) => {
       const current = sessionRef.current;
@@ -116,7 +116,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return; // a request that failed together with this one has already ended it
       }
       if (current.user.is_demo) {
-        replaceSession(null);
+        replaceSession(null, "demo_ended");
       } else if (changeUnconfirmed.current) {
         replaceSession(null, "password_unconfirmed");
       } else {
