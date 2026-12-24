@@ -1284,7 +1284,7 @@ def _assessment_values(assessment: BatchAssessment) -> dict[str, Any]:
 
 
 @functools.cache
-def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
+def _build_sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
     """Batch and finding rows of every sample, built once per process."""
     rows = []
     for sample in SAMPLE_BATCHES:
@@ -1314,6 +1314,10 @@ def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
         ]
         rows.append((batch, anomalies))
     return tuple(rows)
+
+
+def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
+    return _build_sample_rows()
 
 
 def sample_fingerprint() -> str:

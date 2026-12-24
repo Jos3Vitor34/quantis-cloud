@@ -278,7 +278,7 @@ def audit_sample(sample: SampleAudit) -> AuditOutcome:
 
 
 @functools.cache
-def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
+def _build_sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
     """Job and anomaly rows of every sample, built once per process."""
     seeded = []
     for sample in SAMPLE_AUDITS:
@@ -319,6 +319,10 @@ def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
         ]
         seeded.append((job, anomalies))
     return tuple(seeded)
+
+
+def _sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], ...]:
+    return _build_sample_rows()
 
 
 _DECIMAL_IN_TEXT = re.compile(r"-?\d+\.\d+(?:e[-+]?\d+)?")
