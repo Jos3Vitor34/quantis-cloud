@@ -2105,7 +2105,8 @@ def test_a_number_is_read_in_the_format_of_its_column(
     inferred, lowest, highest = amounts_of(cells)
 
     assert inferred == "NUMERIC"
-    assert (lowest, highest) == (pytest.approx(low), pytest.approx(high))
+    assert lowest == pytest.approx(low)
+    assert highest == pytest.approx(high)
 
 
 @pytest.mark.parametrize(
@@ -2160,7 +2161,8 @@ def test_text_cells_of_a_workbook_are_read_in_the_format_of_their_column() -> No
         1500.0,
         2000.0,
     )
-    assert (amount.min_value, amount.max_value) == (3.5, pytest.approx(1245.8))
+    assert amount.min_value == 3.5
+    assert amount.max_value == pytest.approx(1245.8)
 
 
 def brazilian_amount(text: str) -> str:
