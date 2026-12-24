@@ -103,7 +103,7 @@
 ## 4. SDK Alignment (`google-genai`) & Pytest Mocking Strategy
 
 - **Decision**:
-  - Feature 003 already installed `google-genai>=1.0.0,<2`, `google-cloud-storage>=2.18.0,<4`, `google-cloud-tasks>=2.16.0,<3`, and `google-auth>=2.35.0,<3`.
+  - Feature 003 originally installed `google-genai>=1.0.0,<2` (upgraded to `google-genai>=3.12,<4` with `httpx2>=2.0,<3` in PR #63), alongside `google-cloud-storage>=2.18.0,<4`, `google-cloud-tasks>=2.16.0,<3`, and `google-auth>=2.35.0,<3`.
   - Use `google-genai` (`vertexai=True`) as the sole Vertex AI SDK — the unused `google-cloud-aiplatform` package initially planned for Feature 004 was removed in PR #31 (shrinking the API image from 1,055 MB to 832 MB, guarded by `test_the_production_image_carries_no_vertex_ai_platform_sdk`) — and provide clean injectable client factories in `batch_anomaly_service.py`, `storage_service.py`, and `task_dispatcher.py` so `pytest` unit and integration fixtures can mock GCS, Cloud Tasks, and Vertex AI deterministically without network I/O or gRPC C-extension blocking on Windows.
 - **Rationale**:
   - Keeps the backend aligned with the Constitution (`google-genai` SDK), avoids shipping unused gRPC/Vertex platform dependencies, and keeps the test suite fast and 100% offline.

@@ -14,7 +14,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from google import genai
 from google.genai import errors, types
@@ -700,7 +700,7 @@ def bad_request() -> errors.APIError:
     [
         pytest.param(rate_limited, id="429"),
         pytest.param(unavailable, id="503"),
-        pytest.param(lambda: httpx.ReadTimeout("timed out"), id="timeout"),
+        pytest.param(lambda: httpx2.ReadTimeout("timed out"), id="timeout"),
     ],
 )
 def test_transient_errors_are_retried_with_exponential_backoff(
@@ -755,9 +755,16 @@ def test_vertex_max_retries_bounds_the_attempts() -> None:
     assert len(client.models.calls) == 1
 
 
-def test_a_non_transient_error_is_not_retried() -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(bad_request, id="400"),
+        pytest.param(lambda: httpx2.ConnectError("refused"), id="connection-refused"),
+    ],
+)
+def test_a_non_transient_error_is_not_retried(error: Callable[[], BaseException]) -> None:
     sleeps: list[float] = []
-    advisor, client = advisor_for([bad_request(), json.dumps(llm_payload())], sleeps=sleeps)
+    advisor, client = advisor_for([error(), json.dumps(llm_payload())], sleeps=sleeps)
 
     with pytest.raises(AdvisorUnavailableError):
         advisor.synthesize("prompt")

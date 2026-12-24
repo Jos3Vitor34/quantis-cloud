@@ -22,7 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, get_args
 
-import httpx
+import httpx2
 import pytest
 from google.genai import errors, types
 from pydantic import ValidationError
@@ -955,7 +955,7 @@ def bad_request() -> errors.APIError:
 TRANSIENT = [
     pytest.param(rate_limited, id="429"),
     pytest.param(unavailable, id="503"),
-    pytest.param(lambda: httpx.ReadTimeout("timed out"), id="timeout"),
+    pytest.param(lambda: httpx2.ReadTimeout("timed out"), id="timeout"),
 ]
 
 

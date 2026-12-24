@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-24 (through PR #61, plus the row number of the sheet). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-24 (through PR #62, plus google-genai 3). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -29,7 +29,7 @@ Per-feature contract copies and the tests that police them:
 - Parity of the generated document compares structure, not `servers` or `info.contact`; its prose has its own test. `normalize_schema` (`tests/contract/openapi_helpers.py`) drops FastAPI's `format: binary` when `contentMediaType` is present (FastAPI ≥ 0.165).
 
 ## 3. Core Technical Invariants
-- **Backend**: Python 3.12, FastAPI, SQLAlchemy 2.0 async (`AsyncSession`, `Mapped[...]`, `asyncpg`; `<2.1`), Alembic, Pydantic v2 (`.model_dump()`, never `.dict()`), `pydantic-settings`, PyJWT, httpx, numpy/openpyxl, `google-genai`, `google-cloud-{storage,tasks}`.
+- **Backend**: Python 3.12, FastAPI, SQLAlchemy 2.0 async (`AsyncSession`, `Mapped[...]`, `asyncpg`; `<2.1`), Alembic, Pydantic v2 (`.model_dump()`, never `.dict()`), `pydantic-settings`, PyJWT, numpy/openpyxl, `google-genai` 3 with its `httpx2` client (`httpx` is for the tests only), `google-cloud-{storage,tasks}`.
 - **Frontend**: React 18, TypeScript 5 strict (no `any`), Vite, Tailwind v4, React Router, Vitest + RTL, Playwright Test (e2e). Ledger design system: `FRONTEND_DESIGN.md`, `components/ui/*`, self-hosted Plus Jakarta Sans / DM Sans / Roboto Mono; Light, Dark ("Night Ledger") and System themes (`hooks/useTheme.ts`).
 - **Security**: Argon2id only (`pwdlib[argon2]`, t=3, m=65536, p=4). HS256 access JWT (15 min) + opaque refresh token (`secrets.token_urlsafe(48)`, stored as SHA-256 `token_hash`, single-use rotation). No hardcoded secrets (`.env` ignored, `.env.example` versioned, prod secrets in Secret Manager). Pre-commit runs `gitleaks` + `ruff`.
 - **Memory (1 GiB instance)**: `core/body_guard.py` bounds every request body before it is parsed (16 KiB; batches 5 MiB; uploads the tier's cap) and reads large ones only for signed-in callers, a few at a time. `services/workbook_guard.py` bounds what an .xlsx may keep. A new route that takes a bigger body needs a rule in `main._body_rules`; read workbooks through `LedgerWorkbook`, never `openpyxl.load_workbook`. It overrides openpyxl's private worksheet parser, so openpyxl stays `<3.2`.
@@ -93,6 +93,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | Structured references and Excel errors | `2026-12-24-structured-refs-and-excel-errors` | `file_validator._FORMULA_SPANS`, `statistical_engine.EXCEL_ERROR_VALUES` |
 | Polls during a large export | `2026-12-24-export-stalls` | `main.THREAD_SWITCH_INTERVAL_SECONDS`, `demo_seed._building_samples`, `load/limits.json` |
 | Row number of the sheet | `2026-12-24-physical-row-index` | `statistical_engine._Table.row_numbers`, migration `0007`, `excel_exporter._write_data` |
+| google-genai 3 | `2026-12-24-google-genai-3` | `executive_report_service._is_transient`, `tests/unit/test_vertex_sdk.py` |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -159,6 +160,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - Every call to the model needs a permit: pass `vertex_permit(settings)`, made on the event loop, to the advisor that runs in the worker thread. An advisor without one is not limited (only `scripts/vertex_smoke_test.py` does that).
 - Cloud Tasks are named (`audit-job-{id}`, `batch-eval-{id}`), so a repeated dispatch gets `AlreadyExists`, which counts as success. Their `dispatch_deadline` (600 s) matches the API's `--timeout=600` in `cd.yml`: change both.
 - In an .xlsx formula, a `[` that `_FORMULA_SPANS` does not recognise is a link to another workbook, so CRITICAL. A new harmless form goes into that pattern, next to the lookalikes in `test_a_bracket_that_may_leave_the_workbook_is_dangerous`; never loosen the check itself.
+- The advisors retry the timeouts of the SDK's own HTTP client (`httpx2` since google-genai 3), and the SDK must not retry by itself: a permit pays for one request. `test_vertex_sdk.py` checks both on the real client; the other tests raise the errors by hand and would not notice.
 - Vertex SDK imports stay lazy; services never import `task_dispatcher` (dispatch belongs in endpoints).
 - Gemini 4 ignores `temperature`/`top_p`/`top_k`; determinism comes from reconciliation and the numeral guard.
 - pt-BR prose: the UI translates only rules-engine text, never the model's (`is_fallback`). `localizeRules.ts` matches the backend's English wording. `test_rules_prose_fixture.py` pins that wording in `frontend/tests/fixtures/rulesEngineProse.json`; after changing any rules-engine sentence, regenerate it (`UPDATE_RULES_PROSE_FIXTURE=1`) and teach `localizeRules.ts` the new text until `localizeRulesFixture.test.ts` passes.
@@ -170,7 +172,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - After backend dependency changes run `uv lock` in `backend/` and commit `uv.lock` (Docker uses `uv sync --frozen --no-dev`). Tests keep `google-cloud-aiplatform` and `pandas` out of it: nothing needs them, and they only grew the image. `_PANDAS_PLACEHOLDER` and `NA_TOKENS` describe uploaded files and stay.
 - Keep the `ruff==` pin in `pyproject.toml` equal to the ruff rev in `.pre-commit-config.yaml` (tested). Dependabot moves only the first, so its Python group fails CI whenever ruff is in it: take its lock file into a branch and move the second by hand.
 - `tests/unit/test_cicd_workflows.py` pins the workflows and the Dependabot rules (monthly, at most 2 pull requests per ecosystem). Actions are written as `owner/action@<commit> # vX.Y.Z`, one commit per action, on a Node 24 major or later. `cd.yml` states every flag that bounds the cost.
-- Dependabot skips SQLAlchemy ≥ 2.1, openpyxl ≥ 3.2, google-genai ≥ 2, Python images ≥ 3.13, Node image majors, and the majors of TypeScript, React, jest-dom and `@types/node` (it follows the Node runtime: 22 in CI, 24 in the build image).
+- Dependabot skips SQLAlchemy ≥ 2.1, openpyxl ≥ 3.2, google-genai ≥ 4, Python images ≥ 3.13, Node image majors, and the majors of TypeScript, React, jest-dom and `@types/node` (it follows the Node runtime: 22 in CI, 24 in the build image).
 - The frontend CSP is rendered from `VITE_API_BASE_URL`'s origin at Docker build time.
 - `README.md` and `README.pt-BR.md` keep the same structure; change both.
 
@@ -178,7 +180,6 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc); AI prose in the visitor's language (today it is English in the pt-BR UI too; needs a locale in the prompt and the contract).
-- **`google-genai` 3.x**: it raises `httpx2` errors, and `_is_transient` (`executive_report_service.py`, shared by the batch advisor) retries only `httpx.TimeoutException`, so a client timeout would skip the retry. CI would stay green, because the tests' fake client raises the old exception. The upgrade needs a Red test with an `httpx2` timeout, the fix, and a live `scripts/vertex_smoke_test.py` run.
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only; the 10-character date fallback for non-ISO timestamps; older `tasks.md` files that still name `gemini-2.5-flash`.
 - **Numeral guard limits accepted with feature 006**: `120m` after a standard horizon is minutes, but any other bare `25m` is checked as `25`; no pattern reads a figure right after `word-` (`FY2026-250,000`).
 

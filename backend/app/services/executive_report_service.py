@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NamedTuple, Protocol, cast
 
-import httpx
+import httpx2
 from fastapi import Request, status
 from google import genai
 from google.genai import errors, types
@@ -221,7 +221,7 @@ TOP_P = 0.95
 # Thinking tokens (thinking_level=LOW on Gemini 4) count toward this limit, beside the JSON.
 MAX_OUTPUT_TOKENS = 8192
 # 429 ResourceExhausted, 503 ServiceUnavailable and 504 DeadlineExceeded; a client-side timeout
-# (httpx.TimeoutException) is retried as well. Anything else goes straight to the fallback.
+# (httpx2.TimeoutException) is retried as well. Anything else goes straight to the fallback.
 TRANSIENT_STATUS_CODES = frozenset({429, 503, 504})
 BACKOFF_BASE_SECONDS = 0.5
 BACKOFF_MAX_JITTER_SECONDS = 0.25
@@ -296,7 +296,7 @@ def default_jitter() -> float:
 def _is_transient(exc: Exception) -> bool:
     if isinstance(exc, errors.APIError):
         return exc.code in TRANSIENT_STATUS_CODES
-    return isinstance(exc, httpx.TimeoutException)
+    return isinstance(exc, httpx2.TimeoutException)
 
 
 def _thinking_config(model_name: str) -> types.ThinkingConfig | None:
