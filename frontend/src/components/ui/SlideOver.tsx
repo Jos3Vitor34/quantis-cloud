@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef } from "react";
+import { useId } from "react";
 import type { ReactNode } from "react";
 
 import { Button } from "./Button";
+import { useDialogFocus } from "../../hooks/useDialogFocus";
 
 export interface SlideOverProps {
   open: boolean;
@@ -11,61 +12,13 @@ export interface SlideOverProps {
   children: ReactNode;
 }
 
-const TABBABLE =
-  'a[href], button:not([disabled]), input:not([disabled], [hidden], [type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-/** Sends Tab from the last control to the first (Shift+Tab the other way), and in from outside. */
-function keepTabInside(event: KeyboardEvent, dialog: HTMLElement): void {
-  const controls = [...dialog.querySelectorAll<HTMLElement>(TABBABLE)];
-  const [first, last] = [controls[0], controls.at(-1)];
-  const active = document.activeElement;
-  const leaving = event.shiftKey
-    ? active === first || active === dialog
-    : active === last;
-  if (leaving || !dialog.contains(active)) {
-    event.preventDefault();
-    (event.shiftKey ? last : first)?.focus();
-  }
-}
-
 /**
  * Accessible slide-over drawer for secondary workflows (+ New audit, + New batch, account
- * security), keeping the workspace rail focused on switching between processed items. It takes
- * the focus when it opens, keeps Tab inside, and gives the focus back when it closes.
+ * security), keeping the workspace rail focused on switching between processed items.
  */
 export function SlideOver({ open, title, closeLabel, onClose, children }: SlideOverProps) {
   const titleId = useId();
-  const dialogRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const opener = document.activeElement;
-    dialogRef.current?.focus();
-    return () => {
-      if (opener instanceof HTMLElement) {
-        opener.focus();
-      }
-    };
-  }, [open]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        onClose();
-      } else if (event.key === "Tab" && dialogRef.current !== null) {
-        keepTabInside(event, dialogRef.current);
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, onClose]);
+  const dialogRef = useDialogFocus(open, onClose);
 
   if (!open) {
     return null;
