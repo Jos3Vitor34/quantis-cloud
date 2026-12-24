@@ -560,3 +560,141 @@ def test_benign_xlsx_formulas_are_not_dangerous(formula: str) -> None:
 @pytest.mark.parametrize("value", [None, 12, 1.5, True, "plain text", "http://example.com"])
 def test_values_without_a_formula_trigger_are_never_dangerous(value: object) -> None:
     assert is_dangerous_xlsx_formula(value) is False
+
+
+# --- Structured references: a `[` that stays in the workbook (design 2026-12-24) ---------------
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        # As Excel 16 stores them.
+        "=SUM(Table1[Amount])",
+        "=SUM(Table1[])",
+        "=ROWS(Table1[#All])",
+        "=SUM(Table1[#This Row])",
+        "=Table1[[#This Row],[Amount]]*2",
+        "=SUM(Table1[[#All],[Amount]])",
+        "=COUNTA(Table1[[#Headers],[Jan]:[Feb]])",
+        "=SUM(Table1[[#Data],[#Totals],[id]])",
+        "=SUM(Table1[[Jan]:[Feb]])",
+        "=SUM(Table1[ [ lead] ])",
+        "=ROUND(Ledger[[#This Row],[amount_usd]]/SUM(Ledger[amount_usd]),4)",
+        "=SUM(Vendas_2026.Q1[Preço (R$)],Vendas_2026.Q1[Nº])",
+        "=SUM(Table1[Valor\r\nTotal])",
+        "=SUM(Table1[Net '[USD']])",
+        "=SUM(Table1[it''s'#1])",
+        "=SUM(Table1[a@b])",
+        '=SUM(Table1[q"uote])&"x"',
+        "=SUM(Table1[x,y],Table1[bang!z],Table1[1])",
+        # As a person types them, or another program stores them.
+        "=SUM(Table1[@Amount])",
+        "=[@Amount]*[@[Net Amount]]",
+        "=SUM([@])",
+        "=SUM([@[Jan]:[Feb]])",
+        "=[[#This Row],[Amount]]+1",
+        "=SUM(table1[[#this row],[Amount]])",
+    ],
+)
+def test_structured_references_are_not_dangerous(formula: str) -> None:
+    assert is_dangerous_xlsx_formula(formula) is False
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        '=TEXT(A2,"[h]:mm")',
+        '=TEXT(A2,"[$-416]dd/mm/yyyy")',
+        '=IF(A2="[x]",1,2)',
+        '=IF(A2="say ""[x]"" twice",1,2)',
+        '=TEXT(Table1[[#This Row],[Hours]],"[h]:mm")',
+        '=INDIRECT_TOTAL&"[x]"',  # a defined name, not a call
+    ],
+)
+def test_a_bracket_inside_a_string_literal_is_not_dangerous(formula: str) -> None:
+    assert is_dangerous_xlsx_formula(formula) is False
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        # Another workbook, as Excel stores it and as a person types it.
+        "='[1]Q1 Rates'!B2",
+        "=SUM([1]!Rates[rate])",
+        "=[1]!Rates",
+        "=[book.xlsx]Sheet1!A1",
+        "=SUM(Book.xlsx!Table1[Amount])",
+        "=SUM('Book 1.xlsx'!Table1[Amount])",
+        # Next to a structured reference or a literal, which must not hide it.
+        "=SUM(Table1[Amount])+[1]Sheet1!A1",
+        "=SUM(Table1[Amount])+'[1]Q 1'!A1",
+        '=TEXT(A2,"[h]:mm")+[1]Sheet1!A1',
+        '=IF(A1="""",[1]S!A1,"")',
+        # A double quote in a sheet or column name opens no literal.
+        '=\'a"b\'!A1+[1]Sheet1!A1&"x"',
+        '=SUM(Table1[a"b])+[1]Sheet1!A1&"x"',
+        # Shaped like a structured reference, but part of a link.
+        "=[@book.xlsx]Sheet1!A1",
+        "=[@book.xlsx]!Total",
+        "=Table1[Amount]!A1",
+        "=Table1[Amount]Sheet1!A1",
+        "=Table1[Amount]'Q 1'!A1",
+        "='Table1[Amount]'!A1",
+        "='[1]Table1[Amount]'!A1",
+        r"='C:\data\Table1[x.xlsx] Q1'!A1",
+        r"=C:\data\Table1[x.xlsx]",
+        "=Table1[Amount][1]Sheet1!A1",
+        "=Table1[[1]Sheet1!A1]",
+        "=Table1[Amount'][1]Sheet1!A1",
+        # Not a form Excel has.
+        "=[Amount]",
+        "=[1]",
+        "=[[Jan]:[Feb]]",
+        "=Table1[Amount",
+        "=Table1[#Everything]",
+        "=1Table[Amount]",
+        # INDIRECT turns text into a reference.
+        '=INDIRECT("[rates.xlsx]Q1!B2")',
+        '=indirect ("["&A1&"]Q1!B2")',
+        '=_xlfn.INDIRECT("[rates.xlsx]Q1!B2")',
+        # An unclosed quote hides nothing.
+        '="a"" & [1]S!A1',
+        # The other rules still read the whole formula.
+        "=Table1[Amount]&cmd|'/C calc'!A0",
+        '=HYPERLINK(Table1[Link],"[h]")',
+        '=Table1[Amount]&"https://evil.example"',
+        r'=Table1[Amount]&"\\server\share"',
+    ],
+)
+def test_a_bracket_that_may_leave_the_workbook_is_dangerous(formula: str) -> None:
+    assert is_dangerous_xlsx_formula(formula) is True
+
+
+@pytest.mark.parametrize("formula", ['=\'a"b\'!A1+cmd!A0&"x"', '=SUM(Table1[a"b])+cmd!A0&"x"'])
+def test_a_quote_in_a_name_does_not_hide_a_command_word(formula: str) -> None:
+    assert is_dangerous_xlsx_formula(formula) is True
+
+
+def test_hostile_formulas_are_classified_in_linear_time() -> None:
+    size = 32_000  # an Excel cell holds 32,767 characters
+    hostile = [
+        "=" + "A" * size + "[",
+        "=" + "T[a]+" * (size // 5) + "[",
+        "=T[" + "a" * size,
+        "=T[" + "[a]," * (size // 4),
+        "=T[" + "[ " * (size // 2),
+        "=T[" + " " * size + "[",
+        "=T[[a]" + " " * size + "x",
+        "=T[" + "'" * size,
+        "=[@" + "[" * size,
+        "=" + "a[" * (size // 2),
+        "='" + "''" * (size // 2) + "[",
+        '="' + '""' * (size // 2) + "[",
+        "=" + "'\"" * (size // 2) + "[",
+        '=[&"' + "a'" * (size // 2),
+    ]
+    started = time.perf_counter()
+    for formula in hostile:
+        is_dangerous_xlsx_formula(formula)
+
+    assert time.perf_counter() - started < 1
