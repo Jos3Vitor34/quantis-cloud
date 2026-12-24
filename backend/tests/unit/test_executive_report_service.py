@@ -239,10 +239,15 @@ def test_the_monetary_token_set_is_the_ruled_one() -> None:
     assert {
         "amount", "total", "price", "cost", "balance", "payment", "usd", "eur", "gbp", "brl",
         "revenue", "expense", "debit", "credit", "net", "gross", "fee", "value", "claim",
+        "valor", "montante", "preco", "custo", "saldo", "pagamento", "receita", "despesa",
+        "debito", "credito", "liquido", "bruto", "tarifa", "imposto", "desconto", "juros",
+        "multa", "reais",
     } == MONETARY_TOKENS  # fmt: skip
     assert {
         "id", "uuid", "code", "number", "num", "no", "sku", "email", "date", "time", "dt",
         "timestamp", "period", "year", "month", "day",
+        "codigo", "cod", "numero", "data", "hora", "mes", "ano", "dia", "periodo", "cpf", "cnpj",
+        "centro", "quantidade", "qtd", "taxa", "percentual",
     } == MONETARY_EXCLUSION_TOKENS  # fmt: skip
 
 

@@ -2216,3 +2216,161 @@ def test_a_hostile_cell_is_read_in_linear_time(cell: str) -> None:
     assert amounts_of([cell])[0] == "CATEGORICAL"
 
     assert time.perf_counter() - started < 2
+
+
+# --- Brazilian ledgers: Portuguese headers -----------------------------------------------------
+
+PORTUGUESE_HEADERS = {
+    "invoice_id": "nota_fiscal",
+    "vendor_code": "código_fornecedor",
+    "vendor_name": "fornecedor",
+    "invoice_date": "data_emissão",
+    "cost_center": "centro_custo",
+    "amount": "valor",
+    "description": "descrição",
+}
+
+
+def exposure_of(outcome: AuditOutcome) -> executive_report_service.FinancialExposure:
+    return executive_report_service.compute_financial_exposure(
+        outcome.metadata_summary,
+        [
+            executive_report_service.ReportFinding(**dataclasses.asdict(finding))
+            for finding in outcome.anomalies
+        ],
+    )
+
+
+def test_a_ledger_with_portuguese_headers_gives_the_same_findings() -> None:
+    original = audit_bytes(SAMPLE_LEDGER.read_bytes())
+    brazilian = audit_bytes(sample_ledger_in_brazilian_format(PORTUGUESE_HEADERS))
+
+    assert brazilian.metadata_summary.key_columns_used == ["nota_fiscal", "código_fornecedor"]
+    assert [(f.anomaly_type, f.row_index) for f in brazilian.anomalies] == [
+        (f.anomaly_type, f.row_index) for f in original.anomalies
+    ]
+    exposure = exposure_of(brazilian)
+    assert (exposure.amount, exposure.currency, exposure.column) == (284_250.0, "BRL", "valor")
+    assert exposure_of(original).currency == "USD"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "valor",
+        "Valor (R$)",
+        "preço_unitário",
+        "Débito",
+        "Crédito",
+        "saldo",
+        "saldo_conta",
+        "valor_nota",
+        "Valor Líquido",
+        "account_balance",
+    ],
+)
+def test_a_portuguese_money_column_is_benford_tested_and_carries_the_exposure(header: str) -> None:
+    outcome = audit_bytes(column_csv(header, benford_values(BENFORD_HIGH)).encode())
+
+    [analysis] = outcome.metadata_summary.benford_analyses
+    assert analysis.status == "VIOLATION"
+    assert exposure_of(outcome).column == header
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "centro_custo",
+        "data_pagamento",
+        "quantidade",
+        "número NF",
+        "taxa_juros",
+        "percentual_desconto",
+    ],
+)
+def test_a_portuguese_measure_that_is_not_money_carries_no_exposure(header: str) -> None:
+    outcome = audit_bytes(column_csv(header, [10, 20, 30, 40]).encode())
+
+    assert outcome.metadata_summary.columns[0].inferred_type == "NUMERIC"
+    assert exposure_of(outcome).column is None
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "conta",
+        "Número da conta",
+        "CNPJ",
+        "cpf",
+        "código",
+        "matrícula",
+        "documento",
+        "nota",
+        "ano",
+        "mês",
+    ],
+)
+def test_portuguese_identifiers_and_dates_are_not_benford_eligible(header: str) -> None:
+    outcome = audit(column_csv(header, benford_values(BENFORD_HIGH)))
+
+    assert_benford_suppressed(outcome, 100)
+
+
+@pytest.mark.parametrize(
+    ("headers", "keys"),
+    [
+        (["número NF", "CNPJ"], ["número NF", "CNPJ"]),
+        (["Documento", "código_fornecedor"], ["Documento", "código_fornecedor"]),
+        (["Txn Ref", "conta"], ["Txn Ref", "conta"]),
+        (["invoice_id", "account_no"], ["invoice_id", "account_no"]),
+        (["fatura", "fornecedor"], ["fatura"]),
+        (["conta", "histórico"], []),
+        (["número da conta", "histórico"], []),
+        (["CNPJ", "matrícula"], []),
+        (["account", "description"], []),
+        (["account_id", "name"], []),
+        (["data_documento", "histórico"], []),
+        (["vencimento", "emissão_nota"], []),
+    ],
+)
+def test_a_party_column_is_a_key_only_beside_another_key(
+    headers: list[str], keys: list[str]
+) -> None:
+    rows = [["A1", "x", "1"], ["A1", "x", "2"], ["A2", "y", "3"]]
+
+    outcome = audit_bytes(brazilian_csv([*headers, "valor"], rows))
+
+    assert outcome.metadata_summary.key_columns_used == keys
+    assert len(of_type(outcome, "DUPLICATE_PARTIAL")) == (1 if keys else 0)
+
+
+def test_the_caller_may_name_a_party_column_as_the_key() -> None:
+    content = brazilian_csv(["conta", "valor"], [["1.1", "1,00"], ["1.1", "2,00"]])
+
+    outcome = audit_bytes(content, key_columns=["conta"])
+
+    assert outcome.metadata_summary.key_columns_used == ["conta"]
+    assert len(of_type(outcome, "DUPLICATE_PARTIAL")) == 1
+
+
+@pytest.mark.parametrize(
+    ("header", "currency"),
+    [
+        ("valor", "BRL"),
+        ("Preço", "BRL"),
+        ("valor (R$)", "BRL"),
+        ("valor_eur", "EUR"),
+        ("valor (US$)", "USD"),
+        ("valor ($)", "USD"),
+        ("valor_usd", "USD"),
+        ("total", "USD"),
+        ("amount (R$)", "BRL"),
+        ("amount ($)", "USD"),
+    ],
+)
+def test_a_portuguese_money_column_is_in_reais_unless_its_header_says_otherwise(
+    header: str, currency: str
+) -> None:
+    [profile] = audit_bytes(column_csv(header, [1, 2]).encode()).metadata_summary.columns
+
+    assert executive_report_service.infer_currency(profile) == currency
