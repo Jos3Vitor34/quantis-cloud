@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from app.core.config import Settings
+from app.models.base import ProseLanguage
 from app.services import batch_anomaly_service as svc
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "vertex_smoke_test.py"
@@ -50,10 +51,17 @@ class SteppingClock:
         return self._now
 
 
-def dry_run(harness: ModuleType, config: Settings) -> dict[str, Any]:
+def dry_run(
+    harness: ModuleType, config: Settings, language: ProseLanguage = "en"
+) -> dict[str, Any]:
     sample = svc.SAMPLE_BATCHES[0]
     result: dict[str, Any] = harness.run(
-        sample.batch_name, sample.currency, sample.transactions(), config, dry_run=True
+        sample.batch_name,
+        sample.currency,
+        sample.transactions(),
+        config,
+        dry_run=True,
+        language=language,
     )
     return result
 
@@ -114,3 +122,46 @@ def test_the_location_flag_wins_then_vertex_ai_location_then_gcp_location(
     assert harness.resolve_location(None) == "eu"
     monkeypatch.setenv("GCP_LOCATION", "")
     assert harness.resolve_location(None) == "global"
+
+
+@pytest.mark.parametrize(("language", "exposure"), [("en", "283,900.00"), ("pt-BR", "283.900,00")])
+def test_a_dry_run_writes_a_batch_and_a_report_in_the_language_asked_for(
+    harness: ModuleType, language: ProseLanguage, exposure: str
+) -> None:
+    batch = dry_run(harness, settings(), language)
+    report = harness.run_report(settings(), dry_run=True, language=language)
+
+    for result in (batch, report):
+        assert result["language"] == language
+        assert all(result["checks"].values()), result
+        assert result["guard"]["refused"] == []
+        assert result["guard"]["figures_read"] > 0
+    assert exposure in report["raw_reply"]
+
+
+def test_the_harness_lists_every_figure_the_guard_would_refuse(
+    harness: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # An English reply to a Portuguese request: its figures are in the other language's format.
+    canned = harness.canned_reply
+    monkeypatch.setattr(harness, "canned_reply", lambda contents, _language: canned(contents, "en"))
+
+    report = harness.run_report(settings(), dry_run=True, language="pt-BR")
+
+    assert report["checks"]["reconciled_cleanly"] is False
+    assert report["language"] == "en"
+    assert [item["figure"] for item in report["guard"]["refused"]] == ["283,900.00"]
+    assert any("unverified" in message for message in report["service_log"])
+
+
+def test_the_command_runs_three_batches_and_a_report_in_one_language(
+    harness: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.argv", ["vertex_smoke_test", "--dry-run", "--language", "pt-BR"])
+
+    assert harness.main() == 0
+
+    output = capsys.readouterr().out
+    assert "language: pt-BR" in output
+    assert output.count("\n=== ") == 4
+    assert "All checks passed for 3 batches and 1 report." in output
