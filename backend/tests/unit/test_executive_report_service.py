@@ -2033,8 +2033,8 @@ def test_the_prompt_shows_the_number_the_engine_read(
 def test_the_guard_accepts_only_the_figures_of_the_prompt() -> None:
     ctx = brazilian_outlier_context("1.277,83", 1277.83)
 
-    reconcile(grounded_payload(summary_text="Row 214 holds 1,277.83."), ctx)
+    reconcile(grounded_payload(summary_text="Row 214 holds a payment of 1,277.83."), ctx)
     # Pieces of the cell's text, read as English numbers, which the prompt does not show.
     for piece in ("1.277", "83"):
         with pytest.raises(AdvisorUnavailableError, match=re.escape(f"figure: {piece!r}")):
-            reconcile(grounded_payload(summary_text=f"Row 214 holds {piece}."), ctx)
+            reconcile(grounded_payload(summary_text=f"Row 214 holds a payment of {piece}."), ctx)

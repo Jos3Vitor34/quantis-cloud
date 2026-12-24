@@ -161,13 +161,24 @@ def infer_currency(column: ColumnProfile | None) -> str:
     return "BRL" if tokens & PORTUGUESE_MONETARY_TOKENS else DEFAULT_CURRENCY
 
 
-def _finding_amount(finding: ReportFinding) -> float:
+def _engine_value(finding: ReportFinding) -> float | None:
+    """The number the engine read in an outlier's cell."""
     value = (finding.details or {}).get("value")
     if isinstance(value, int | float) and not isinstance(value, bool):
-        return abs(float(value))
+        return float(value)
+    return None
+
+
+def _english_value(finding: ReportFinding) -> float | None:
     # Observed text is formula-neutralized, so a leading `'` may precede the number.
-    parsed = _parse_number(finding.observed_value.removeprefix("'"))
-    return abs(parsed) if parsed is not None else 0.0
+    return _parse_number(finding.observed_value.removeprefix("'"))
+
+
+def _finding_amount(finding: ReportFinding) -> float:
+    value = _engine_value(finding)
+    if value is None:
+        value = _english_value(finding)
+    return abs(value) if value is not None else 0.0
 
 
 def compute_financial_exposure(
@@ -415,9 +426,14 @@ def _severity_counts(summary: AuditMetadataSummary) -> dict[str, int]:
 
 
 def _prompt_observed_value(finding: ReportFinding) -> str:
+    """The cell as the prompt shows it. An outlier whose text reads as another number in English
+    (`1.245,80`, or `1.500` for 1500) is shown as the number the engine read."""
     text = finding.observed_value
     if finding.anomaly_type == "FORMULA_INJECTION":
         return f"[formula payload withheld: {len(text)} characters]"
+    value = _engine_value(finding)
+    if value is not None and _english_value(finding) != value:
+        return str(value)
     if len(text) > PROMPT_OBSERVED_VALUE_LIMIT:
         return text[:PROMPT_OBSERVED_VALUE_LIMIT] + "…"
     return text
@@ -519,6 +535,11 @@ PROSE_WORD_MAGNITUDE_PATTERN = re.compile(
     rf"(?<![A-Za-z0-9_.,-])({_NUMBER})(\s+)(thousand|million|billion)\b", re.IGNORECASE
 )
 WORD_MAGNITUDE_SCALES = {"THOUSAND": 1e3, "MILLION": 1e6, "BILLION": 1e9}
+# Digits with commas or points, taken whole. The other patterns skip the ones that are no English
+# number, so `9.999.999,99` would pass unread: `_prose_figures` reports those as unreadable.
+_DIGIT_GROUPS_PATTERN = re.compile(r"(?<![A-Za-z0-9_.,])(?<![A-Za-z_]-)\d[\d.,]*")
+_ENGLISH_NUMBER = re.compile(_NUMBER)
+_POINT_THOUSANDS = re.compile(r"\d{1,3}(?:\.\d{3}){2,}")
 # Spans that hold numbers but no quantity (Feature 006). Each is replaced by one letter before the
 # figures are read, so a figure next to it is still read (`$777-Tier 1B` keeps `777`).
 # A fiscal year or range: "fiscal 2025-2026", "fiscal year 2026", "FY2025-2026", "FY 2025-26".
@@ -623,13 +644,8 @@ def _ground_truth_values(context: ReportContext, exposure: FinancialExposure) ->
         ]
     for finding in context.findings[:PROMPT_FINDINGS_LIMIT]:
         values += [finding.row_index, _finding_amount(finding)]
-        texts = [finding.expected_or_threshold]
-        if finding.anomaly_type == "FORMULA_INJECTION":
-            # Withheld from the prompt, which shows only its length.
-            values.append(len(finding.observed_value))
-        else:
-            texts.append(finding.observed_value)
-        for text in texts:
+        # The observed value as the prompt shows it: a formula payload is only its length there.
+        for text in (finding.expected_or_threshold, _prompt_observed_value(finding)):
             values += [value for _, value in _numerals(text, _SOURCE_NUMERAL_PATTERN)]
     return values
 
@@ -644,7 +660,7 @@ def ground_truth_figures(context: ReportContext, exposure: FinancialExposure) ->
 
 class _ProseFigure(NamedTuple):
     literal: str  # as written, for the error message
-    value: float  # unsigned, without the magnitude suffix
+    value: float  # unsigned, without the magnitude suffix; NaN when it is no English number
     decimals: int
     scale: float | None  # 1e3 / 1e6 / 1e9 for a K / M / B suffix
 
@@ -653,6 +669,17 @@ def _prose_figure(literal: str, scale: float | None = None, suffix: str = "") ->
     digits = literal.replace(",", "").removeprefix("-")
     decimals = len(digits.partition(".")[2])
     return _ProseFigure(literal + suffix, float(digits), decimals, scale)
+
+
+def _unreadable_figures(text: str) -> list[_ProseFigure]:
+    """Figures in another number format (`1.245,80`, `1.234.567`), as NaN: no audit figure."""
+    literals = (match.rstrip(".,") for match in _DIGIT_GROUPS_PATTERN.findall(text))
+    return [
+        _ProseFigure(literal, math.nan, 0, None)
+        for literal in literals
+        if ("," in literal and not _ENGLISH_NUMBER.fullmatch(literal))
+        or _POINT_THOUSANDS.fullmatch(literal)
+    ]
 
 
 def _mask_timeframe(match: re.Match[str]) -> str:
@@ -669,13 +696,15 @@ def _prose_figures(text: str) -> list[_ProseFigure]:
 
     The patterns never read the same characters: a plain figure may not touch a hyphen or a
     letter, which is exactly where a compound or a suffix starts. Fiscal years, tier labels and
-    standard horizons are masked first, and a spelled-out magnitude is read once, scaled.
+    standard horizons are masked first, and a spelled-out magnitude is read once, scaled. A figure
+    in another number format comes first, as one that matches nothing.
     """
     text = _GLUED_CURRENCY_AFTER.sub(r" \1", _GLUED_CURRENCY_BEFORE.sub(r"\1 ", text))
     text = _FISCAL_YEAR_PATTERN.sub("X", text)
     text = _STRUCTURAL_LABEL_PATTERN.sub("X", text)
     text = _TIMEFRAME_PATTERN.sub(_mask_timeframe, text)
-    figures = [
+    figures = _unreadable_figures(text)
+    figures += [
         _prose_figure(number, WORD_MAGNITUDE_SCALES[word.upper()], space + word)
         for number, space, word in PROSE_WORD_MAGNITUDE_PATTERN.findall(text)
     ]
