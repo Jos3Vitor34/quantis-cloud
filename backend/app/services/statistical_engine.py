@@ -231,6 +231,7 @@ MONETARY_EXCLUSION_TOKENS = frozenset(
         "qtd",
         "taxa",
         "percentual",
+        "aliquota",
     }
 )
 # Column types that are never inferred partial-duplicate keys.
