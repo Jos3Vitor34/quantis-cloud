@@ -56,12 +56,12 @@ Written against 1.75, where it passes: it pins today's behaviour before anything
   `ruff format --check .`, `mypy app tests`. Commit
   `feat(ai): move to google-genai 3 and retry its timeouts`.
 
-## 3. [ ] What describes it: `CLAUDE.md`
+## 3. [x] What describes it: `CLAUDE.md`
 
-- [ ] §3: `httpx2` for `httpx` in the backend line. §6: one row. §8: the backlog item goes; Dependabot
+- [x] §3: `httpx2` for `httpx` in the backend line. §6: one row. §8: the backlog item goes; Dependabot
   skips google-genai ≥ 4; one gotcha: the advisors' timeouts are `httpx2`'s, and
   `test_vertex_sdk.py` is what notices when the SDK changes client.
-- [ ] Commit `docs: sync CLAUDE.md with google-genai 3`.
+- [x] Commit `docs: sync CLAUDE.md with google-genai 3`.
 
 ## 4. [ ] Outside the test suite
 

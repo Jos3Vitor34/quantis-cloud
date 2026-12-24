@@ -1,7 +1,7 @@
 # google-genai 3: design
 
 **Date**: 2026-12-24 · **Type**: user-directed, item D2 (the `google-genai` 3.x item of the
-`GEMINI.md` §6 backlog) · **Status**: proposed, waiting for the user's approval
+`GEMINI.md` §6 backlog) · **Status**: approved on 2026-12-24, with the review of `agy`
 
 Backend only: no change to the API, its contract, the database, the prompts or the interface.
 
@@ -48,7 +48,7 @@ through the real SDK:
   in the place of Vertex AI:
   - a server that never answers gets three attempts. This is the test that was missing: it fails
     whatever the next HTTP client is called;
-  - a server that answers 503 gets exactly one request per permit. If a later version retried by
+  - a server that answers 429 or 503 gets exactly one request per permit. If a later version retried by
     itself, the daily ceiling would count fewer calls than are made and paid for.
 
 ## Approaches
