@@ -2286,6 +2286,7 @@ def test_a_portuguese_money_column_is_benford_tested_and_carries_the_exposure(he
         "número NF",
         "taxa_juros",
         "percentual_desconto",
+        "Alíquota do imposto",
     ],
 )
 def test_a_portuguese_measure_that_is_not_money_carries_no_exposure(header: str) -> None:

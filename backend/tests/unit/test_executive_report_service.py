@@ -249,7 +249,7 @@ def test_the_monetary_token_set_is_the_ruled_one() -> None:
         "id", "uuid", "code", "number", "num", "no", "sku", "email", "date", "time", "dt",
         "timestamp", "period", "year", "month", "day",
         "codigo", "cod", "numero", "data", "hora", "mes", "ano", "dia", "periodo", "cpf", "cnpj",
-        "centro", "quantidade", "qtd", "taxa", "percentual",
+        "centro", "quantidade", "qtd", "taxa", "percentual", "aliquota",
     } == MONETARY_EXCLUSION_TOKENS  # fmt: skip
 
 
