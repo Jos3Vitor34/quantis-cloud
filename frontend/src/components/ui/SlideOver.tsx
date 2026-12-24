@@ -11,10 +11,27 @@ export interface SlideOverProps {
   children: ReactNode;
 }
 
+const TABBABLE =
+  'a[href], button:not([disabled]), input:not([disabled], [hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Sends Tab from the last control to the first (Shift+Tab the other way), and in from outside. */
+function keepTabInside(event: KeyboardEvent, dialog: HTMLElement): void {
+  const controls = [...dialog.querySelectorAll<HTMLElement>(TABBABLE)];
+  const [first, last] = [controls[0], controls.at(-1)];
+  const active = document.activeElement;
+  const leaving = event.shiftKey
+    ? active === first || active === dialog
+    : active === last;
+  if (leaving || !dialog.contains(active)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
+}
+
 /**
  * Accessible slide-over drawer for secondary workflows (+ New audit, + New batch, account
  * security), keeping the workspace rail focused on switching between processed items. It takes
- * the focus when it opens and gives it back when it closes.
+ * the focus when it opens, keeps Tab inside, and gives the focus back when it closes.
  */
 export function SlideOver({ open, title, closeLabel, onClose, children }: SlideOverProps) {
   const titleId = useId();
@@ -40,6 +57,8 @@ export function SlideOver({ open, title, closeLabel, onClose, children }: SlideO
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         onClose();
+      } else if (event.key === "Tab" && dialogRef.current !== null) {
+        keepTabInside(event, dialogRef.current);
       }
     }
     window.addEventListener("keydown", onKeyDown);
