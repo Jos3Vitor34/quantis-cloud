@@ -184,7 +184,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Low**: storage `OSError` → `AppError`.
+- **Low**: storage `OSError` → `AppError`; in pt-BR the volume of a batch breaks inside the number at 1280 px (`BatchAnomalyPanel`).
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc).
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only; the 10-character date fallback for non-ISO timestamps; older `tasks.md` files that still name `gemini-2.5-flash`.
 - **Numeral guard limits accepted with feature 006**: `120m` after a standard horizon is minutes, but any other bare `25m` is checked as `25`; no pattern reads a figure right after `word-` (`FY2026-250,000`).

@@ -78,9 +78,9 @@ Production allows 15 model attempts a day.
 - The two samples need one Portuguese report each, once.
 - Past the ceiling the engine writes, and the reader gets that text in Portuguese, as today.
 
-**Not known yet**: how often the guard refuses Portuguese prose, and how many tokens it takes. A
-refusal costs an attempt and falls back. The live smoke test in Portuguese answers both, and nothing is
-merged before it passes.
+**Measured live** on 2026-12-24, in Portuguese: the guard read 155 figures and refused none, and the
+largest reply took 3,257 of the 8,192 tokens. That is four replies: a refusal is still possible, costs
+an attempt and falls back.
 
 ## Approaches considered
 

@@ -97,6 +97,9 @@ payload queued by the previous revision has none); `evaluate_batch(..., language
 - [ ] **By the user**, with their Google credentials: the smoke test with `--language pt-BR` and with
   `en`. All of it passes with no fallback, and the output says the tokens and the seconds. A refused
   figure is a missing pattern: a test first, then the table.
+  - 2026-12-24, `pt-BR`: 4 of 4 passed, 155 figures read, none refused, 7 to 16 s.
+  - 2026-12-24, `en`: 2 of 4 passed, 74 figures read, none refused. The card batch and the executive
+    report got 429 `RESOURCE_EXHAUSTED` from Vertex AI: to run again before the merge.
 - [ ] Pull request, after the smoke test. After the deployment: the Q3 sample in Portuguese with
   `is_fallback=false`, and the same report on a second visit. It counts towards the 15 of the day.
 
