@@ -240,4 +240,7 @@
 
 body {
   @apply bg-ledger font-sans text-ink antialiased transition-colors duration-200;
+  /* Prose names files and columns, which may have nowhere to break. Unlike `anywhere`, this
+     leaves min-content widths alone, so table columns do not collapse. */
+  overflow-wrap: break-word;
 }
