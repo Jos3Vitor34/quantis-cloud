@@ -22,6 +22,9 @@ from app.models.base import Base, TimestampMixin, sql_in
 
 AuditFileFormat = Literal["CSV", "XLSX"]
 AuditJobStatus = Literal["PENDING", "PROCESSING", "COMPLETED", "FAILED"]
+# What the `row_index` of a job's findings counts: data rows from 1 (jobs from before 0007), or the
+# rows of the sheet as Excel numbers them.
+AuditRowIndexBasis = Literal["DATA_ROW", "PHYSICAL"]
 
 
 class AuditJob(TimestampMixin, Base):
@@ -32,6 +35,9 @@ class AuditJob(TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint(sql_in("file_format", get_args(AuditFileFormat)), name="file_format"),
         CheckConstraint(sql_in("status", get_args(AuditJobStatus)), name="status"),
+        CheckConstraint(
+            sql_in("row_index_basis", get_args(AuditRowIndexBasis)), name="row_index_basis"
+        ),
         CheckConstraint("file_size_bytes > 0", name="file_size_bytes_positive"),
         CheckConstraint("row_count >= 0", name="row_count_non_negative"),
         CheckConstraint("column_count >= 0", name="column_count_non_negative"),
@@ -62,6 +68,10 @@ class AuditJob(TimestampMixin, Base):
     row_count: Mapped[int | None] = mapped_column(Integer, default=None)
     column_count: Mapped[int | None] = mapped_column(Integer, default=None)
     anomaly_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    # Internal. The default stays the old numbering: only what writes the findings knows better.
+    row_index_basis: Mapped[str] = mapped_column(
+        String(16), default="DATA_ROW", server_default=text("'DATA_ROW'")
+    )
     metadata_summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
     error_message: Mapped[str | None] = mapped_column(Text, default=None)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
