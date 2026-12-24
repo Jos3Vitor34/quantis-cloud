@@ -101,6 +101,9 @@ export const en = {
       ended: "Your session has ended. Sign in again.",
       password_unconfirmed:
         "Your session ended after a password change that could not be confirmed. Sign in with the new password; if it doesn’t work, use the old one.",
+      /** On the landing page, over the button that starts a demo; the others go in the form. */
+      demo_ended:
+        "Your demo session has ended. Start another one to keep exploring; it begins again with the sample data.",
     },
     email: "Email",
     password: "Password",

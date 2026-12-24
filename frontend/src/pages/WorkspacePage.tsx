@@ -922,7 +922,7 @@ function AuditWorkspace({
 
 /** Landing page after sign-in: upload, audit list with live status, and reports. */
 export function WorkspacePage() {
-  const { session, signOut, signOutAll: endEverySession, changePassword } = useAuth();
+  const { session, sessionEnd, signOut, signOutAll: endEverySession, changePassword } = useAuth();
   const { t } = useI18n();
   const [signingOut, setSigningOut] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
@@ -931,12 +931,14 @@ export function WorkspacePage() {
   const [activeModule, setActiveModule] = useState<WorkspaceModule>("audits");
   const [auditTab, setAuditTab] = useState<AuditDetailTab>("risks");
 
-  // The user asked to go, so the sign-in form does not open. Not decided by `sessionEnd`: a request
+  // The user asked to go, so the sign-in form does not open, whatever `sessionEnd` says: a request
   // refused while they sign out everywhere would blame another device for it.
   const leaving = signingOut || signOutAll.pending || signOutAll.outcome?.done === true;
 
   if (session === null) {
-    return <Navigate to="/" replace state={leaving ? undefined : { requireAuth: true }} />;
+    // Nor for a demo that ended: its visitor has no password to type.
+    const requireAuth = !leaving && sessionEnd !== "demo_ended";
+    return <Navigate to="/" replace state={requireAuth ? { requireAuth } : undefined} />;
   }
 
   function handleOutlineNavigate(sectionId: string) {

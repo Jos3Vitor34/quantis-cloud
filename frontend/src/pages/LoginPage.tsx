@@ -119,7 +119,7 @@ function LedgerPreview() {
 }
 
 export function LoginPage() {
-  const { session, startDemoSession } = useAuth();
+  const { session, sessionEnd, startDemoSession } = useAuth();
   const { t } = useI18n();
   const location = useLocation();
   const routeRegisteredEmail = registeredEmailFrom(location.state);
@@ -205,6 +205,14 @@ export function LoginPage() {
               {t.login.headline}
             </h1>
             <p className="mt-4 max-w-[54ch] text-prose text-ink-2">{t.login.intro}</p>
+            {sessionEnd === "demo_ended" && (
+              <p
+                role="alert"
+                className="mt-6 max-w-[54ch] rounded-md border border-rule bg-sunken px-3 py-2 text-ui"
+              >
+                {t.login.sessionEnd.demo_ended}
+              </p>
+            )}
             <div className="mt-7">
               <Button
                 variant="primary"

@@ -89,6 +89,8 @@ export const ptBR: Messages = {
       ended: "Sua sessão terminou. Entre novamente.",
       password_unconfirmed:
         "Sua sessão terminou depois de uma troca de senha que não pôde ser confirmada. Entre com a nova senha; se ela não funcionar, use a antiga.",
+      demo_ended:
+        "Sua sessão de demonstração terminou. Inicie outra para continuar explorando; ela recomeça com os dados de exemplo.",
     },
     email: "E-mail",
     password: "Senha",

@@ -377,7 +377,9 @@ export function AuthModal({
                 {t.login.accountCreated}
               </p>
             ) : (
-              sessionEnd !== null && (
+              // A demo visitor has no password; the landing page tells them instead.
+              sessionEnd !== null &&
+              sessionEnd !== "demo_ended" && (
                 <p
                   role="alert"
                   className="mt-4 rounded-md border border-rule bg-sunken px-3 py-2 text-ui"
