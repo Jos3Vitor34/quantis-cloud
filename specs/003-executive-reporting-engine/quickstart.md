@@ -121,7 +121,7 @@ Start the API server locally (`uvicorn app.main:app --reload --port 8000` inside
    - Open `Q3_2026_Accounts_Payable_Ledger_audit_report.xlsx` in Excel or via `openpyxl.load_workbook(...)`:
      - **Sheet 1 (`Executive KPI Dashboard`)**: Displays job KPIs, `Severity Breakdown`, `Anomalies by Class`, `Benford's Law Analysis`, and `Executive Summary`.
      - **Sheet 2 (`Highlighted Audited Data`)**: Contains all 362 data rows with conditional fill colors (`CRITICAL` crimson `#FEE2E2`, `HIGH` orange `#FFEDD5`, `MEDIUM` yellow `#FEF9C3`, `LOW` blue `#E0F2FE`), borders, and embedded cell comments on anomalous cells, plus a Benford violation comment on the `amount_usd` header cell.
-     - **Formula Neutralization Check**: Row 123 (`row_index = 122`), column `memo`, which contained `=HYPERLINK("http://vendor-payments.example/update","Update bank details")`, is stored strictly as a string cell (`data_type == "s"`) prefixed with a single quote (`'=HYPERLINK(...)`) so Excel never executes the formula.
+     - **Formula Neutralization Check**: Row 123 (`row_index = 123`), column `memo`, which contained `=HYPERLINK("http://vendor-payments.example/update","Update bank details")`, is stored strictly as a string cell (`data_type == "s"`) prefixed with a single quote (`'=HYPERLINK(...)`) so Excel never executes the formula.
      - **Sheet 3 (`Anomaly Findings Log`)**: Contains the ranked table of persisted anomalies with frozen header row and auto-filter.
 
 ---

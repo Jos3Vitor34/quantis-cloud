@@ -200,7 +200,7 @@
         "description": "What was found: the cell's value, the repeated key or a statistic (formula-neutralized)."
       },
       "row_index": {
-        "description": "Data row of the finding, counted from 1 without the header. Null for findings about a whole column or a header."
+        "description": "Physical row number in the spreadsheet, counted from 1 including the header and blank rows (in CSV, one record per row even with quoted line breaks). Null for findings about a whole column or a header."
       },
       "severity": {
         "description": "Severity: `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`."

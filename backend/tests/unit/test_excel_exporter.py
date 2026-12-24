@@ -1,11 +1,11 @@
 """Unit tests for `excel_exporter` (feature 003, US2, T019). No database, no network.
 
 The workbooks are built from spreadsheets audited by the real engine, so every finding sits
-where the engine put it: `row_index` is the 1-based data row (worksheet row `row_index + 1`).
+where the engine put it: `row_index` is the row of the source sheet, its header being row 1.
 The reference ledger (`sample_data/demo_ledger_anomalies.csv`, 63 x 7) yields a CRITICAL
-formula at row 61 (`description`), a HIGH Benford violation on `amount`, HIGH IQR and modified-Z
-outliers at rows 55 and 56 (`amount`), a HIGH partial duplicate at row 63, a MEDIUM exact
-duplicate at row 62, and LOW missing cells at rows 58-60.
+formula at row 62 (`description`), a HIGH Benford violation on `amount`, HIGH IQR and modified-Z
+outliers at rows 56 and 57 (`amount`), a HIGH partial duplicate at row 64, a MEDIUM exact
+duplicate at row 63, and LOW missing cells at rows 59-61.
 """
 
 import csv
@@ -21,7 +21,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
 from app.models.anomaly import AnomalySeverity, AnomalyType
-from app.models.audit_job import AuditFileFormat
+from app.models.audit_job import AuditFileFormat, AuditRowIndexBasis
 from app.services import excel_exporter, statistical_engine
 from app.services.excel_exporter import (
     COMMENT_AUTHOR,
@@ -94,6 +94,7 @@ def export_context(
         completed_at=COMPLETED_AT,
         summary=outcome.metadata_summary,
         findings=findings,
+        row_index_basis="PHYSICAL",
         executive_report=report,
     )
 
@@ -320,9 +321,9 @@ def test_a_model_written_report_is_credited_on_the_dashboard() -> None:
 def test_cell_findings_get_their_severity_fill_and_border() -> None:
     sheet = export(LEDGER.read_bytes())[DATA_SHEET]
 
-    formula = sheet[f"{DESCRIPTION}62"]  # data row 61
-    outlier = sheet[f"{AMOUNT}56"]  # data row 55
-    missing = sheet[f"{COST_CENTER}59"]  # data row 58
+    formula = sheet[f"{DESCRIPTION}62"]
+    outlier = sheet[f"{AMOUNT}56"]
+    missing = sheet[f"{COST_CENTER}59"]
     assert (fill_of(formula), border_of(formula)) == FILLS["CRITICAL"]
     assert (fill_of(outlier), border_of(outlier)) == FILLS["HIGH"]
     assert (fill_of(missing), border_of(missing)) == FILLS["LOW"]
@@ -338,8 +339,8 @@ def test_clean_cells_are_not_highlighted() -> None:
 def test_row_findings_highlight_every_cell_of_the_row() -> None:
     sheet = export(LEDGER.read_bytes())[DATA_SHEET]
 
-    exact = [sheet.cell(row=63, column=c) for c in range(1, 8)]  # data row 62, MEDIUM
-    partial = [sheet.cell(row=64, column=c) for c in range(1, 8)]  # data row 63, HIGH
+    exact = [sheet.cell(row=63, column=c) for c in range(1, 8)]  # MEDIUM
+    partial = [sheet.cell(row=64, column=c) for c in range(1, 8)]  # HIGH
     assert {fill_of(cell) for cell in exact} == {FILLS["MEDIUM"][0]}
     assert {fill_of(cell) for cell in partial} == {FILLS["HIGH"][0]}
 
@@ -347,9 +348,9 @@ def test_row_findings_highlight_every_cell_of_the_row() -> None:
 def test_the_highest_severity_wins_on_a_cell_hit_more_than_once() -> None:
     context = export_context(SMALL_CSV)
     findings = [
-        finding("MISSING_VALUE", "LOW", 2, "amount"),
-        finding("OUTLIER_IQR", "HIGH", 2, "amount"),
-        finding("OUTLIER_MODIFIED_ZSCORE", "MEDIUM", 2, "amount"),
+        finding("MISSING_VALUE", "LOW", 3, "amount"),
+        finding("OUTLIER_IQR", "HIGH", 3, "amount"),
+        finding("OUTLIER_MODIFIED_ZSCORE", "MEDIUM", 3, "amount"),
     ]
 
     sheet = workbook_of(SMALL_CSV, dataclasses.replace(context, findings=findings))[DATA_SHEET]
@@ -357,12 +358,68 @@ def test_the_highest_severity_wins_on_a_cell_hit_more_than_once() -> None:
     assert (fill_of(sheet["B3"]), border_of(sheet["B3"])) == FILLS["HIGH"]
 
 
+def spaced_csv() -> bytes:
+    """Header on row 2 and data on rows 3, 6 and 7, as a spreadsheet numbers them."""
+    return b"\nvendor,amount,memo\nAcme,100.00,ok\n\n\nBeta,250.00,ok\nGamma,300.00,ok\n"
+
+
+def spaced_xlsx() -> bytes:
+    """The same sheet. Its file has no `<row>` at all for the rows left blank."""
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    grid = {
+        2: ("vendor", "amount", "memo"),
+        3: ("Acme", 100.0, "ok"),
+        6: ("Beta", 250.0, "ok"),
+        7: ("Gamma", 300.0, "ok"),
+    }
+    for number, values in grid.items():
+        for column, value in enumerate(values, start=1):
+            sheet.cell(row=number, column=column, value=value)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(("basis", "beta", "gamma"), [("DATA_ROW", 2, 3), ("PHYSICAL", 6, 7)])
+@pytest.mark.parametrize(
+    ("content", "file_format"),
+    [(spaced_csv(), "CSV"), (spaced_xlsx(), "XLSX")],
+    ids=["csv", "xlsx"],
+)
+def test_findings_are_placed_by_the_row_numbering_of_their_job(
+    content: bytes, file_format: AuditFileFormat, basis: AuditRowIndexBasis, beta: int, gamma: int
+) -> None:
+    # The grid leaves the blank rows out: Acme, Beta and Gamma are on its rows 2, 3 and 4.
+    context = dataclasses.replace(
+        export_context(content, file_format),
+        row_index_basis=basis,
+        findings=[
+            finding("OUTLIER_IQR", "HIGH", beta, "amount"),
+            finding("DUPLICATE_EXACT", "MEDIUM", gamma, None),
+        ],
+    )
+
+    sheet = workbook_of(content, context)[DATA_SHEET]
+
+    assert [cell.value for cell in sheet["A"]] == ["vendor", "Acme", "Beta", "Gamma"]
+    highlighted = {
+        cell.coordinate: fill_of(cell)
+        for row in sheet.iter_rows(min_row=2)
+        for cell in row
+        if cell.fill.fill_type is not None
+    }
+    medium = FILLS["MEDIUM"][0]
+    assert highlighted == {"B3": FILLS["HIGH"][0], "A4": medium, "B4": medium, "C4": medium}
+
+
 def test_a_cell_finding_above_a_row_finding_keeps_its_own_severity() -> None:
     context = export_context(SMALL_CSV)
     findings = [
-        finding("FORMULA_INJECTION", "CRITICAL", 1, "memo"),
-        finding("DUPLICATE_EXACT", "MEDIUM", 1, None),
-        finding("MISSING_VALUE", "LOW", 1, "vendor"),
+        finding("FORMULA_INJECTION", "CRITICAL", 2, "memo"),
+        finding("DUPLICATE_EXACT", "MEDIUM", 2, None),
+        finding("MISSING_VALUE", "LOW", 2, "vendor"),
     ]
 
     sheet = workbook_of(SMALL_CSV, dataclasses.replace(context, findings=findings))[DATA_SHEET]
@@ -393,8 +450,8 @@ def test_a_cell_hit_by_two_tests_carries_both_in_one_comment() -> None:
 def test_aggregated_comments_list_findings_by_severity() -> None:
     context = export_context(SMALL_CSV)
     findings = [
-        finding("MISSING_VALUE", "LOW", 2, "amount"),
-        finding("OUTLIER_IQR", "HIGH", 2, "amount"),
+        finding("MISSING_VALUE", "LOW", 3, "amount"),
+        finding("OUTLIER_IQR", "HIGH", 3, "amount"),
     ]
 
     comment = workbook_of(SMALL_CSV, dataclasses.replace(context, findings=findings))[DATA_SHEET][

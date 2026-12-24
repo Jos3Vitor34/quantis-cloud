@@ -40,7 +40,7 @@ from app.services.statistical_engine import AuditOutcome
 
 SAMPLE_NAMESPACE = uuid.uuid5(uuid.NAMESPACE_URL, "urn:quantis-cloud:demo-sample-audits")
 # Bump together with the fingerprint pinned in tests/unit/test_demo_seed.py.
-SAMPLE_SEED_VERSION = 1
+SAMPLE_SEED_VERSION = 2
 # Samples are small, so the engine's standard caps never bind.
 _SAMPLE_MAX_ROWS = 100_000
 _SAMPLE_MAX_PERSISTED = 1_000
@@ -300,6 +300,7 @@ def _build_sample_rows() -> tuple[tuple[dict[str, Any], list[dict[str, Any]]], .
             "row_count": outcome.row_count,
             "column_count": outcome.column_count,
             "anomaly_count": outcome.total_anomalies,
+            "row_index_basis": "PHYSICAL",
             "metadata_summary": outcome.metadata_summary.model_dump(mode="json"),
             "error_message": None,
             "created_at": sample.created_at,

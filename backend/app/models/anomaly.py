@@ -26,7 +26,7 @@ class Anomaly(CreatedAtMixin, Base):
     __table_args__ = (
         CheckConstraint(sql_in("anomaly_type", get_args(AnomalyType)), name="anomaly_type"),
         CheckConstraint(sql_in("severity", get_args(AnomalySeverity)), name="severity"),
-        CheckConstraint("row_index >= 1", name="row_index_positive"),  # 1-based data rows
+        CheckConstraint("row_index >= 1", name="row_index_positive"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

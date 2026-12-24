@@ -48,7 +48,7 @@ erDiagram
         uuid audit_job_id FK "References audit_jobs.id (ON DELETE CASCADE), indexed"
         varchar(32) anomaly_type "BENFORD_VIOLATION, OUTLIER_IQR, OUTLIER_MODIFIED_ZSCORE, DUPLICATE_EXACT, DUPLICATE_PARTIAL, FORMULA_INJECTION, MISSING_VALUE"
         varchar(16) severity "LOW, MEDIUM, HIGH, CRITICAL"
-        integer row_index "Nullable 1-based data row index (NULL for column-level Benford findings)"
+        integer row_index "Nullable 1-based physical sheet row number (NULL for column-level or header findings; legacy DATA_ROW jobs store 1-based data row)"
         varchar(255) column_name "Nullable sanitized column name (NULL for full-row exact duplicates)"
         text observed_value "Neutralized string representation of the observed value or digit distribution"
         text expected_or_threshold "Expected reference, fence bound, threshold, or first-seen row"
@@ -78,6 +78,7 @@ Represents an asynchronous spreadsheet ingestion and statistical auditing job ow
 | `row_count` | `INTEGER` | `YES` | `NULL` | `>= 0` | Total data rows parsed (populated upon `COMPLETED`). |
 | `column_count` | `INTEGER` | `YES` | `NULL` | `>= 0` | Total columns parsed (populated upon `COMPLETED`). |
 | `anomaly_count` | `INTEGER` | `NO` | `0` | `>= 0` | Total number of anomalies detected across the dataset. |
+| `row_index_basis` | `VARCHAR(16)` | `NO` | `'DATA_ROW'` | `CHECK (row_index_basis IN ('DATA_ROW', 'PHYSICAL'))` (expand-only migration `0007`) | Internal persistence metadata (not exposed in `AuditJobResponse`) distinguishing legacy 1-based data-row jobs (`'DATA_ROW'`) from 1-based physical row jobs (`'PHYSICAL'`, set by worker completion and `demo_seed.py`). |
 | `metadata_summary` | `JSONB` | `YES` | `NULL` | PostgreSQL `JSONB` | Structured dataset metadata, column profiles, Benford's Law distributions, key columns used, and aggregate anomaly counts by type/severity. |
 | `error_message` | `TEXT` | `YES` | `NULL` | — | User-safe diagnostic message populated only when `status = 'FAILED'`. |
 | `created_at` | `TIMESTAMPTZ` | `NO` | `now() UTC` | — | UTC creation timestamp. |
@@ -110,7 +111,7 @@ Represents an individual deterministic statistical or structural finding linked 
 | `audit_job_id` | `UUID` | `NO` | — | Foreign Key (`audit_jobs.id`, `ON DELETE CASCADE`), `INDEX` (`ix_anomalies_audit_job_id`) | Reference to the parent `AuditJob`. |
 | `anomaly_type` | `VARCHAR(32)` | `NO` | — | Enum: `BENFORD_VIOLATION`, `OUTLIER_IQR`, `OUTLIER_MODIFIED_ZSCORE`, `DUPLICATE_EXACT`, `DUPLICATE_PARTIAL`, `FORMULA_INJECTION`, `MISSING_VALUE` | Category of the detected anomaly. |
 | `severity` | `VARCHAR(16)` | `NO` | — | Enum: `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` | Severity classification of the finding. |
-| `row_index` | `INTEGER` | `YES` | `NULL` | `>= 1` when present | 1-based data row index (`NULL` for column-wide findings such as `BENFORD_VIOLATION` or high column missingness). |
+| `row_index` | `INTEGER` | `YES` | `NULL` | `>= 1` when present | 1-based physical row number in the spreadsheet counting header and blank rows (CSV: 1 record per row even with quoted line breaks; `NULL` for column-wide or header findings; legacy `DATA_ROW` jobs retain 1-based data rows). |
 | `column_name` | `VARCHAR(255)` | `YES` | `NULL` | — | Sanitized column name (`NULL` for full-row `DUPLICATE_EXACT` findings). |
 | `observed_value` | `TEXT` | `NO` | — | Formula-neutralized | Neutralized string representation of the anomalous cell value, duplicate key tuple, or observed summary. |
 | `expected_or_threshold` | `TEXT` | `NO` | — | — | Human-readable threshold, fence bound, critical value, or first-seen row reference. |

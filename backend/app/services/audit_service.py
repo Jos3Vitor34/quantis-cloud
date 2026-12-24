@@ -403,6 +403,7 @@ async def _complete(
                 row_count=outcome.row_count,
                 column_count=outcome.column_count,
                 anomaly_count=outcome.total_anomalies,  # exact, before the persistence cap
+                row_index_basis="PHYSICAL",  # what the engine's findings count
                 metadata_summary=outcome.metadata_summary.model_dump(mode="json"),
                 error_message=None,
                 completed_at=utcnow(),

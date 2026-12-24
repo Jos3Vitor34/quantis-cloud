@@ -135,6 +135,18 @@ def test_audit_job_feature_003_columns_start_empty() -> None:
     assert job.export_storage_key is None
 
 
+def test_audit_job_row_index_basis_is_the_old_numbering_unless_written() -> None:
+    # An API revision that knows nothing of the column creates the job; the worker that finishes it
+    # says which numbering its findings have.
+    column = _table("audit_jobs").c["row_index_basis"]
+
+    assert isinstance(column.type, String)
+    assert column.type.length == 16
+    assert column.nullable is False
+    assert getattr(column.default, "arg", None) == "DATA_ROW"
+    assert str(getattr(column.server_default, "arg", None)) == "'DATA_ROW'"
+
+
 def test_audit_job_user_fk_cascades_on_delete() -> None:
     fk = _single_fk(_table("audit_jobs").c.user_id)
 
@@ -177,6 +189,7 @@ def test_audit_job_python_side_defaults() -> None:
     ("constraint", "fragments"),
     [
         ("ck_audit_jobs_file_format", ["'CSV'", "'XLSX'"]),
+        ("ck_audit_jobs_row_index_basis", ["'DATA_ROW'", "'PHYSICAL'"]),
         ("ck_audit_jobs_status", ["'PENDING'", "'PROCESSING'", "'COMPLETED'", "'FAILED'"]),
         ("ck_audit_jobs_file_size_bytes_positive", ["file_size_bytes > 0"]),
         ("ck_audit_jobs_row_count_non_negative", ["row_count >= 0"]),

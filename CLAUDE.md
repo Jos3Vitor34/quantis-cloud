@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-24 (through PR #60, plus the polls during a large export). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-24 (through PR #61, plus the row number of the sheet). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -92,6 +92,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | Session follow-ups | `2026-12-24-session-followups` | `useAttempt`, `useDialogFocus`, `LoginPage` |
 | Structured references and Excel errors | `2026-12-24-structured-refs-and-excel-errors` | `file_validator._FORMULA_SPANS`, `statistical_engine.EXCEL_ERROR_VALUES` |
 | Polls during a large export | `2026-12-24-export-stalls` | `main.THREAD_SWITCH_INTERVAL_SECONDS`, `demo_seed._building_samples`, `load/limits.json` |
+| Row number of the sheet | `2026-12-24-physical-row-index` | `statistical_engine._Table.row_numbers`, migration `0007`, `excel_exporter._write_data` |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -115,6 +116,8 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - Security events: `emit_security_event` (`core/audit_log.py`) writes one JSON line per sign-in outcome and per 429 of a limiter to `app.security`. Never an e-mail, IP, password or token: only `user_id` and the first 16 characters of the limiters' digests (`client_key`, `account_key`). `AppError.log_user_id` reaches the log, never the response.
 
 **Audits**: visibility is own jobs plus `is_sample` rows for demo users; anything else is 404 `AUDIT_JOB_NOT_FOUND`. Caps (standard / demo): 100,000 / 25,000 rows, 100 / 50 columns, 250,000 / 62,500 physical rows. No formula is ever written to an export: risky text is `'`-prefixed with `data_type="s"`. Formula payloads are withheld from prompts (`[formula payload withheld: N characters]`). Signed export URLs last 60 s.
+
+**Row numbers**: a finding's `row_index`, its texts and its `details` say the row of the sheet as Excel numbers it, so the header and the blank rows count (a CSV record is one row). Row counts and ratios are about data rows only. Inside the engine rows are positions in `_Table.rows`: take the number from `table.row_numbers` when a finding is made. `audit_jobs.row_index_basis` (internal) says which numbering a job has: only `_complete` and `demo_seed.py` write `PHYSICAL`, and the defaults stay `DATA_ROW`, the numbering of jobs from before migration `0007`, which the export still reads. In batches `row_index` is the position in the submitted list.
 
 **The first terminal state wins** (`domain.md` §2.9 item 5): workers, the sweep and dispatch-failure handlers write only from the state they expect, and an upload is deleted only once its job is FAILED or gone.
 
@@ -173,7 +176,6 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Medium**: `row_index` = physical sheet row. Needs `agy` first: `specs/domain.md` and `specs/openapi.yaml` define it as the data row, counted from 1 without the header.
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc); AI prose in the visitor's language (today it is English in the pt-BR UI too; needs a locale in the prompt and the contract).
 - **`google-genai` 3.x**: it raises `httpx2` errors, and `_is_transient` (`executive_report_service.py`, shared by the batch advisor) retries only `httpx.TimeoutException`, so a client timeout would skip the retry. CI would stay green, because the tests' fake client raises the old exception. The upgrade needs a Red test with an `httpx2` timeout, the fix, and a live `scripts/vertex_smoke_test.py` run.
