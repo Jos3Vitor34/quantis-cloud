@@ -1376,6 +1376,22 @@ describe("changing the password", () => {
     expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(1);
   });
 
+  it("does not call the change unconfirmed when the renewal before it got no answer", async () => {
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [CHANGE_PASSWORD_URL]: () =>
+        errorResponse(401, "Access token has expired.", "AUTH_TOKEN_EXPIRED"),
+      [REFRESH_URL]: () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    await renderSignedInProbe();
+
+    await userEvent.click(screen.getByRole("button", CHANGE));
+
+    expect(await screen.findByText(/^failed: unable to reach the server/i)).toBeVisible();
+  });
+
   // The server revokes the old access token before its answer reaches the page, so a poll in
   // between is refused. That must not sign the user out of the device they are using.
   it("retries a request refused while the change is on its way, instead of signing out", async () => {

@@ -281,6 +281,19 @@ describe("changing the password in the panel", () => {
     expect(newField()).toHaveValue(NEW);
   });
 
+  it("says the password may already have changed when the answer is lost", async () => {
+    route({ [CHANGE]: () => Promise.reject(new TypeError("Failed to fetch")) });
+    await openPanel();
+    await fill(CURRENT, NEW);
+
+    await userEvent.click(submit());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The change could not be confirmed, so your password may already be the new one. If you are signed out, sign in with the new password; if it doesn’t work, use the old one.",
+    );
+    expect(screen.getByRole("heading", { name: /your workspace/i })).toBeVisible();
+  });
+
   it("takes the confirmation away when the next attempt starts", async () => {
     route({ [CHANGE]: () => jsonResponse(tokens("second")) });
     await openPanel();
@@ -415,6 +428,17 @@ describe("account security panel in Portuguese", () => {
     );
     expect(screen.getByLabelText("Confirme a nova senha")).toHaveAccessibleDescription(
       "As duas senhas novas não coincidem.",
+    );
+  });
+
+  it("says the password may already have changed when the answer is lost", async () => {
+    route({ [CHANGE]: () => Promise.reject(new TypeError("Failed to fetch")) });
+    await openPanelInPortuguese();
+
+    await fillInPortuguese(CURRENT, NEW, NEW);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Não foi possível confirmar a troca, então a sua senha pode já ser a nova. Se a sessão terminar, entre com a nova senha; se ela não funcionar, use a antiga.",
     );
   });
 

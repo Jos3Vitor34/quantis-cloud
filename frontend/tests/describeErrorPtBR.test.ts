@@ -33,6 +33,7 @@ describe("Portuguese error wording", () => {
     ["unexpected", /algo deu errado/i],
     ["malformed_export", /exportação/i],
     ["session_ended", /sessão/i],
+    ["password_change_unconfirmed", /não foi possível confirmar/i],
   ])("words the %s kind in Portuguese", (kind, pattern) => {
     expect(describeError(kindError(kind), ptBR)).toMatch(pattern);
   });

@@ -435,6 +435,34 @@ describe("authApi", () => {
       expect(sentJson(init)).toEqual(change);
     });
 
+    // The server may have changed the password before its answer was lost, so none of these may
+    // read as a plain failure.
+    it.each<[string, () => Promise<Response>, number]>([
+      ["no answer arrives", () => Promise.reject(new TypeError("Failed to fetch")), 0],
+      [
+        "the server fails",
+        () =>
+          Promise.resolve(
+            json({ detail: "Boom.", error_code: "VALIDATION_ERROR" }, { status: 500 }),
+          ),
+        500,
+      ],
+      [
+        "a proxy answers for it",
+        () => Promise.resolve(new Response("Bad gateway", { status: 502 })),
+        502,
+      ],
+      ["the answer is cut short", () => Promise.resolve(new Response('{"access_tok')), 0],
+    ])("says the change is unconfirmed when %s", async (_name, answer, status) => {
+      fetchMock.mockImplementation(answer);
+
+      const error = await rejectionOf(changePassword("access-token", change));
+
+      expect(error.kind).toBe("password_change_unconfirmed");
+      expect(error.status).toBe(status);
+      expect(error.errorCode).toBeNull();
+    });
+
     it("surfaces a demo account's refusal with its error code", async () => {
       fetchMock.mockResolvedValue(
         json(
