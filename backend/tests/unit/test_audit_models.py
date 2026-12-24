@@ -143,8 +143,8 @@ def test_audit_job_row_index_basis_is_the_old_numbering_unless_written() -> None
     assert isinstance(column.type, String)
     assert column.type.length == 16
     assert column.nullable is False
-    assert column.default.arg == "DATA_ROW"
-    assert str(column.server_default.arg) == "'DATA_ROW'"
+    assert getattr(column.default, "arg", None) == "DATA_ROW"
+    assert str(getattr(column.server_default, "arg", None)) == "'DATA_ROW'"
 
 
 def test_audit_job_user_fk_cascades_on_delete() -> None:

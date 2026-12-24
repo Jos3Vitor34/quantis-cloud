@@ -21,6 +21,7 @@ import math
 import operator
 import re
 import zipfile
+from array import array
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -313,6 +314,9 @@ class _Table:
     sheet_name: str | None
     raw_headers: list[object]
     rows: list[list[object]]
+    # For each of `rows`, the number a spreadsheet shows beside it: the header and the blank rows
+    # above it count too.
+    row_numbers: array[int]
 
 
 def _is_blank(cell: object) -> bool:
@@ -392,6 +396,7 @@ def _collect(
     """
     header: list[object] | None = None
     data: list[list[object]] = []
+    row_numbers = array("I")
     width = 0
     for physical, row in enumerate(rows, start=1):
         if physical > max_physical_rows:
@@ -411,13 +416,14 @@ def _collect(
         if len(data) == max_rows:
             raise SpreadsheetAuditError(_row_limit_message(max_rows, is_demo=is_demo))
         data.append(row)
+        row_numbers.append(physical)
     if header is None:
         return None
     if not data:
         raise SpreadsheetAuditError(NO_DATA_ROWS_MESSAGE)
     for row in (header, *data):
         row.extend([None] * (width - len(row)))
-    return _Table(sheet_name=sheet_name, raw_headers=header, rows=data)
+    return _Table(sheet_name=sheet_name, raw_headers=header, rows=data, row_numbers=row_numbers)
 
 
 def _csv_delimiter(text: str) -> str:

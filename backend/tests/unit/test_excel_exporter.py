@@ -94,6 +94,7 @@ def export_context(
         completed_at=COMPLETED_AT,
         summary=outcome.metadata_summary,
         findings=findings,
+        row_index_basis="DATA_ROW",
         executive_report=report,
     )
 

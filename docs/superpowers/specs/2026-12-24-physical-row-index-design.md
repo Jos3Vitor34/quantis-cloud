@@ -16,7 +16,7 @@ is how the code follows them.
 
 - **Engine.** `_collect` already counts every row it reads, header and blank ones included, and
   `LedgerWorkbook.rows` gives an empty row for each one the .xlsx leaves out. The table keeps that
-  number for each data row (`_Table.row_numbers`, an `array`, 0.8 MB at 100,000 rows). The analysis
+  number for each data row (`_Table.row_numbers`, an `array`, 0.4 MB at 100,000 rows). The analysis
   still works by position; the number replaces it only in what a finding says: `row_index`, "Same
   values as row N", "first seen at row N", `first_row_index` and `duplicate_row_indices`.
 - **Jobs.** `audit_jobs.row_index_basis` says which numbering a job has: `DATA_ROW`, the default, or

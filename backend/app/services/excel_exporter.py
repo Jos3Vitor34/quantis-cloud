@@ -5,11 +5,12 @@
 
 1. `Executive KPI Dashboard`: audit metadata, severity and class counts, Benford results, and the
    executive report (the cached one, else the deterministic fallback).
-2. `Highlighted Audited Data`: the source grid re-read with the audit engine's own loaders, so a
-   finding's `row_index` is worksheet row `row_index + 1`. Flagged cells get the fill and border
-   of their highest severity and one comment listing every finding on them; row findings
-   (duplicates) tint the whole row and are noted on its first cell; column findings (Benford)
-   are noted on the header.
+2. `Highlighted Audited Data`: the source grid re-read with the audit engine's own loaders, blank
+   rows left out. Its rows are matched to the findings by the job's `row_index_basis`: by their
+   number in the source sheet, or by position for jobs from before that number was kept. Flagged
+   cells get the fill and border of their highest severity and one comment listing every finding
+   on them; row findings (duplicates) tint the whole row and are noted on its first cell; column
+   findings (Benford) are noted on the header.
 3. `Anomaly Findings Log`: the persisted findings in report order, frozen header, auto-filter.
 
 No cell is ever written as a formula: text that a spreadsheet would run (`=`, `+`, `-`, `@`, per
@@ -48,7 +49,7 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError, ErrorCode
 from app.models import Anomaly, AuditJob, User
 from app.models.anomaly import AnomalySeverity
-from app.models.audit_job import AuditFileFormat
+from app.models.audit_job import AuditFileFormat, AuditRowIndexBasis
 from app.schemas.audit import AuditMetadataSummary, ExecutiveReportResponse
 from app.services import audit_service, demo_seed
 from app.services.executive_report_service import (
@@ -132,6 +133,7 @@ class ExportContext:
     completed_at: datetime | None
     summary: AuditMetadataSummary
     findings: Sequence[ReportFinding]
+    row_index_basis: AuditRowIndexBasis  # what the findings' `row_index` counts
     executive_report: ExecutiveReportResponse
     # The standard tier's caps (the demo caps never exceed them). The audit already enforced the
     # job's own caps; re-reading within them keeps the engine's trimming of padded XLSX rows.
@@ -449,10 +451,9 @@ def _write_data(sheet: WriteOnlyWorksheet, source: bytes | None, context: Export
     # Rows are released as they are written, so the parsed table shrinks while the sheet grows.
     rows = table.rows
     rows.reverse()
-    row_index = 0
-    while rows:
+    physical = context.row_index_basis == "PHYSICAL"
+    for row_index in table.row_numbers if physical else range(1, len(rows) + 1):
         row = rows.pop()
-        row_index += 1
         values = [_grid_value(cell, from_csv=from_csv) for cell in row]
         if row_index not in flagged_rows and not any(
             isinstance(value, str) and value in _ERROR_LITERALS for value in values
@@ -650,13 +651,14 @@ async def export_audit_workbook_for_user(
     context = ExportContext(
         job_id=job_id,
         filename=job.filename,
-        # The CHECK constraint on audit_jobs guarantees one of the literals.
+        # The CHECK constraints on audit_jobs guarantee one of the literals, here and below.
         file_format=cast(AuditFileFormat, job.file_format),
         row_count=row_count,
         column_count=column_count,
         completed_at=job.completed_at,
         summary=summary,
         findings=findings,
+        row_index_basis=cast(AuditRowIndexBasis, job.row_index_basis),
         executive_report=report,
         max_rows=settings.MAX_ROWS_STANDARD,
         max_columns=settings.MAX_COLUMNS_STANDARD,
