@@ -94,9 +94,8 @@ async def test_only_the_completion_says_that_a_job_has_the_row_numbers_of_the_sh
     await audit_service.process_audit_job(completed.id)
     await audit_service.process_audit_job(failed.id)
 
-    assert (await reload(db_session, completed)).row_index_basis == "PHYSICAL"
-    failed = await reload(db_session, failed)
-    assert (failed.status, failed.row_index_basis) == ("FAILED", "DATA_ROW")
+    jobs = await db_session.execute(select(AuditJob.status, AuditJob.row_index_basis))
+    assert {tuple(job) for job in jobs} == {("COMPLETED", "PHYSICAL"), ("FAILED", "DATA_ROW")}
 
 
 async def test_a_failed_completion_write_fails_the_job_and_removes_the_upload(

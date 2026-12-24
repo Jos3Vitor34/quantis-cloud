@@ -4,8 +4,10 @@
 worker runs it in a thread. Identical input always yields identical output, so every iteration
 below follows column order and row order, and floating-point sums run in a fixed order.
 
-Row indices are 1-based data rows: row 1 is the first non-blank row after the header. Blank rows
-are skipped and not counted. Column-level findings have `row_index = None`.
+A finding names its row by the number a spreadsheet shows beside it (`_Table.row_numbers`): the
+header and blank rows count, and a CSV record is one row whatever line breaks its fields hold.
+Row counts and ratios are about the data rows only. Findings on a column or on its header have
+`row_index = None`.
 
 Memory: the table is held once, row-major. Columns are profiled one at a time and keep only
 their numeric arrays. Findings are streamed: they are counted as they are produced and only the
@@ -750,7 +752,8 @@ class _Column:
     missing_count: int
     non_null_count: int  # includes formula cells
     unique_count: int
-    # NUMERIC columns only, in row order: the parsed values and their 1-based rows.
+    # NUMERIC columns only, in row order: the parsed values and the positions of their rows in the
+    # table.
     numeric_values: np.ndarray[Any, np.dtype[np.float64]]
     numeric_rows: np.ndarray[Any, np.dtype[np.int64]]
 
@@ -778,9 +781,7 @@ def _build_column(
     value_rows: list[int] = []
     unique: set[object] = set()
     missing = formulas = 0
-    for row_index, (row, normalized) in enumerate(
-        zip(table.rows, normalized_rows, strict=True), start=1
-    ):
+    for position, (row, normalized) in enumerate(zip(table.rows, normalized_rows, strict=True)):
         cell = row[index]
         if _is_missing(cell):
             missing += 1
@@ -790,7 +791,7 @@ def _build_column(
             formulas += 1
         else:
             values.append(cell)
-            value_rows.append(row_index)
+            value_rows.append(position)
     inferred = _infer_type(values, len(values) + formulas)
     if inferred == "NUMERIC":
         numeric_values = np.fromiter(
@@ -871,7 +872,7 @@ def _cell_findings(table: _Table, columns: list[_Column]) -> Iterator[Finding]:
                 details={"missing_count": len(table.rows)},
             )
     scanned = [column for column in columns if column.inferred_type != "EMPTY"]
-    for row_index, row in enumerate(table.rows, start=1):
+    for row_index, row in zip(table.row_numbers, table.rows, strict=True):
         for column in scanned:
             cell = row[column.index]
             if _is_missing(cell):
@@ -1031,8 +1032,10 @@ def _benford(column: _Column) -> tuple[BenfordColumnAnalysis, Finding | None]:
 # --- Outliers ----------------------------------------------------------------------------------
 
 
-def _cell_text(table: _Table, column: _Column, position: int) -> str:
-    return _display(table.rows[int(column.numeric_rows[position]) - 1][column.index])
+def _numeric_cell(table: _Table, column: _Column, position: int) -> tuple[int, str]:
+    """The row number and the text of the cell that holds the column's value at `position`."""
+    row = int(column.numeric_rows[position])
+    return table.row_numbers[row], _observed(_display(table.rows[row][column.index]))
 
 
 def _iqr_outliers(table: _Table, column: _Column) -> Iterator[Finding]:
@@ -1048,12 +1051,13 @@ def _iqr_outliers(table: _Table, column: _Column) -> Iterator[Finding]:
         outer_lower, outer_upper = q1 - IQR_OUTER_FENCE * iqr, q3 + IQR_OUTER_FENCE * iqr
     for position in np.flatnonzero((values < lower) | (values > upper)):
         value = float(values[position])
+        row_index, observed = _numeric_cell(table, column, int(position))
         yield Finding(
             anomaly_type="OUTLIER_IQR",
             severity="HIGH" if value < outer_lower or value > outer_upper else "MEDIUM",
-            row_index=int(column.numeric_rows[position]),
+            row_index=row_index,
             column_name=column.name,
-            observed_value=_observed(_cell_text(table, column, int(position))),
+            observed_value=observed,
             expected_or_threshold=f"Within [{_display(lower)}, {_display(upper)}]",
             details=_json_safe(
                 {
@@ -1094,12 +1098,13 @@ def _zscore_outliers(table: _Table, column: _Column) -> Iterator[Finding]:
         flagged = np.flatnonzero(np.abs(scores) > threshold)
     for position in flagged:
         score = float(scores[position])
+        row_index, observed = _numeric_cell(table, column, int(position))
         yield Finding(
             anomaly_type="OUTLIER_MODIFIED_ZSCORE",
             severity="HIGH" if abs(score) > high else "MEDIUM",
-            row_index=int(column.numeric_rows[position]),
+            row_index=row_index,
             column_name=column.name,
-            observed_value=_observed(_cell_text(table, column, int(position))),
+            observed_value=observed,
             expected_or_threshold=f"|{score_key}| <= {threshold}",
             details=_json_safe({"value": float(values[position]), score_key: score, **context}),
         )
@@ -1112,15 +1117,17 @@ def _group_repeats(keys: Iterable[tuple[int, object]]) -> dict[object, list[int]
     """Rows per repeated key (first occurrence included); unique keys cost no list."""
     first_row: dict[object, int] = {}
     repeats: dict[object, list[int]] = {}
-    for row_index, key in keys:
-        first = first_row.setdefault(key, row_index)
-        if first != row_index:
-            repeats.setdefault(key, [first]).append(row_index)
+    for row, key in keys:
+        first = first_row.setdefault(key, row)
+        if first != row:
+            repeats.setdefault(key, [first]).append(row)
     return repeats
 
 
-def _exact_duplicates(normalized_rows: list[tuple[object, ...]]) -> Iterator[Finding]:
-    groups = _group_repeats(enumerate(normalized_rows, start=1))
+def _exact_duplicates(
+    table: _Table, normalized_rows: list[tuple[object, ...]]
+) -> Iterator[Finding]:
+    groups = _group_repeats(zip(table.row_numbers, normalized_rows, strict=True))
     for rows in groups.values():
         first = rows[0]
         for row_index in rows[1:]:
@@ -1196,27 +1203,28 @@ def _partial_duplicates(
 ) -> Iterator[Finding]:
     positions = [[column.name for column in columns].index(name) for name in key_columns]
     keyed = (
-        (row_index, tuple(normalized_rows[row_index - 1][p] for p in positions))
-        for row_index, row in enumerate(table.rows, start=1)
-        if not any(_is_missing(row[p]) for p in positions)
+        (row, tuple(normalized_rows[row][p] for p in positions))
+        for row, cells in enumerate(table.rows)
+        if not any(_is_missing(cells[p]) for p in positions)
     )
     for rows in _group_repeats(keyed).values():
         # Exact copies of an earlier row in the group are already DUPLICATE_EXACT findings.
         distinct: list[int] = []
         seen: set[tuple[object, ...]] = set()
-        for row_index in rows:
-            full_row = normalized_rows[row_index - 1]
+        for row in rows:
+            full_row = normalized_rows[row]
             if full_row not in seen:
                 seen.add(full_row)
-                distinct.append(row_index)
+                distinct.append(row)
         if len(distinct) < 2:
             continue
-        first = distinct[0]
+        numbers = [table.row_numbers[row] for row in distinct]
+        first = numbers[0]
         key_text = ", ".join(
-            f"{name}={_display(table.rows[first - 1][p])}"
+            f"{name}={_display(table.rows[distinct[0]][p])}"
             for name, p in zip(key_columns, positions, strict=True)
         )
-        for row_index in distinct[1:]:
+        for row_index in numbers[1:]:
             yield Finding(
                 anomaly_type="DUPLICATE_PARTIAL",
                 severity="HIGH",
@@ -1226,8 +1234,8 @@ def _partial_duplicates(
                 expected_or_threshold=f"Unique key (first seen at row {first})",
                 details={
                     "first_row_index": first,
-                    "group_size": len(distinct),
-                    "duplicate_row_indices": distinct[:MAX_LISTED_DUPLICATE_ROWS],
+                    "group_size": len(numbers),
+                    "duplicate_row_indices": numbers[:MAX_LISTED_DUPLICATE_ROWS],
                     "key_columns": key_columns,
                 },
             )
@@ -1287,7 +1295,7 @@ def audit_spreadsheet(
         benford_findings,
         *(_iqr_outliers(table, column) for column in numeric),
         *(_zscore_outliers(table, column) for column in numeric),
-        _exact_duplicates(normalized_rows),
+        _exact_duplicates(table, normalized_rows),
         _partial_duplicates(table, normalized_rows, columns, keys) if keys else (),
     )
     counts_by_type: Counter[str] = Counter()

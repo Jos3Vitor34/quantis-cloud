@@ -87,7 +87,7 @@ def test_the_samples_have_the_row_numbers_of_their_sheets() -> None:
 
 # Re-pin only together with a SAMPLE_SEED_VERSION bump: the new ids make every database replace
 # its stored copy of the samples on the next demo read.
-SAMPLE_AUDITS_FINGERPRINT = "37d2713ce01830387984b9784cfb887f2b85a1f4e30c428e6f412cd21d83d909"
+SAMPLE_AUDITS_FINGERPRINT = "7ce683a299e4b4e65838219c61bd9359c6885d2639187f23024b40f961d7b6e8"
 
 
 def test_sample_fingerprint_is_pinned() -> None:
