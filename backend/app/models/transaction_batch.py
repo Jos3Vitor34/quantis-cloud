@@ -20,7 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.anomaly import AnomalySeverity
-from app.models.base import Base, CreatedAtMixin, TimestampMixin, sql_in
+from app.models.base import Base, CreatedAtMixin, ProseLanguage, TimestampMixin, sql_in
 
 BatchEvaluationStatus = Literal["QUEUED", "RUNNING", "COMPLETED", "FAILED"]
 BatchEvaluationMode = Literal["INTELLIGENT", "DETERMINISTIC_FALLBACK"]
@@ -60,6 +60,7 @@ class TransactionBatchEvaluation(TimestampMixin, Base):
             name="batch_risk_score_bounds",
         ),
         CheckConstraint("anomaly_count >= 0", name="anomaly_count_non_negative"),
+        CheckConstraint(sql_in("language", get_args(ProseLanguage)), name="language"),
         # Submitted batches belong to a user; shared samples belong to nobody.
         CheckConstraint(
             "(is_sample AND user_id IS NULL) OR (NOT is_sample AND user_id IS NOT NULL)",
@@ -102,6 +103,8 @@ class TransactionBatchEvaluation(TimestampMixin, Base):
     risk_tier: Mapped[str] = mapped_column(String(32), default="LOW", server_default=text("'LOW'"))
     anomaly_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     summary_narrative: Mapped[str] = mapped_column(Text, default="", server_default=text("''"))
+    # Of the narrative and the model's explanations; what the rules engine writes is English.
+    language: Mapped[str] = mapped_column(String(8), default="en", server_default=text("'en'"))
     # `{batch_id}.batch.json`: the raw transactions of a queued batch, until it is evaluated.
     storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True, default=None)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)

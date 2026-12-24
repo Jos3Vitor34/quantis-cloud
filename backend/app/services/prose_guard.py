@@ -14,7 +14,7 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from app.schemas.text import ProseLanguage
+from app.models.base import ProseLanguage
 
 # Benford's expected first-digit shares, in percent (digits 1..9), as the model may quote them.
 BENFORD_EXPECTED_PCTS = (30.1, 17.6, 12.5, 9.7, 7.9, 6.7, 5.8, 5.1, 4.6)

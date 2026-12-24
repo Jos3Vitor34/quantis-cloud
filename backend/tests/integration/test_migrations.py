@@ -155,7 +155,7 @@ def test_migration_check_constraints_match_the_models(
 
     assert len(migrated["audit_jobs"]) == 8
     assert len(migrated["anomalies"]) == 3
-    assert len(migrated["transaction_batch_evaluations"]) == 9
+    assert len(migrated["transaction_batch_evaluations"]) == 10
     assert len(migrated["flagged_transaction_anomalies"]) == 4
     assert set(migrated["vertex_daily_usage"]) == {"ck_vertex_daily_usage_attempts_non_negative"}
     assert set(migrated["users"]) == {"ck_users_token_version_non_negative"}

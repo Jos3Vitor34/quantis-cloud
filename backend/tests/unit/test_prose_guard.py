@@ -4,7 +4,7 @@ import math
 
 import pytest
 
-from app.schemas.text import ProseLanguage
+from app.models.base import ProseLanguage
 from app.services.prose_guard import prose_figures, unverified_figures
 
 UNREADABLE = "unreadable"
