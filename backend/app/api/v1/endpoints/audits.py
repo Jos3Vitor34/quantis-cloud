@@ -25,6 +25,7 @@ from app.core.database import get_db_session
 from app.core.rate_limit import check_audit_export_rate_limit, enforce_audit_upload_rate_limit
 from app.models import AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
+from app.models.base import ProseLanguage
 from app.schemas.audit import (
     AuditExportSignedUrlResponse,
     AuditJobListResponse,
@@ -224,9 +225,10 @@ async def get_executive_report(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     force: Annotated[bool, Query()] = False,
+    language: Annotated[ProseLanguage, Query()] = "en",
 ) -> ExecutiveReportResponse:
     return await executive_report_service.get_or_generate_executive_report(
-        session, request, user, job_id, force=force
+        session, request, user, job_id, force=force, language=language
     )
 
 

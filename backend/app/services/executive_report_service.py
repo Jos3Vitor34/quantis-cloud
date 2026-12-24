@@ -47,6 +47,7 @@ from app.core.rate_limit import (
 )
 from app.models import Anomaly, AuditJob, User
 from app.models.anomaly import AnomalySeverity, AnomalyType
+from app.models.base import ProseLanguage
 from app.schemas.audit import (
     AuditMetadataSummary,
     ColumnProfile,
@@ -225,6 +226,36 @@ STRICT OPERATING RULES:
    MISSING_VALUE (unrecorded approvers, merchants, or control fields).
 4. EXECUTIVE TONE: Write in clear, authoritative, 100% English financial audit prose suitable for
    a CFO, Audit Committee, or External Auditor workpaper cover memo."""
+EXECUTIVE_ADVISOR_SYSTEM_PROMPT_PT_BR = """\
+You are the Chief Audit Executive & Quantitative Financial Risk Advisor for Quantis Cloud.
+Your role is to synthesize deterministic statistical spreadsheet audit metrics into a concise,
+board-ready executive financial risk narrative and prioritized internal control remediation plan
+in Brazilian Portuguese.
+
+STRICT OPERATING RULES:
+1. GROUNDING ONLY: Rely exclusively on the structured statistical audit summary, column profiles,
+   Benford's Law Chi-square results, deterministic financial exposure figure, and sample anomaly
+   findings provided in the user prompt. Never invent columns, merchants, row numbers, or dollar
+   amounts not present in the context.
+2. ZERO RAW ARITHMETIC: Do not recompute anomaly counts or dollar totals. Reference the exact
+   `total_detected_anomalies`, `anomaly_counts_by_severity`, `anomaly_counts_by_type`, and
+   `total_calculated_financial_exposure` supplied in the prompt.
+3. SEVEN ANOMALY CLASSES: Synthesize risk patterns across the 7 Quantis Cloud anomaly classes
+   when present: BENFORD_VIOLATION (artificial number fabrication or threshold splitting),
+   OUTLIER_IQR and OUTLIER_MODIFIED_ZSCORE (extreme monetary or quantity spikes),
+   DUPLICATE_EXACT and DUPLICATE_PARTIAL (double-posted or re-billed invoices/claims),
+   FORMULA_INJECTION (executable spreadsheet payload or external URI/DDE risk), and
+   MISSING_VALUE (unrecorded approvers, merchants, or control fields).
+4. EXECUTIVE TONE: Write in clear, authoritative, 100% Brazilian Portuguese financial audit prose
+   suitable for a CFO, Audit Committee, or External Auditor workpaper cover memo.
+5. BRAZILIAN NUMBER FORMATTING & IDENTIFIERS: Write numbers the Brazilian way (`1.234,56`,
+   `45,5%`, `R$ 1,2 milhão`), converted from the JSON, which uses `1234.56`. Keep column names,
+   transaction ids, category names, and `audit_flags` exactly as they are given or in English
+   upper snake case."""
+_SYSTEM_PROMPTS: dict[ProseLanguage, str] = {
+    "en": EXECUTIVE_ADVISOR_SYSTEM_PROMPT,
+    "pt-BR": EXECUTIVE_ADVISOR_SYSTEM_PROMPT_PT_BR,
+}
 
 # Findings are already ordered by severity, row, column and type (audit_service.REPORT_ORDER).
 PROMPT_FINDINGS_LIMIT = 20
@@ -344,12 +375,14 @@ class VertexAIAdvisor:
         self,
         settings: Settings,
         *,
+        language: ProseLanguage = "en",
         client_factory: Callable[[Settings], _GenerativeClient] = build_vertex_client,
         sleep: Callable[[float], object] = time.sleep,
         jitter: Callable[[], float] = default_jitter,
         permit: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
+        self._system_prompt = _SYSTEM_PROMPTS[language]
         self._permit = permit
         self._client_factory = client_factory
         self._sleep = sleep
@@ -367,7 +400,7 @@ class VertexAIAdvisor:
         except Exception as exc:  # e.g. no Application Default Credentials
             raise AdvisorUnavailableError("Could not create the Vertex AI client.") from exc
         config = types.GenerateContentConfig(
-            system_instruction=EXECUTIVE_ADVISOR_SYSTEM_PROMPT,
+            system_instruction=self._system_prompt,
             temperature=TEMPERATURE,
             top_p=TOP_P,
             max_output_tokens=MAX_OUTPUT_TOKENS,
@@ -580,7 +613,10 @@ def ground_truth_figures(context: ReportContext, exposure: FinancialExposure) ->
 
 
 def _validate_prose_numerals(
-    texts: Iterable[str], context: ReportContext, exposure: FinancialExposure
+    texts: Iterable[str],
+    context: ReportContext,
+    exposure: FinancialExposure,
+    language: ProseLanguage,
 ) -> None:
     """Raise `AdvisorUnavailableError` for any numeral in `texts` that is not an audit figure.
 
@@ -598,7 +634,9 @@ def _validate_prose_numerals(
     names = [context.filename, summary.sheet_name or "", *summary.sanitized_headers]
     name_figures = {value for name in names for value in source_numerals(name)}
     allowed = _ground_truth_values(context, exposure)
-    for figure in unverified_figures(texts, allowed=allowed, exempt=name_figures, language="en"):
+    for figure in unverified_figures(
+        texts, allowed=allowed, exempt=name_figures, language=language
+    ):
         raise AdvisorUnavailableError(
             f"LLM prose contains unverified quantitative figure: {figure.literal!r}"
         )
@@ -611,13 +649,15 @@ def reconcile_synthesis(
     *,
     model_name: str,
     generated_at: datetime,
+    language: ProseLanguage = "en",
 ) -> ExecutiveReportResponse:
     """The final report: the model's prose, with every structured figure from the audit.
 
     One pattern per class the audit found: the model's first pattern for it, with the class total
     as its count, the class's highest persisted severity, and only columns the dataset has. A
-    class the model left out gets its deterministic pattern. Every numeral in the kept prose must
-    be an audit figure (`_validate_prose_numerals`), else `AdvisorUnavailableError` is raised.
+    class the model left out gets its deterministic pattern, in English. Every numeral in the kept
+    prose must be an audit figure (`_validate_prose_numerals`), else `AdvisorUnavailableError` is
+    raised.
     """
     summary = context.summary
     counts = summary.anomaly_counts_by_type
@@ -653,6 +693,7 @@ def reconcile_synthesis(
         ],
         context,
         exposure,
+        language,
     )
     patterns = [
         chosen.get(anomaly_type, reference) for anomaly_type, reference in deterministic.items()
@@ -674,6 +715,7 @@ def reconcile_synthesis(
         model_name=model_name,
         is_fallback=False,
         generated_at=generated_at,
+        language=language,
     )
 
 
@@ -959,13 +1001,16 @@ def generate_executive_report(
     context: ReportContext,
     settings: Settings,
     *,
+    language: ProseLanguage = "en",
     advisor: VertexAIAdvisor | None = None,
     permit: Callable[[], bool] | None = None,
     now: Callable[[], datetime] = _utcnow,
 ) -> ExecutiveReportResponse:
-    """Vertex AI's reconciled synthesis, or the deterministic fallback. Blocking."""
+    """Vertex AI's reconciled synthesis in `language`, or the deterministic fallback, which is
+    always in English. Blocking."""
     exposure = compute_financial_exposure(context.summary, context.findings)
-    advisor = advisor if advisor is not None else VertexAIAdvisor(settings, permit=permit)
+    if advisor is None:
+        advisor = VertexAIAdvisor(settings, language=language, permit=permit)
     if advisor.enabled:
         try:
             synthesis = advisor.synthesize(build_advisor_prompt(context, exposure))
@@ -975,6 +1020,7 @@ def generate_executive_report(
                 exposure,
                 model_name=settings.VERTEX_MODEL_NAME,
                 generated_at=now(),
+                language=language,
             )
         except AdvisorUnavailableError:
             logger.warning(
@@ -1086,8 +1132,11 @@ async def get_or_generate_executive_report(
     job_id: uuid.UUID,
     *,
     force: bool = False,
+    language: ProseLanguage = "en",
 ) -> ExecutiveReportResponse:
-    """The cached report, or a new one (cache miss or `force`), cached on the job.
+    """The cached report in `language`, or a new one (cache miss or `force`), cached on the job.
+
+    Each language has its own column, and everything below holds for each by itself.
 
     `force` never replaces the AI report of a shared sample (`_served_as_saved`).
 
@@ -1101,7 +1150,7 @@ async def get_or_generate_executive_report(
     generation refunded.
     """
     job = await audit_service.get_audit_job_for_user(
-        session, user, job_id, with_summary=True, with_report=True
+        session, user, job_id, with_summary=True, with_report=language
     )
     if job.status != "COMPLETED":
         raise AppError(
@@ -1110,7 +1159,8 @@ async def get_or_generate_executive_report(
             status_code=status.HTTP_409_CONFLICT,
         )
     is_sample = job.is_sample
-    saved = _served_as_saved(job.executive_report, force=force, is_sample=is_sample)
+    column = audit_service.REPORT_COLUMNS[language]
+    saved = _served_as_saved(getattr(job, column.key), force=force, is_sample=is_sample)
     if saved is not None:
         return saved
 
@@ -1121,9 +1171,7 @@ async def get_or_generate_executive_report(
 
     async with report_worker_slot():
         if not force or is_sample:
-            current = await session.scalar(
-                select(AuditJob.executive_report).where(AuditJob.id == job_id)
-            )
+            current = await session.scalar(select(column).where(AuditJob.id == job_id))
             saved = _served_as_saved(current, force=force, is_sample=is_sample)
             if saved is not None:
                 await session.commit()
@@ -1145,39 +1193,47 @@ async def get_or_generate_executive_report(
         await session.commit()
         settings = get_settings()
         report = await asyncio.to_thread(
-            generate_executive_report, context, settings, permit=vertex_permit(settings)
+            generate_executive_report,
+            context,
+            settings,
+            language=language,
+            permit=vertex_permit(settings),
         )
-    return await _save_report(session, job_id, report)
+    return await _save_report(session, job_id, report, language)
 
 
 async def _save_report(
-    session: AsyncSession, job_id: uuid.UUID, report: ExecutiveReportResponse
+    session: AsyncSession,
+    job_id: uuid.UUID,
+    report: ExecutiveReportResponse,
+    language: ProseLanguage,
 ) -> ExecutiveReportResponse:
-    """Cache `report` on the job, and return the report the job now has.
+    """Cache `report` as the job's report in `language`, and return the one the job now has. A
+    fallback is kept in the column of the language it was asked for in, though it is in English.
 
     A fallback never replaces a valid AI report (specs/domain.md section 2.5): samples are shared,
     so one visitor's regeneration during an outage would cost everybody the better report. The
     database decides, since another request may have saved one while this fallback was written.
     """
+    column = audit_service.REPORT_COLUMNS[language]
+    values: dict[str, Any] = {column.key: report.model_dump(mode="json")}
+    if language == "en":
+        # The workbook's dashboard quotes the English report, so a cached export is now stale.
+        values |= {"executive_report_generated_at": report.generated_at, "export_storage_key": None}
     save = (
         update(AuditJob)
         .where(AuditJob.id == job_id)
-        .values(
-            executive_report=report.model_dump(mode="json"),
-            executive_report_generated_at=report.generated_at,
-            # The workbook's dashboard quotes the report, so a cached export is now stale.
-            export_storage_key=None,
-        )
+        .values(values)
         .execution_options(synchronize_session=False)
     )
     if report.is_fallback:
-        saved_is_fallback = func.jsonb_extract_path_text(AuditJob.executive_report, "is_fallback")
+        saved_is_fallback = func.jsonb_extract_path_text(column, "is_fallback")
         saved_id = await session.scalar(
             save.where(func.coalesce(saved_is_fallback, "true") != "false").returning(AuditJob.id)
         )
         if saved_id is None:
             current = await session.scalar(
-                select(AuditJob.executive_report).where(AuditJob.id == job_id).with_for_update()
+                select(column).where(AuditJob.id == job_id).with_for_update()
             )
             if (kept := cached_report(current)) is not None:
                 await session.commit()

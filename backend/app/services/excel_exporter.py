@@ -611,7 +611,7 @@ async def export_audit_workbook_for_user(
     held in memory by audits and exports together.
     """
     job = await audit_service.get_audit_job_for_user(
-        session, user, job_id, with_summary=True, with_report=True
+        session, user, job_id, with_summary=True, with_report="en"
     )
     if job.status != "COMPLETED":
         raise AppError(
