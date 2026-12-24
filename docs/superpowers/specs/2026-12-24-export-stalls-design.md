@@ -1,6 +1,7 @@
 # Status polls during a large export: design
 
-**Date**: 2026-12-24 · **Type**: user-directed, the export item of the `GEMINI.md` §6 backlog
+**Date**: 2026-12-24 · **Type**: user-directed, the export item of the `GEMINI.md` §6 backlog ·
+**Status**: approved on 2026-12-24, with the review of `agy`
 
 Backend only: no change to the API, its contract, the database, the exported file or the interface.
 
