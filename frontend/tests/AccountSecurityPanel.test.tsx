@@ -329,6 +329,114 @@ describe("changing the password in the panel", () => {
   });
 });
 
+describe("closing the panel while the password is being changed", () => {
+  const CHANGED = "Password changed. Your other devices were signed out.";
+  const wrongPassword = refusal(403, "Current password is incorrect.", "AUTH_INVALID_CREDENTIALS");
+  const panel = () => screen.queryByRole("dialog", { name: "Account security" });
+  const close = () => userEvent.click(screen.getByRole("button", { name: "Close" }));
+  const reopen = () => userEvent.click(screen.getByRole("button", { name: "Account security" }));
+
+  /** Submits a change the server has not answered yet; the function returned answers it. */
+  async function submitHeldChange(): Promise<(answer: Response | Promise<Response>) => void> {
+    let answer: (response: Response | Promise<Response>) => void = () => undefined;
+    route({
+      [CHANGE]: () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    await openPanel();
+    await fill(CURRENT, NEW);
+    await userEvent.click(submit());
+    return (response) => {
+      answer(response);
+    };
+  }
+
+  it("says in the workspace that it changed, until the user dismisses it", async () => {
+    const answer = await submitHeldChange();
+    await close();
+    expect(panel()).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    answer(jsonResponse(tokens("second")));
+
+    expect(await screen.findByRole("status")).toHaveTextContent(CHANGED);
+    expect(panel()).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it.each<[string, () => Response | Promise<Response>, string]>([
+    [
+      "the current password was wrong",
+      () => wrongPassword(undefined, new URL(TEST_API(""))),
+      "Your password was not changed. The current password is incorrect.",
+    ],
+    [
+      "there were too many attempts",
+      () =>
+        refusal(429, "Too many attempts. Try again later.", "AUTH_RATE_LIMITED", {
+          "Retry-After": "1800",
+        })(undefined, new URL(TEST_API(""))),
+      "Your password was not changed. Too many attempts. Try again in about 30 minutes.",
+    ],
+    [
+      "the answer was lost, which is no proof that it failed",
+      () => Promise.reject(new TypeError("Failed to fetch")),
+      "The change could not be confirmed, so your password may already be the new one.",
+    ],
+  ])("says in the workspace that %s", async (_name, response, text) => {
+    const answer = await submitHeldChange();
+    await close();
+
+    answer(response());
+
+    const notice = await screen.findByRole("alert");
+    expect(notice.textContent.startsWith(text)).toBe(true);
+  });
+
+  it("shows the same attempt, still running, when the panel is opened again", async () => {
+    const answer = await submitHeldChange();
+    await close();
+
+    await reopen();
+
+    const pending = screen.getByRole("button", { name: "Changing password…" });
+    expect(pending).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(pending);
+    answer(jsonResponse(tokens("second")));
+    // One status: the panel says it, so the workspace behind it does not.
+    expect(await screen.findByRole("status")).toHaveTextContent(CHANGED);
+    expect(panel()).toContainElement(screen.getByRole("status"));
+    expect(callsTo(CHANGE)).toHaveLength(1);
+  });
+
+  it("says it next to the field when the panel is opened again after a refusal", async () => {
+    const answer = await submitHeldChange();
+    await close();
+    answer(wrongPassword(undefined, new URL(TEST_API(""))));
+    await screen.findByRole("alert");
+
+    await reopen();
+
+    expect(currentField()).toHaveAccessibleDescription("The current password is incorrect.");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("does not repeat in the workspace what the panel already said", async () => {
+    const answer = await submitHeldChange();
+    answer(jsonResponse(tokens("second")));
+    await screen.findByRole("status");
+
+    await close();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    await reopen();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+});
+
 describe("signing out of every device in the panel", () => {
   const button = () => screen.getByRole("button", { name: "Sign out of all devices" });
 
@@ -456,6 +564,31 @@ describe("account security panel in Portuguese", () => {
         "A senha atual está incorreta.",
       );
     });
+  });
+
+  it("says in the workspace how the change ended when the panel was closed", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    route({
+      [CHANGE]: () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    await openPanelInPortuguese();
+    await fillInPortuguese("Wr0ngPassword", NEW, NEW);
+    await userEvent.click(screen.getByRole("button", { name: "Fechar" }));
+
+    answer(
+      jsonResponse(
+        { detail: "Current password is incorrect.", error_code: "AUTH_INVALID_CREDENTIALS" },
+        { status: 403 },
+      ),
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A sua senha não foi alterada. A senha atual está incorreta.",
+    );
+    expect(screen.getByRole("button", { name: "Dispensar" })).toBeVisible();
   });
 
   it("signs out of every device", async () => {
