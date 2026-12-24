@@ -1,8 +1,9 @@
 # AI text in the reader's language: design
 
 **Date**: 2026-12-24 · **Type**: user-directed, "Visitor-locale AI prose" of the `GEMINI.md` §6
-backlog · **Status**: waiting for approval, and for the spec amendments of `agy` · **Branch**:
-`feat/brazilian-numbers-and-ai-language`, after `2026-12-24-brazilian-ledgers-design.md`
+backlog · **Status**: approved on 2026-12-24, with the review of `agy`; the code waits for the spec
+amendments · **Branch**: `feat/brazilian-numbers-and-ai-language`, after
+`2026-12-24-brazilian-ledgers-design.md`
 
 ## The problem
 
@@ -36,11 +37,19 @@ of a sample that stays, and the AI report that a fallback never replaces.
 
 **3. A batch is written once**, in the language of whoever submits it, and stays in it.
 
-**4. The guard reads the language it checks.** One table per language: number format, magnitudes
-(`mil`, `milhão`, `milhões`, `bilhão`, `bilhões`, `mi`, `bi`), horizons (`dias`, `semanas`, `meses`,
-`horas`, `minutos`), fiscal years (`exercício de 2026`, `ano fiscal 2025-2026`) and labels
-(`Nível 2B`, `Anexo 1C`). The checks and tolerances do not change. A figure in the format of the other
-language is refused.
+**4. The guard reads the language it checks.** One table per language. The Portuguese one:
+
+| | |
+| :--- | :--- |
+| Numbers | `1.234,56`; one in the format of the other language is refused |
+| Magnitudes | mil, milhão, milhões, bilhão, bilhões, mi, bi |
+| Horizons | dia, semana, mês, hora, minuto and their plurals, `min`, `h`; also a span: `45 a 180 dias`, `5 a 15 dias` |
+| Fiscal years | `exercício (fiscal) (de) 2026`, `ano fiscal 2025-2026`, `ano-calendário 2026`, `AF`, `EF`, `FY` |
+| Labels | nível, fase, seção, camada, anexo, apêndice + digit + letter (`Nível 2B`) |
+| Dates | `31/12/2026` is not read, as `2026-12-31` is not today |
+
+A span is a horizon only when each of its numbers is a standard one or 0 to 10, and no currency comes
+before it: `777 a 180 dias` is still checked. The English table and the tolerances do not change.
 
 **5. The rules engine keeps writing English**, and the interface keeps translating it. So a
 deterministic text always has `language: en`. An AI text in Portuguese can still hold sentences of the

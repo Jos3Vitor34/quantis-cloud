@@ -1,8 +1,8 @@
 # Brazilian ledgers: design
 
 **Date**: 2026-12-24 · **Type**: user-directed, "decimal-comma CSVs" of the `GEMINI.md` §6 backlog ·
-**Status**: waiting for approval · **Branch**: `feat/brazilian-numbers-and-ai-language`, shared with
-`2026-12-24-ai-language-design.md`
+**Status**: approved on 2026-12-24, with the review of `agy`; the code waits for the spec amendments ·
+**Branch**: `feat/brazilian-numbers-and-ai-language`, shared with `2026-12-24-ai-language-design.md`
 
 Backend only: no change to the API, its contract, the database or the interface.
 
@@ -41,7 +41,8 @@ own values (missing and formula cells aside):
 - It applies to text cells, so to a CSV and to numbers stored as text in an .xlsx. Real Excel numbers
   have no format to guess.
 - A thousands group never starts with zero, so `0,123` is 0.123 and no longer 123.
-- `R$` joins `$ € £ ¥`; spaces may follow the symbol; a symbol and a lone `-` (`R$ -`, how Excel's
+- `R$` joins `$ € £ ¥`; spaces may follow the symbol; the sign goes before it or after it
+  (`-R$ 1.245,80`, `R$ -1.245,80`), never both; a symbol and a lone `-` (`R$ -`, how Excel's
   accounting format shows zero) is zero. These hold in both formats.
 - A sign followed by a number in the comma format is no longer a formula. The pattern admits digits,
   separators, one currency symbol, an exponent and `%`, and nothing a spreadsheet could run.
@@ -58,18 +59,22 @@ ASCII letters: `preço` becomes `pre` and `o`.
 | List | Words |
 | :--- | :--- |
 | Money | valor, montante, preco, custo, saldo, pagamento, receita, despesa, debito, credito, liquido, bruto, tarifa, imposto, desconto, juros, multa, reais |
-| Never money | codigo, cod, numero, data, hora, mes, ano, dia, periodo, cpf, cnpj, centro, quantidade, qtd |
+| Never money | codigo, cod, numero, data, hora, mes, ano, dia, periodo, cpf, cnpj, centro, quantidade, qtd, taxa, percentual, aliquota |
 | Date or period | data, hora, mes, ano, dia, periodo, vencimento, emissao, competencia |
 | Document (key) | numero, nota, nf, nfe, fatura, pedido, documento, doc, boleto, cheque |
-| Party (key only beside a document) | conta, cpf, cnpj, codigo, cod, matricula |
+| Party (key only beside another key) | conta, cpf, cnpj, codigo, cod, matricula, and the English `account` |
 
 **Why the last list is new.** Copying the English rule, where `account` alone is a key, gave 192
 false HIGH duplicates in a 200-row ledger with `data;conta;histórico;valor`: every entry of an
-account after its first. With the party list it gives none, and `número NF` + `CNPJ` is still a key. A header with
-a party word belongs to that list whatever else it has (`numero_conta`).
+account after its first. With the party list it gives none, and `número NF` + `CNPJ` is still a key.
+A header with a party word belongs to that list whatever else it has (`numero_conta`).
+
+`account` leaves the identifier list for this one, by the ruling of `agy`: English ledgers have the same
+false alarm today (188 in 200 rows). `Txn Ref` + `Account-No` is still a key, `Account No` is still kept
+out of Benford's Law, and `account_balance` is still money.
 
 **Currency.** A money column with a Portuguese word and no other currency in its header is BRL
-instead of USD.
+instead of USD. `$` in a header now says USD, so `valor (US$)` is not taken for reais.
 
 ## 3. The model must not see, or write, two formats
 
@@ -78,6 +83,8 @@ instead of USD.
   is refused, like any unknown figure.
 - So that the model has no reason to write one, an outlier whose cell is not an English number goes
   into the prompt as the number the engine read (`1245.8`).
+- The figures the guard accepts from a finding are read from that same prompt text, not from the cell:
+  `1.245,80` would otherwise allow a `1.245` and an `80` the model never saw.
 
 ## Approaches considered
 
@@ -92,15 +99,17 @@ instead of USD.
 `specs/domain.md`, and the 002 documents that repeat it:
 
 - §2.3: the table of section 1, and `-1.245,80` and `-R$ 1.245,80` among the signed literals;
-- §2.4: the header words, the party list and the removal of accents (`TEMPORAL_TOKENS` is spelled out
-  there);
-- §2.5: BRL from a Portuguese money word, and the guard's refusal of the other format.
-
-A question for the same review: moving `account` to the party list would end the same false alarm in
-English ledgers (188 in 200 rows). It is not in this plan, because it changes audits that work today.
+- §2.4: the header words, the party list (with `account`) and the removal of accents (`TEMPORAL_TOKENS`
+  is spelled out there); Benford's Law skips identifier, party and date columns alike, unless the header
+  is money;
+- §2.5: BRL from a Portuguese money word, USD from `$`, the guard's refusal of the other format, and its
+  figures taken from the prompt text.
 
 ## Limits
 
+- A list whose only key is a party column (`account_id`, `código`) no longer reports a repeated one as a
+  partial duplicate, which `account_id` does today. Naming the column in the upload form brings it back.
+- `taxa` is a rate and a fee: `valor_taxa` is not counted as money.
 - `1.500` stays 1.5 when nothing else in the file shows the format. The audit does not say which
   format it assumed.
 - `31/12/2026` is still text, as `12/31/2026` is. It costs no finding.

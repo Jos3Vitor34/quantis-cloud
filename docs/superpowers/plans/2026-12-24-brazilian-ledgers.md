@@ -6,7 +6,7 @@ session, no subagents, with `superpowers:executing-plans`. Commands run from `ba
 `..\.venv\Scripts\python.exe -m`.
 
 **Constraints**: no change to the API, the database or `frontend/`; English files give the same
-audit; the demo samples keep their fingerprint (`test_demo_seed.py` unchanged); `specs/` and
+audit, except where `account` was the only key; the demo samples keep their fingerprint (`test_demo_seed.py` unchanged); `specs/` and
 `GEMINI.md` belong to `agy`. Red and Green are separate commits.
 
 ## 0. [ ] By `agy`: the amendments listed in the design, under "Specs"
@@ -27,14 +27,15 @@ Interfaces:
 - [ ] `test_a_number_is_read_in_the_format_of_its_column`, parametrized on the column's cells and the
   values expected: `1.245,80 / 99,90` → 1245.8, 99.9; `1.234.567 / 500` → 1234567, 500;
   `0,123` → 0.123; `R$ 1.245,80 / -R$ 3,00` → 1245.8, -3; `(1.245,80) / R$ -` → -1245.8, 0;
-  `12,5% / 3%` → 0.125, 0.03; `R$` + U+00A0 + `1.245,80` → 1245.8; `1,234.56 / 12.5` as today.
+  `R$ -1.245,80` → -1245.8; `$-1,200.00` → -1200; `12,5% / 3%` → 0.125, 0.03; `R$` + U+00A0 + `1.245,80` → 1245.8; `1,234.56 / 12.5` as today.
 - [ ] `test_a_column_that_mixes_the_two_formats_is_text`: `1.245,80` with `1,245.80`.
 - [ ] `test_text_that_only_looks_like_a_number_stays_text`: `10.0.0.1`, `31.12.2026`,
-  `123.456.789-01`, `1.2.3`.
+  `123.456.789-01`, `1.2.3`, `-R$-1`, `(R$ -1,00)`.
 - [ ] `test_the_rest_of_the_file_settles_an_ambiguous_column`: `1.500` is 1500 beside `10,50`, 1.5
   beside `10.50`, 1.5 beside both, 1.5 alone. And the same for a text column of an .xlsx.
 - [ ] `test_a_signed_brazilian_number_is_not_a_formula`: `-1.245,80`, `- 1.245,80`, `-R$ 1.245,80`,
-  `+12,5%`. Still formulas: `-1.245,80+A1`, `-1,2,3`, `-R$A1`, `+R$`, `=1.245,80`.
+  `+12,5%`. Still formulas: `-1.245,80+A1`, `-1,2,3`, `-R$A1`, `-R$-1`, `+R$`,
+  `=1.245,80`.
 - [ ] `test_a_ledger_gives_the_same_findings_in_both_formats`: `demo_ledger_anomalies.csv` and its
   rewriting (`;`, comma) give the same count per type, 12 in all, and the same exposure.
 - [ ] They fail on the values, not on errors. Commit
@@ -47,17 +48,23 @@ Interfaces:
 
 ## 2. [ ] The header words: `statistical_engine.py`, `executive_report_service.py`
 
-Interfaces: `_header_tokens` removes accents (`unicodedata`, NFKD). New `PARTY_TOKENS` and
-`PORTUGUESE_MONETARY_TOKENS`, the second a part of `MONETARY_TOKENS`. `_resolve_key_columns` drops the
-inferred keys when all of them are party columns; keys the caller names are never dropped.
+Interfaces: `_header_tokens` removes accents (`unicodedata`, NFKD). New `PARTY_TOKENS`,
+which `account` joins and `IDENTIFIER_TOKENS` loses, and `PORTUGUESE_MONETARY_TOKENS`, a part of
+`MONETARY_TOKENS`. `_is_inferred_key` reads `IDENTIFIER_TOKENS | PARTY_TOKENS`, and `_benford_ineligible`
+reads `IDENTIFIER_TOKENS | PARTY_TOKENS | TEMPORAL_TOKENS`. `_resolve_key_columns` drops the inferred keys
+when all of them are party columns; keys the caller names are never dropped. `_CURRENCY_SYMBOLS` gets
+`("$", "USD")` last: `$` is in `r$` too, and it covers `us$`.
 
 **Red**
 
 - [ ] `test_a_portuguese_header_is_a_money_column`: valor, `Valor (R$)`, `preço_unitário`, saldo,
-  `valor_nota`, `Valor Líquido`; not `centro_custo`, `data_pagamento`, quantidade, `número NF`.
+  `valor_nota`, `Valor Líquido`; not `centro_custo`, `data_pagamento`, quantidade, `número NF`,
+  `taxa_juros`, `percentual_desconto`, `alíquota_imposto`.
 - [ ] `test_a_party_column_is_a_key_only_beside_a_document`: `conta` alone, `número da conta` alone,
-  `CNPJ` alone → no key; `número NF` + `CNPJ` → both; `key_columns=["conta"]` → used.
-- [ ] `test_portuguese_identifiers_and_dates_are_not_benford_tested`: conta, cnpj, documento, ano.
+  `CNPJ` alone, `account` alone, `account_id` alone → no key; `número NF` + `CNPJ` → both;
+  `key_columns=["conta"]` → used. The test with `Txn Ref` and `Account-No` stays as it is.
+- [ ] `test_portuguese_identifiers_and_dates_are_not_benford_tested`: conta, cnpj, documento, ano. The
+  existing cases `Account No` and `account_balance` stay as they are.
 - [ ] `test_a_portuguese_money_column_is_in_reais`: valor → BRL, `valor_eur` → EUR, `valor (US$)` and
   `total` → USD.
 - [ ] The ledger of task 1 with Portuguese headers: the same 12 findings, exposure 284,250.00 BRL.
@@ -73,9 +80,12 @@ inferred keys when all of them are party columns; keys the caller names are neve
 - [ ] **Red**: `test_a_figure_in_the_other_format_is_refused` for reports and batches: `9.999.999,99`,
   `1.245,80`, `45,5%`, `1.234.567`. Still accepted: `1, 2 and 3`, `3.1.4`, `INV-20419`.
 - [ ] **Red**: `test_the_prompt_shows_the_number_the_engine_read`: an outlier observed as `1.245,80` is
-  `1245.8` in `top_findings`; one observed as `1,245.80` is unchanged. Commit
+  `1245.8` in `top_findings`; one observed as `1,245.80` is unchanged.
+- [ ] **Red**: `test_the_guard_accepts_only_the_figures_of_the_prompt`: with that finding, prose that says
+  `1.245` or `80` is refused and `1,245.80` passes. Commit
   `test(ai): refuse figures the numeral guard cannot read`.
-- [ ] **Green**: in `_prose_figures`, which both guards call, and `_prompt_observed_value`. Commit
+- [ ] **Green**: in `_prose_figures`, which both guards call, and `_prompt_observed_value`, which
+  `_ground_truth_values` now reads for every finding, the withheld payloads included. Commit
   `fix(ai): refuse figures written in the other number format`.
 
 ## 4. [ ] What describes it

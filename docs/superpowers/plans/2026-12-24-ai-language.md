@@ -24,8 +24,10 @@ Interfaces: `ProseLanguage = Literal["en", "pt-BR"]` in `schemas/text.py`;
 
 - [ ] **Red**, `test_prose_guard.py`: the sentences of the design's table and their values: `143.000` →
   143,000; `R$ 45 mil` → 45,000; `R$ 1,2 milhão` and `R$ 1,2 mi` → 1,200,000; `R$ 3 bilhões`; `45,5%` →
-  45.5; `linhas 50 a 100` → 50 and 100. No figure: `em 180 dias`, `em até 15 minutos`, `exercício de
-  2026`, `Nível 2B`, `INV-20419`. Refused: `US$ 1,245.80` in Portuguese, `1.245,80` in English.
+  45.5; `linhas 50 a 100` → 50 and 100. No figure: `em 180 dias`, `em até 15 minutos`, `45 a
+  180 dias`, `15 a 30 min`, `5 a 15 dias`, `24 h`, `exercício de 2026`, `exercício fiscal de 2026`,
+  `ano-calendário 2026`, `AF 2026`, `Nível 2B`, `Camada 2B`, `31/12/2026`, `INV-20419`. Still read:
+  `777 a 180 dias`, `R$ 45 a 180 dias`, `linhas 45 a 180`, `45/13/2026`. Refused: `US$ 1,245.80` in Portuguese, `1.245,80` in English.
 - [ ] **Red**: `143,000` in Portuguese prose is 143, so it is refused when the audit says 143,000.
 - [ ] **Green**. Mutation check: with the English table used for `pt-BR`, the tests fail. Commits
   `test(ai): …`, `feat(ai): check the figures of Portuguese prose`.
