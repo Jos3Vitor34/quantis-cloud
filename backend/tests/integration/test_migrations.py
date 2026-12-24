@@ -223,7 +223,7 @@ def test_upgrade_creates_audit_jobs_and_anomalies(
 
 FEATURE_003_COLUMNS = {"executive_report", "executive_report_generated_at", "export_storage_key"}
 FEATURE_003_REVISION = "0003_exec_report_export"
-HEAD_REVISION = "0007_row_index_basis"
+HEAD_REVISION = "0008_ai_language"
 
 
 def test_upgrade_adds_the_executive_report_and_export_columns(
@@ -308,6 +308,7 @@ BATCH_CHECKS = {
     "ck_transaction_batch_evaluations_batch_risk_score_bounds",
     "ck_transaction_batch_evaluations_anomaly_count_non_negative",
     "ck_transaction_batch_evaluations_sample_ownership",
+    "ck_transaction_batch_evaluations_language",
 }
 FLAGGED_CHECKS = {
     "ck_flagged_transaction_anomalies_anomaly_category",
@@ -402,6 +403,7 @@ def test_the_transaction_batch_columns_match_the_data_model(
         ("model_name", 128),
         ("currency", 8),
         ("risk_tier", 32),
+        ("language", 8),
         ("storage_key", 512),
     ):
         assert batch[name]["type"].length == length, name
@@ -436,6 +438,7 @@ def test_the_transaction_batch_columns_match_the_data_model(
         "risk_tier",
         "anomaly_count",
         "summary_narrative",
+        "language",
         "created_at",
         "updated_at",
     }
@@ -695,3 +698,68 @@ def test_downgrade_to_0006_drops_only_the_row_index_basis(
     assert set(upgraded["jobs_columns"]) - set(before["jobs_columns"]) == {"row_index_basis"}
     assert set(after["jobs_columns"]) == set(before["jobs_columns"])
     assert after["jobs_checks"] == before["jobs_checks"]
+
+
+# --- AI text in the reader's language: 0008 ------------------------------------------------------
+
+_INSERT_SAMPLE_BATCH = text(
+    "INSERT INTO transaction_batch_evaluations (id, is_sample, batch_name, total_transactions) "
+    "VALUES (:id, true, 'Sample batch', 3)"
+)
+
+
+def _insert_sample_batch(url: str) -> None:
+    """A shared sample batch, inserted with only the columns every revision knows."""
+
+    async def run() -> None:
+        engine = create_async_engine(url, poolclass=NullPool)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(_INSERT_SAMPLE_BATCH, {"id": uuid.uuid4()})
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_batches_and_reports_of_the_previous_revision_are_english(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    # Those stored before the upgrade, and those the old revision still inserts after it.
+    command.upgrade(alembic_config, "0007_row_index_basis")
+    _insert_sample_batch(scratch_database_url)
+    _insert_sample_job(scratch_database_url)
+    command.upgrade(alembic_config, "0008_ai_language")
+    _insert_sample_batch(scratch_database_url)
+    _insert_sample_job(scratch_database_url)
+
+    def stored(conn: Connection) -> tuple[list[str], list[Any]]:
+        languages = conn.execute(text("SELECT language FROM transaction_batch_evaluations"))
+        reports = conn.execute(text("SELECT executive_report_pt_br FROM audit_jobs"))
+        return list(languages.scalars()), list(reports.scalars())
+
+    assert _inspect_database(scratch_database_url, stored) == (["en"] * 2, [None] * 2)
+
+
+def test_downgrade_to_0007_drops_only_the_language_columns(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    def names(conn: Connection) -> dict[str, set[str]]:
+        jobs, batches = _audit_schema(conn), _batch_schema(conn)
+        return {
+            "jobs": set(jobs["jobs_columns"]),
+            "jobs_checks": set(jobs["jobs_checks"]),
+            "batches": set(batches["batch_columns"]),
+            "batch_checks": set(batches["batch_checks"]),
+        }
+
+    command.upgrade(alembic_config, "0007_row_index_basis")
+    before = _inspect_database(scratch_database_url, names)
+    command.upgrade(alembic_config, "0008_ai_language")
+    upgraded = _inspect_database(scratch_database_url, names)
+
+    command.downgrade(alembic_config, "0007_row_index_basis")
+
+    assert upgraded["jobs"] - before["jobs"] == {"executive_report_pt_br"}
+    assert upgraded["batches"] - before["batches"] == {"language"}
+    assert _inspect_database(scratch_database_url, names) == before

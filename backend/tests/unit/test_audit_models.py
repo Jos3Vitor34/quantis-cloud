@@ -147,6 +147,18 @@ def test_audit_job_row_index_basis_is_the_old_numbering_unless_written() -> None
     assert str(getattr(column.server_default, "arg", None)) == "'DATA_ROW'"
 
 
+def test_a_portuguese_report_has_its_own_column_read_only_on_request() -> None:
+    column = _table("audit_jobs").c["executive_report_pt_br"]
+
+    assert isinstance(column.type, JSONB)
+    assert column.type.none_as_null is True
+    assert column.nullable is True
+    assert column.server_default is None
+    assert AuditJob(filename="a.csv").executive_report_pt_br is None
+    # No query loads it by accident: it is large, and only one endpoint reads it.
+    assert inspect(AuditJob).column_attrs["executive_report_pt_br"].deferred is True
+
+
 def test_audit_job_user_fk_cascades_on_delete() -> None:
     fk = _single_fk(_table("audit_jobs").c.user_id)
 
@@ -327,6 +339,7 @@ def test_batch_evaluation_columns_match_data_model() -> None:
         ("model_name", 128),
         ("currency", 8),
         ("risk_tier", 32),
+        ("language", 8),
     ):
         column_type = c[name].type
         assert isinstance(column_type, String), name
@@ -368,6 +381,7 @@ def test_batch_evaluation_columns_match_data_model() -> None:
         ("risk_tier", "LOW"),
         ("anomaly_count", 0),
         ("summary_narrative", ""),
+        ("language", "en"),
     ],
 )
 def test_batch_evaluation_defaults_match_data_model(column: str, value: object) -> None:
@@ -434,6 +448,7 @@ def test_batch_evaluation_tenant_listing_index_orders_created_at_descending() ->
             ["batch_risk_score >= 0.0 AND batch_risk_score <= 100.0"],
         ),
         ("anomaly_count_non_negative", ["anomaly_count >= 0"]),
+        ("language", ["language IN ('en', 'pt-BR')"]),
         (
             "sample_ownership",
             ["(is_sample AND user_id IS NULL) OR (NOT is_sample AND user_id IS NOT NULL)"],
@@ -450,7 +465,7 @@ def test_batch_evaluation_check_constraints(constraint: str, fragments: list[str
 
 
 def test_batch_evaluation_has_exactly_the_data_model_check_constraints() -> None:
-    assert len(_check_sql(_table(BATCHES))) == 9
+    assert len(_check_sql(_table(BATCHES))) == 10
 
 
 def test_flagged_anomaly_columns_match_data_model() -> None:
