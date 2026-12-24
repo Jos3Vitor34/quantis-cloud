@@ -1,7 +1,7 @@
 # Quantis Cloud — Canonical Domain Specification (`specs/domain.md`)
 
 **Status**: Active | **Single Source of Truth**: Domain Entities & Business Invariants  
-**Last Updated**: 2026-12-24 (Structured references & quoted brackets in `.xlsx` formulas + Excel error values as `MISSING_VALUE` amended in §2.3; Feature 008: password change, global session revocation via `users.token_version`, absolute max session lifetime `session_expires_at`, refresh-token `family_id` replay revocation & frontend account security panel added; Feature 007 merged & live)
+**Last Updated**: 2026-12-24 (C3 physical `Anomaly.row_index` + internal `AuditJob.row_index_basis` expand-only migration & accepted rollback trade-off amended in §2.3/§2.4/§2.6; structured references & quoted brackets in `.xlsx` formulas + Excel error values as `MISSING_VALUE` amended in §2.3; Feature 008 merged & live)
 
 ---
 
@@ -87,9 +87,10 @@ Represents an asynchronous spreadsheet ingestion and deterministic statistical a
 | `file_size_bytes` | `Integer` | `BIGINT` | Yes | — | Uploaded spreadsheet size in bytes (`1..26,214,400` standard; `1..5,242,880` demo). |
 | `status` | `AuditJobStatus` | `VARCHAR(32)` (`INDEX`) | Yes | `'PENDING'` | Lifecycle state (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`). |
 | `key_columns` | `List[String]?` | `JSONB` (Nullable) | No | `NULL` | Optional caller-supplied list of trimmed column names from `POST /api/v1/audits` for partial duplicate detection; persisted on the job so background worker queue messages carry only `job_id`. |
-| `row_count` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | Total data rows parsed from the spreadsheet (set upon `COMPLETED`). |
+| `row_count` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | Total non-blank data rows parsed from the spreadsheet (excluding the header and blank rows; set upon `COMPLETED`). |
 | `column_count` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | Total columns parsed from the spreadsheet (set upon `COMPLETED`). |
 | `anomaly_count` | `Integer` | `INTEGER` | Yes | `0` | Total number of anomalies detected across the dataset. |
+| `row_index_basis` | `AuditRowIndexBasis` | `VARCHAR(16)` (`NOT NULL`, `server_default='DATA_ROW'`, `CHECK`) | Yes | `'DATA_ROW'` | Internal persistence metadata (not exposed in `AuditJobResponse`) recording whether persisted `Anomaly.row_index` values use legacy 1-based data-row numbering (`'DATA_ROW'`) or 1-based physical spreadsheet row numbering (`'PHYSICAL'`). |
 | `metadata_summary` | `AuditMetadataSummary?` | `JSONB` (Nullable) | No | `NULL` | Structured column profiles, Benford's Law Chi-square distributions, key columns used, and exact aggregate anomaly counts by type and severity. |
 | `executive_report` | `ExecutiveReport?` | `JSONB` (Nullable) | No | `NULL` | Cached AI-assisted (or deterministic fallback) executive financial risk synthesis reconciled 1:1 against `metadata_summary` (Feature 003). |
 | `executive_report_generated_at` | `TimestampUTC?` | `TIMESTAMPTZ` (Nullable) | No | `NULL` | UTC timestamp when `executive_report` was last synthesized or force-regenerated (Feature 003). |
@@ -123,6 +124,11 @@ Represents an asynchronous spreadsheet ingestion and deterministic statistical a
    - Any request to `/executive-report` or `/export` on an accessible `AuditJob` whose status is not `'COMPLETED'` (`'PENDING'`, `'PROCESSING'`, or `'FAILED'`) MUST return `409 Conflict` (`AUDIT_JOB_NOT_COMPLETED`).
 5. **Source Spreadsheet Retention for Highlighted Export**:
    - When `process_audit_job` transitions an `AuditJob` to `'COMPLETED'`, the validated source file (`{job_id}.{csv|xlsx}`) MUST be retained in `StorageProvider` (`LocalStorageProvider` in `ENV=local`; `GCSStorageProvider` with 30-day lifecycle in `ENV=production`) so `GET /api/v1/audits/{job_id}/export` can render the full dataset grid in `Highlighted Audited Data`. When an `AuditJob` transitions to `'FAILED'`, the source file MUST be deleted immediately—subject to the guarded cleanup rules in §2.9 so that a worker or dispatch-failure handler that loses a race (e.g., post-commit cancellation/failure or a lost Cloud Tasks reply after the job was already claimed or completed) or cannot confirm the persisted row state MUST NOT delete the source file. For shared sample jobs (`is_sample = true`), source spreadsheet bytes are deterministically reconstructed in memory via `demo_seed.py` whenever not present on disk.
+6. **Physical Row Indexing, Expand-Only Migration & Accepted Rollback Risk (amended 2026-12-24)**:
+   - Newly completed `AuditJob` records and v2 demo samples (`SAMPLE_SEED_VERSION = 2`) MUST persist 1-based physical source row numbers in `Anomaly.row_index` and set `AuditJob.row_index_basis = 'PHYSICAL'`. Pre-existing `AuditJob` records (retained up to `30` days under §2.9) retain `row_index_basis = 'DATA_ROW'`.
+   - `row_index_basis` is introduced via an expand-only Alembic migration (`0007`, `VARCHAR(16) NOT NULL DEFAULT 'DATA_ROW'` with `CHECK (row_index_basis IN ('DATA_ROW', 'PHYSICAL'))`, `ck_audit_jobs_row_index_basis`) and is kept internal to persistence (not exposed in `AuditJobResponse`).
+   - **Rolling-Deploy Consistency**: Both the SQL `server_default` and the SQLAlchemy ORM `default` MUST remain `'DATA_ROW'`; ONLY the worker's completion `UPDATE` (`_complete`, transitioning `PROCESSING -> COMPLETED`) and `demo_seed.py` write `row_index_basis = 'PHYSICAL'`. This guarantees consistency across all four API/worker revision pairings during a rolling deploy.
+   - **Accepted Rollback Trade-Off**: If production traffic is explicitly rolled back to a pre-C3 revision after C3 has completed `'PHYSICAL'` jobs, that older revision does not read `row_index_basis` and interprets `Anomaly.row_index` as a 1-based data-row position; any uncached export generated *during* that rollback window will shift Sheet 2 (`Highlighted Audited Data`) highlights down by one or more rows. Pre-C3 jobs and already-cached exports are unaffected; this narrow rollback-window risk is explicitly accepted.
 
 ---
 
@@ -136,7 +142,7 @@ Represents a single deterministic statistical or structural anomaly detected wit
 | `audit_job_id` | `UUID` | `UUID` (FK -> `audit_jobs.id`, `ON DELETE CASCADE`, `INDEX`) | Yes | — | Reference to the parent `AuditJob`. |
 | `anomaly_type` | `AnomalyType` | `VARCHAR(32)` (`INDEX`) | Yes | — | `BENFORD_VIOLATION`, `OUTLIER_IQR`, `OUTLIER_MODIFIED_ZSCORE`, `DUPLICATE_EXACT`, `DUPLICATE_PARTIAL`, `FORMULA_INJECTION`, `MISSING_VALUE`. |
 | `severity` | `AnomalySeverity` | `VARCHAR(16)` (`INDEX`) | Yes | — | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. |
-| `row_index` | `Integer?` | `INTEGER` (Nullable) | No | `NULL` | 1-based data row index (`NULL` for column-wide findings such as `BENFORD_VIOLATION`). |
+| `row_index` | `Integer?` | `INTEGER` (Nullable, `CHECK (row_index >= 1)`) | No | `NULL` | 1-based physical row number in the source spreadsheet, counting the header and any leading or intervening blank rows (in CSV, each `csv.reader` record counts as 1 row, including the header and blank lines, even when quoted fields contain embedded line breaks). `NULL` for column-wide findings (`BENFORD_VIOLATION`, `EMPTY`-column `MISSING_VALUE`) and header `FORMULA_INJECTION`. Legacy pre-C3 jobs (`row_index_basis = 'DATA_ROW'`) store 1-based data-row positions, so `row_index >= 1` is preserved. |
 | `column_name` | `String?` | `VARCHAR(255)` (Nullable) | No | `NULL` | Sanitized column name (`NULL` for full-row `DUPLICATE_EXACT` findings). |
 | `observed_value` | `String` | `TEXT` | Yes | — | Formula-neutralized string representation of the observed cell, key tuple, or distribution summary. |
 | `expected_or_threshold` | `String` | `TEXT` | Yes | — | Expected reference, fence bound, critical value, or first-seen row reference. |
@@ -153,6 +159,8 @@ Represents a single deterministic statistical or structural anomaly detected wit
    - `DUPLICATE_EXACT` & `DUPLICATE_PARTIAL`: Exact full-row duplicates and partial composite-key duplicates using optional user-supplied `key_columns` or deterministic identifier-column heuristic fallback (`IDENTIFIER_TOKENS` while explicitly excluding columns whose header tokens intersect `TEMPORAL_TOKENS = {"date", "time", "dt", "created", "updated", "timestamp", "posted", "due", "period", "year", "month", "day"}` or whose `inferred_type` is `DATETIME` or `BOOLEAN`).
 2. **Capped Relational Storage (`1,000` rows/job)**:
    - At most `1,000` `Anomaly` rows are persisted per `AuditJob` (ordered deterministically by severity descending, `row_index` ascending, `column_name` ascending, `anomaly_type` ascending), while exact aggregate totals are always stored in `AuditJob.metadata_summary`.
+3. **Uniform Row Numbering Across Findings & AI Context (amended 2026-12-24)**:
+   - Every row reference emitted for an `AuditJob`—`Anomaly.row_index`, duplicate prose (`"Same values as row N in every column"`, `"Unique key (first seen at row N)"`), `details.first_row_index`, `details.duplicate_row_indices`, Vertex AI prompts, and the executive report numeral guard—MUST use the exact same 1-based physical row numbering (leaving `AuditJob.row_count` and `missing_ratio` scoped to non-blank data rows, and `FlaggedTransactionAnomaly.row_index` in §2.8 scoped to 1-based submitted batch list position).
 
 ---
 
@@ -195,7 +203,7 @@ Represents the structured executive financial narrative synthesizing findings ac
 Represents the multi-sheet highlighted Excel workbook generated by OpenPyXL on `GET /api/v1/audits/{job_id}/export`:
 1. **Three-Sheet Workpaper Structure**:
    - **Sheet 1 (`Executive KPI Dashboard`)**: Audit job metadata, KPI summary, `Severity Breakdown`, `Anomalies by Class`, `Benford's Law Analysis`, and `Executive Summary & Remediation`.
-   - **Sheet 2 (`Highlighted Audited Data`)**: Full dataset grid with conditional severity fill/border styling (`CRITICAL > HIGH > MEDIUM > LOW` precedence) and embedded OpenPyXL `Comment` annotations on flagged cells/rows/headers.
+   - **Sheet 2 (`Highlighted Audited Data`)**: Full dataset grid (sanitized header on row 1 followed by retained non-blank data rows) with conditional severity fill/border styling (`CRITICAL > HIGH > MEDIUM > LOW` precedence) and embedded OpenPyXL `Comment` annotations on flagged cells/rows/headers. For `row_index_basis = 'PHYSICAL'` jobs, findings are matched against each retained data row's source physical row number (so highlights land on the exact data row even when blank rows in the source file are omitted from Sheet 2); for legacy `row_index_basis = 'DATA_ROW'` jobs, findings are matched against the 1-based data-row position (`1..row_count`).
    - **Sheet 3 (`Anomaly Findings Log`)**: Filterable table of persisted `Anomaly` records (`Rank`, `Severity`, `Anomaly Type`, `Row Index`, `Column Name`, `Observed Value`, `Expected / Threshold`).
 2. **Mandatory Formula Injection Neutralization in Exported Workbooks**:
    - Every cell or header flagged as `FORMULA_INJECTION` or starting with an unescaped executable formula prefix (`=`, `+`, `-`, `@`, including dangerous `.xlsx` formulas such as `=cmd`, `=HYPERLINK(...)`, `=WEBSERVICE(...)`) MUST be written with a leading single quote (`'`) and explicit string data type (`data_type = "s"`) so the exported `.xlsx` workbook is 100% inert when opened in spreadsheet applications.
