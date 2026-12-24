@@ -12,7 +12,7 @@ export interface SlideOverProps {
 }
 
 const TABBABLE =
-  'a[href], button:not([disabled]), input:not([disabled], [hidden]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]), input:not([disabled], [hidden], [type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Sends Tab from the last control to the first (Shift+Tab the other way), and in from outside. */
 function keepTabInside(event: KeyboardEvent, dialog: HTMLElement): void {

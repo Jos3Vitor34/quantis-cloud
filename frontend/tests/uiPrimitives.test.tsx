@@ -349,6 +349,7 @@ describe("SlideOver", () => {
               setText(event.target.value);
             }}
           />
+          <input type="hidden" name="last" value="never takes the focus" />
         </SlideOver>
       </>
     );
