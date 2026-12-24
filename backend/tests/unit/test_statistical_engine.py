@@ -17,11 +17,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font
 from openpyxl.worksheet.formula import ArrayFormula
 
 from app.services import executive_report_service, file_validator, statistical_engine
+from app.services.demo_seed import build_payables_ledger
 from app.services.file_validator import is_formula_injection
 from app.services.statistical_engine import (
     BENFORD_CRITICAL_VALUE,
@@ -1840,3 +1841,149 @@ def test_styled_xlsx_filler_rows_within_the_physical_row_cap_are_audited() -> No
     outcome = audit_spreadsheet(styled_filler_xlsx(62_500), "XLSX", max_rows=25_000, is_demo=True)
 
     assert outcome.row_count == 2
+
+
+# --- Structured references and Excel error values (design 2026-12-24) --------------------------
+
+STRUCTURED = "=ROUND(Ledger[[#This Row],[amount]]/1.1,2)"
+
+
+def test_a_structured_column_is_audited_by_its_saved_results() -> None:
+    content = xlsx_bytes({"Data": [["amount", "net"], [11, STRUCTURED], [22, STRUCTURED]]})
+    content = with_cached_values(content, {"B2": "10", "B3": "20"})
+
+    outcome = audit_xlsx(content)
+
+    assert outcome.anomalies == []
+    net = outcome.metadata_summary.columns[1]
+    assert (net.inferred_type, net.mean) == ("NUMERIC", 15)
+
+
+def test_a_structured_formula_without_a_saved_result_is_plain_text() -> None:
+    outcome = audit_xlsx(xlsx_bytes({"Data": [["amount", "net"], [11, STRUCTURED], [22, 20]]}))
+
+    assert outcome.anomalies == []
+    assert outcome.metadata_summary.columns[1].inferred_type == "CATEGORICAL"
+
+
+def test_a_table_of_another_workbook_is_critical_even_with_a_saved_result() -> None:
+    formula = "=SUM([1]!Rates[rate])"
+    content = xlsx_bytes({"Data": [["amount", "net"], [11, formula], [22, 20]]})
+
+    [finding] = of_type(audit_xlsx(with_cached_values(content, {"B2": "10"})), "FORMULA_INJECTION")
+
+    assert (finding.row_index, finding.severity) == (1, "CRITICAL")
+    assert finding.observed_value == "'" + formula
+
+
+def test_a_structured_formula_in_a_csv_is_critical() -> None:
+    [finding] = of_type(audit("id,net\nA,=SUM(Table1[Amount])\nB,2\n"), "FORMULA_INJECTION")
+
+    assert (finding.row_index, finding.severity) == (1, "CRITICAL")
+
+
+ENGLISH_ERRORS = [
+    "#NULL!",
+    "#DIV/0!",
+    "#VALUE!",
+    "#REF!",
+    "#NAME?",
+    "#NUM!",
+    "#N/A",
+    "#SPILL!",
+    "#CALC!",
+]
+PORTUGUESE_ERRORS = ["#N/D", "#VALOR!", "#NOME?", "#NÚM!", "#NULO!", "#DESPEJAR!"]
+
+
+@pytest.mark.parametrize("error", ENGLISH_ERRORS + PORTUGUESE_ERRORS)
+def test_an_excel_error_is_a_missing_value_that_shows_the_error(error: str) -> None:
+    outcome = audit(f"id,amount\nA,10\nB, {error} \nC,30\n")
+
+    amount = outcome.metadata_summary.columns[1]
+    assert (amount.inferred_type, amount.missing_count, amount.mean) == ("NUMERIC", 1, 20)
+    [missing] = outcome.anomalies
+    assert (missing.anomaly_type, missing.severity) == ("MISSING_VALUE", "LOW")
+    assert (missing.row_index, missing.column_name) == (2, "amount")
+    assert (missing.observed_value, missing.expected_or_threshold) == (error, "A value")
+
+
+def test_an_accented_error_counts_in_a_csv_with_the_windows_encoding() -> None:
+    content = "id,amount\nA,10\nB,#NÚM!\nC,30\n".encode("cp1252")
+
+    outcome = audit_spreadsheet(content, "CSV", max_rows=100, is_demo=False)
+
+    [missing] = outcome.anomalies
+    assert (missing.anomaly_type, missing.observed_value) == ("MISSING_VALUE", "#NÚM!")
+
+
+@pytest.mark.parametrize("cell", ["", "  ", "N/A", "NULL", "nan"])
+def test_a_missing_value_without_an_error_reads_blank(cell: str) -> None:
+    [missing] = audit(f"id,amount\nA,10\nB,{cell}\nC,30\n").anomalies
+
+    assert missing.observed_value == "(blank)"
+
+
+@pytest.mark.parametrize("text", ["see #REF!", "#REF! in B2", "#ref!", "#DIV/0", "#1042"])
+def test_text_that_only_looks_like_an_error_stays_a_value(text: str) -> None:
+    outcome = audit(f"id,note\nA,paid\nB,{text}\n")
+
+    assert outcome.anomalies == []
+
+
+def with_error_results(content: bytes, errors: dict[str, str]) -> bytes:
+    """Store an error as the result of formula cells, as Excel does: `t="e"` and its name."""
+    source = zipfile.ZipFile(io.BytesIO(content))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as target:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                for ref, error in errors.items():
+                    data, replaced = re.subn(
+                        rf'<c r="{ref}"([^>]*)>(\s*<f[^>]*>[^<]*</f>\s*)<v\s*/>'.encode(),
+                        rf'<c r="{ref}" t="e"\1>\2<v>{error}</v>'.encode(),
+                        data,
+                    )
+                    assert replaced == 1, ref
+            target.writestr(item, data)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("formula", ["=A3/0", "=Ledger[[#This Row],[amount]]/0"])
+def test_a_formula_that_saved_an_error_is_a_missing_value(formula: str) -> None:
+    content = xlsx_bytes({"Data": [["amount", "rate"], [1, 0.5], [2, formula], [3, 1.5]]})
+
+    outcome = audit_xlsx(with_error_results(content, {"B3": "#DIV/0!"}))
+
+    rate = outcome.metadata_summary.columns[1]
+    assert (rate.inferred_type, rate.missing_count, rate.mean) == ("NUMERIC", 1, 1)
+    [missing] = outcome.anomalies
+    assert (missing.row_index, missing.observed_value) == (2, "#DIV/0!")
+
+
+def test_one_error_does_not_hide_the_outliers_of_the_amount_column() -> None:
+    # Measured on 2026-12-24: a single #DIV/0! dropped both planted payments and Benford's Law.
+    workbook = load_workbook(io.BytesIO(build_payables_ledger()))
+    workbook.worksheets[0]["F12"] = "#DIV/0!"
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+
+    outcome = audit_xlsx(buffer.getvalue())
+
+    assert [f.observed_value for f in of_type(outcome, "OUTLIER_IQR")] == ["187500", "96400"]
+    assert len(of_type(outcome, "BENFORD_VIOLATION")) == 1
+
+
+def test_a_column_of_errors_is_empty_and_reported_once() -> None:
+    outcome = audit("id,rate\nA,#REF!\nB,#REF!\n")
+
+    assert outcome.metadata_summary.columns[1].inferred_type == "EMPTY"
+    [finding] = outcome.anomalies
+    assert (finding.row_index, finding.observed_value) == (None, "0 of 2 rows have a value")
+
+
+def test_an_error_in_a_key_column_makes_no_partial_duplicate() -> None:
+    outcome = audit("invoice_id,amount\n#REF!,10\n#REF!,20\nI3,30\n", key_columns=["invoice_id"])
+
+    assert of_type(outcome, "DUPLICATE_PARTIAL") == []

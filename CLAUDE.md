@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-24 (through PR #57, plus the session follow-ups). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-24 (through PR #58, plus structured references and Excel errors). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -90,6 +90,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | READMEs and API descriptions | `2026-12-23-readme-and-openapi` | `core/openapi_docs.py`, `scripts/sync_openapi_docs.py` |
 | Session notices and drawer | `2026-12-24-session-notices-and-drawer` | `AuthContext.sessionEnd`, `AccountSecurityPanel`, `SlideOver` |
 | Session follow-ups | `2026-12-24-session-followups` | `useAttempt`, `useDialogFocus`, `LoginPage` |
+| Structured references and Excel errors | `2026-12-24-structured-refs-and-excel-errors` | `file_validator._FORMULA_SPANS`, `statistical_engine.EXCEL_ERROR_VALUES` |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -151,6 +152,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - Long work releases the DB connection first (commit), then runs in `worker_slot()` / `report_worker_slot()` + `asyncio.to_thread`. Keep that pattern.
 - Every call to the model needs a permit: pass `vertex_permit(settings)`, made on the event loop, to the advisor that runs in the worker thread. An advisor without one is not limited (only `scripts/vertex_smoke_test.py` does that).
 - Cloud Tasks are named (`audit-job-{id}`, `batch-eval-{id}`), so a repeated dispatch gets `AlreadyExists`, which counts as success. Their `dispatch_deadline` (600 s) matches the API's `--timeout=600` in `cd.yml`: change both.
+- In an .xlsx formula, a `[` that `_FORMULA_SPANS` does not recognise is a link to another workbook, so CRITICAL. A new harmless form goes into that pattern, next to the lookalikes in `test_a_bracket_that_may_leave_the_workbook_is_dangerous`; never loosen the check itself.
 - Vertex SDK imports stay lazy; services never import `task_dispatcher` (dispatch belongs in endpoints).
 - Gemini 4 ignores `temperature`/`top_p`/`top_k`; determinism comes from reconciliation and the numeral guard.
 - pt-BR prose: the UI translates only rules-engine text, never the model's (`is_fallback`). `localizeRules.ts` matches the backend's English wording. `test_rules_prose_fixture.py` pins that wording in `frontend/tests/fixtures/rulesEngineProse.json`; after changing any rules-engine sentence, regenerate it (`UPDATE_RULES_PROSE_FIXTURE=1`) and teach `localizeRules.ts` the new text until `localizeRulesFixture.test.ts` passes.
@@ -168,7 +170,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Medium**: benign structured refs (`=SUM(Table1[Amount])`) not CRITICAL; Excel error literals (`#DIV/0!`, `#N/A`, `#VALUE!`) count as missing in type inference; `row_index` = physical sheet row; `Retry-After` < 60 s shown in seconds.
+- **Medium**: `row_index` = physical sheet row; `Retry-After` < 60 s shown in seconds.
 - **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc); AI prose in the visitor's language (today it is English in the pt-BR UI too; needs a locale in the prompt and the contract).
 - **Export stalls**: while a 100,000-row export is written, other users' status polls can wait 1 to 3.4 s, because the pure-Python writer holds the GIL. `sys.setswitchinterval(0.0005)` cut that to 189 ms at no measured cost; turning the garbage collector off did not help. A candidate for its own change; the load run shows it without judging it.
