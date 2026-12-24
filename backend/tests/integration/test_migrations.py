@@ -17,6 +17,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from sqlalchemy import Inspector, inspect, text
 from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -152,7 +153,7 @@ def test_migration_check_constraints_match_the_models(
     finally:
         _run_admin(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
 
-    assert len(migrated["audit_jobs"]) == 7
+    assert len(migrated["audit_jobs"]) == 8
     assert len(migrated["anomalies"]) == 3
     assert len(migrated["transaction_batch_evaluations"]) == 9
     assert len(migrated["flagged_transaction_anomalies"]) == 4
@@ -222,7 +223,7 @@ def test_upgrade_creates_audit_jobs_and_anomalies(
 
 FEATURE_003_COLUMNS = {"executive_report", "executive_report_generated_at", "export_storage_key"}
 FEATURE_003_REVISION = "0003_exec_report_export"
-HEAD_REVISION = "0006_session_security"
+HEAD_REVISION = "0007_row_index_basis"
 
 
 def test_upgrade_adds_the_executive_report_and_export_columns(
@@ -624,3 +625,73 @@ def test_downgrade_to_0005_drops_only_the_session_security_columns(
     assert upgraded["tokens_columns"] - before["tokens_columns"] == SESSION_COLUMNS
     assert upgraded["users_columns"] - before["users_columns"] == {"token_version"}
     assert _inspect_database(scratch_database_url, names) == before
+
+
+# --- C3: 0007 records which numbering a job's findings have --------------------------------------
+
+FEATURE_008_REVISION = "0006_session_security"
+
+
+_INSERT_SAMPLE_JOB = text(
+    "INSERT INTO audit_jobs (id, is_sample, filename, file_format, file_size_bytes) "
+    "VALUES (:id, true, 'a.csv', 'CSV', 10)"
+)
+_SET_BASIS = text("UPDATE audit_jobs SET row_index_basis = :basis WHERE id = :id")
+
+
+def _insert_sample_job(url: str, *, basis: str | None = None) -> None:
+    """A shared sample (it needs no user), inserted with only the columns every revision knows."""
+
+    async def run() -> None:
+        job_id = uuid.uuid4()
+        engine = create_async_engine(url, poolclass=NullPool)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(_INSERT_SAMPLE_JOB, {"id": job_id})
+                if basis is not None:
+                    await conn.execute(_SET_BASIS, {"id": job_id, "basis": basis})
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_jobs_of_the_previous_revision_keep_the_old_row_numbering(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    # Those stored before the upgrade, and those the old revision still inserts after it.
+    command.upgrade(alembic_config, FEATURE_008_REVISION)
+    _insert_sample_job(scratch_database_url)
+    command.upgrade(alembic_config, "0007_row_index_basis")
+    _insert_sample_job(scratch_database_url)
+
+    def bases(conn: Connection) -> list[str]:
+        return list(conn.execute(text("SELECT row_index_basis FROM audit_jobs")).scalars())
+
+    assert _inspect_database(scratch_database_url, bases) == ["DATA_ROW"] * 2
+
+
+def test_the_row_index_basis_is_one_of_two_values(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, "0007_row_index_basis")
+
+    _insert_sample_job(scratch_database_url, basis="PHYSICAL")
+    with pytest.raises(IntegrityError, match="ck_audit_jobs_row_index_basis"):
+        _insert_sample_job(scratch_database_url, basis="SHEET")
+
+
+def test_downgrade_to_0006_drops_only_the_row_index_basis(
+    scratch_database_url: str, alembic_config: Config
+) -> None:
+    command.upgrade(alembic_config, FEATURE_008_REVISION)
+    before = _inspect_database(scratch_database_url, _audit_schema)
+    command.upgrade(alembic_config, "0007_row_index_basis")
+    upgraded = _inspect_database(scratch_database_url, _audit_schema)
+
+    command.downgrade(alembic_config, FEATURE_008_REVISION)
+
+    after = _inspect_database(scratch_database_url, _audit_schema)
+    assert set(upgraded["jobs_columns"]) - set(before["jobs_columns"]) == {"row_index_basis"}
+    assert set(after["jobs_columns"]) == set(before["jobs_columns"])
+    assert after["jobs_checks"] == before["jobs_checks"]
