@@ -159,6 +159,7 @@ export const ptBR: Messages = {
     signOutAllIntro:
       "Encerra todas as sessões da sua conta, inclusive esta. Use se você perdeu um dispositivo ou entrou em um que não é de confiança.",
     signingOutAll: "Saindo de todos os dispositivos…",
+    signOutAllFailed: "Os seus outros dispositivos podem continuar conectados.",
   },
   banner: {
     mode: "Modo de avaliação.",

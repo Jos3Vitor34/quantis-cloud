@@ -172,6 +172,8 @@ export const en = {
     signOutAllIntro:
       "Ends every session of your account, including this one. Use it if you lost a device or signed in on one you don’t trust.",
     signingOutAll: "Signing out of all devices…",
+    /** Goes before the reason, outside the panel. "May": a lost answer proves nothing. */
+    signOutAllFailed: "Your other devices may still be signed in.",
   },
   banner: {
     mode: "Evaluation mode.",
