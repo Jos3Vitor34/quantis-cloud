@@ -104,7 +104,7 @@ export interface AnomalyResponse {
   audit_job_id: string;
   anomaly_type: AnomalyType;
   severity: AnomalySeverity;
-  /** 1-based data row; null for column-level findings. */
+  /** Row of the sheet as Excel numbers it, header included; null for findings on a column. */
   row_index: number | null;
   column_name: string | null;
   /** Already formula-neutralized by the server. */
