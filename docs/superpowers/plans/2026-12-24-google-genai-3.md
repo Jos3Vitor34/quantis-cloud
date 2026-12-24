@@ -65,9 +65,9 @@ Written against 1.75, where it passes: it pins today's behaviour before anything
 
 ## 4. [ ] Outside the test suite
 
-- [ ] `docker build -t quantis-api .`. Inside the image, as its own user: `import httpx` fails, the
+- [x] `docker build -t quantis-api .`. Inside the image, as its own user: `import httpx` fails, the
   API starts, and a call with a fake token gets 401 from Google, not a certificate error.
-- [ ] Review of the whole branch (`superpowers:requesting-code-review`).
+- [x] Review of the whole branch, in the session: no subagents, by the user's choice.
 - [ ] **By the user**, because it uses their Google credentials:
   `..\.venv\Scripts\python.exe scripts\vertex_smoke_test.py --project-id quantis-cloud-jvf`. Exit
   status 0 and "All checks passed for 3 batches". It makes 3 paid calls, 9 at most, which the daily
