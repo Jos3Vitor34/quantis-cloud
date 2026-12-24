@@ -27,32 +27,32 @@ Written against 1.75, where it passes: it pins today's behaviour before anything
 - [x] `pytest tests/unit/test_vertex_sdk.py -v`: 6 passed. Commit
   `test(ai): run both advisors on the real google-genai client`.
 
-## 2. [ ] The upgrade
+## 2. [x] The upgrade
 
 **Red**
 
-- [ ] `test_cicd_workflows.py`: `test_google_genai_stays_on_the_major_whose_timeouts_the_advisors_retry`
+- [x] `test_cicd_workflows.py`: `test_google_genai_stays_on_the_major_whose_timeouts_the_advisors_retry`
   expects `google-genai>=3.12,<4` and the Dependabot rule `[">=4"]`. It also expects `httpx2>=2.0,<3`
   among the production dependencies, and no `httpx` there. New comment: a major can change the HTTP
   client again, as 3 did.
-- [ ] `test_executive_report_service.py` and `test_batch_anomaly_service.py`: the `timeout` cases raise
+- [x] `test_executive_report_service.py` and `test_batch_anomaly_service.py`: the `timeout` cases raise
   `httpx2.ReadTimeout`; `import httpx2` replaces `import httpx`.
-- [ ] `test_executive_report_service.py`: `test_a_non_transient_error_is_not_retried` gets a second case,
+- [x] `test_executive_report_service.py`: `test_a_non_transient_error_is_not_retried` gets a second case,
   `httpx2.ConnectError("refused")`: 1 call, no sleep. It passes before and after the fix.
-- [ ] `pyproject.toml` (three requirements), `uv lock`, `.github/dependabot.yml` (version and comment).
+- [x] `pyproject.toml` (three requirements), `uv lock`, `.github/dependabot.yml` (version and comment).
   The lock diff has only the packages the design lists.
-- [ ] Update the `.venv`, with `UV_LINK_MODE=copy`:
+- [x] Update the `.venv`, with `UV_LINK_MODE=copy`:
   `uv pip install --python ..\.venv\Scripts\python.exe "google-genai==3.12.0" "httpx2==2.18.2"`. If
   OneDrive stops it halfway, `CLAUDE.md` §8 has the way out.
-- [ ] `pytest tests/unit -q`: only the timeout cases fail, among them
+- [x] `pytest tests/unit -q`: only the timeout cases fail, among them
   `test_a_timeout_of_the_sdk_is_retried` with `1 == 3`. Commit
   `test(ai): expect the retry of google-genai 3 timeouts`, with the dependency files.
 
 **Green**
 
-- [ ] `executive_report_service.py`: `import httpx2` replaces `import httpx`; `_is_transient` returns
+- [x] `executive_report_service.py`: `import httpx2` replaces `import httpx`; `_is_transient` returns
   `isinstance(exc, httpx2.TimeoutException)`; the comment above `TRANSIENT_STATUS_CODES` follows.
-- [ ] All the gates of `CLAUDE.md` §5 for the backend: `pytest -v`, `ruff check .`,
+- [x] All the gates of `CLAUDE.md` §5 for the backend: `pytest -v`, `ruff check .`,
   `ruff format --check .`, `mypy app tests`. Commit
   `feat(ai): move to google-genai 3 and retry its timeouts`.
 
