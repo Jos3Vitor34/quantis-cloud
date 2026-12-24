@@ -41,6 +41,8 @@ Um motor em Python audita planilhas e lotes de pagamentos em busca das duplicida
 | **Motor de regras** (Python) | Lei de Benford, cercas IQR de Tukey, Z-score modificado, duplicidades exatas e parciais, valores ausentes e injeção de fórmulas. Nos lotes de pagamentos, também valores redondos, pagamentos divididos abaixo de um limite e descrições suspeitas. Calcula cada contagem, severidade, total e pontuação de risco. | Sim. Contagens e totais só saem daqui. |
 | **Gemini** (Vertex AI, opcional) | Escreve o resumo executivo, os padrões de risco e o plano de ação a partir do que o motor encontrou. | Nenhuma contagem ou total. Pode aumentar a pontuação de risco de um lote, nunca diminuir, e cada valor do texto é conferido com os resultados do motor. |
 
+O razão pode vir em qualquer um dos dois formatos de número, `1.234,56` ou `1,234.56`, com nomes de coluna em português ou inglês: cada coluna é lida no formato que os próprios valores mostram.
+
 Se o modelo estiver desligado, demorar ou citar um valor que o motor não calculou, o usuário recebe um relatório escrito pelo motor de regras. A tela sempre informa quem escreveu.
 
 ## Telas
@@ -243,7 +245,6 @@ docker build -t quantis-api . && python -m scripts.load_test --image quantis-api
 
 - **Lei de Benford nos dois primeiros dígitos**, para apontar valores logo abaixo de um limite de aprovação (4.600 a 4.999), e não só "4 demais".
 - **Relatórios no idioma de quem lê.** O texto escrito pelo Gemini sai em inglês mesmo com a interface em português.
-- **Arquivos CSV com vírgula decimal** (`1.234,56`), comuns no Brasil e na Europa.
 
 ## API e repositório
 

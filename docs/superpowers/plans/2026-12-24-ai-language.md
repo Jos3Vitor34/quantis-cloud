@@ -9,7 +9,7 @@ English prompts do not change by a byte; one permit per HTTP request; migration 
 model text reaches a reader only after the guard of its own language; UI copy only in `en.ts` and
 `ptBR.ts`. Red and Green are separate commits.
 
-## 0. [ ] By `agy`: the amendments listed in the design, under "Specs"
+## 0. [x] By `agy`: the amendments listed in the design, under "Specs"
 
 Tasks 2 to 6 wait for them. Then, from `backend/`: `python -m scripts.sync_openapi_docs`. The parity
 tests fail until task 4: that is the Red of the contract.

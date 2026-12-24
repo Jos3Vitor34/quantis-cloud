@@ -41,6 +41,8 @@ A Python engine audits spreadsheets and payment batches for the duplicates, outl
 | **Rules engine** (Python) | Benford's Law, Tukey's IQR fences, modified Z-scores, exact and partial duplicates, missing values and formula injection. For payment batches, also round amounts, payments split under a limit and suspicious descriptions. It computes every count, severity, total and risk score. | Yes. Counts and totals come only from here. |
 | **Gemini** (Vertex AI, optional) | Writes the executive summary, the risk patterns and the action plan from what the engine found. | No count or total. It can raise a batch's risk score, never lower it, and every figure in its text is checked against the engine's results. |
 
+A ledger can come in either number format, `1,234.56` or `1.234,56`, with column names in English or Portuguese: each column is read in the format its own values show.
+
 If the model is off, slow, or states a figure that the engine did not compute, the user gets a report written by the rules engine instead. The screen always says which one wrote it.
 
 ## Screens
@@ -243,7 +245,6 @@ docker build -t quantis-api . && python -m scripts.load_test --image quantis-api
 
 - **Benford's Law on the first two digits**, to point at amounts just under an approval limit (4,600 to 4,999) and not only at "too many 4s".
 - **Reports in the reader's language.** Text written by Gemini is in English even when the interface is in Portuguese.
-- **CSV files with decimal commas** (`1.234,56`), common in Brazil and Europe.
 
 ## API and repository
 

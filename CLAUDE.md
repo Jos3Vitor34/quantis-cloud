@@ -94,6 +94,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | Polls during a large export | `2026-12-24-export-stalls` | `main.THREAD_SWITCH_INTERVAL_SECONDS`, `demo_seed._building_samples`, `load/limits.json` |
 | Row number of the sheet | `2026-12-24-physical-row-index` | `statistical_engine._Table.row_numbers`, migration `0007`, `excel_exporter._write_data` |
 | google-genai 3 | `2026-12-24-google-genai-3` | `executive_report_service._is_transient`, `tests/unit/test_vertex_sdk.py` |
+| Brazilian ledgers | `2026-12-24-brazilian-ledgers` | `statistical_engine._decimal_marks`, `PARTY_TOKENS`, `PORTUGUESE_MONETARY_TOKENS` |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -159,6 +160,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - `functools.cache` lets simultaneous first calls each do the work. Around anything slow that runs in threads, add a lock, as `_sample_rows` does.
 - Every call to the model needs a permit: pass `vertex_permit(settings)`, made on the event loop, to the advisor that runs in the worker thread. An advisor without one is not limited (only `scripts/vertex_smoke_test.py` does that).
 - Cloud Tasks are named (`audit-job-{id}`, `batch-eval-{id}`), so a repeated dispatch gets `AlreadyExists`, which counts as success. Their `dispatch_deadline` (600 s) matches the API's `--timeout=600` in `cd.yml`: change both.
+- The text of a cell is a number only in the format of its column: inside the engine read it with `_to_number(cell, mark)`, the mark from `_decimal_marks`. Outside it, read an outlier's `details["value"]`, never its `observed_value` (`1.500` may be 1500).
 - In an .xlsx formula, a `[` that `_FORMULA_SPANS` does not recognise is a link to another workbook, so CRITICAL. A new harmless form goes into that pattern, next to the lookalikes in `test_a_bracket_that_may_leave_the_workbook_is_dangerous`; never loosen the check itself.
 - The advisors retry the timeouts of the SDK's own HTTP client (`httpx2` since google-genai 3), and the SDK must not retry by itself: a permit pays for one request. `test_vertex_sdk.py` checks both on the real client; the other tests raise the errors by hand and would not notice.
 - Vertex SDK imports stay lazy; services never import `task_dispatcher` (dispatch belongs in endpoints).
@@ -178,7 +180,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Low**: storage `OSError` → `AppError`; decimal-comma CSVs (needs a locale detector).
+- **Low**: storage `OSError` → `AppError`.
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc); AI prose in the visitor's language (today it is English in the pt-BR UI too; needs a locale in the prompt and the contract).
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only; the 10-character date fallback for non-ISO timestamps; older `tasks.md` files that still name `gemini-2.5-flash`.
 - **Numeral guard limits accepted with feature 006**: `120m` after a standard horizon is minutes, but any other bare `25m` is checked as `25`; no pattern reads a figure right after `word-` (`FY2026-250,000`).
