@@ -29,7 +29,8 @@ from tests.utils import build_app
 # 127.0.0.1, not localhost: Compose publishes Postgres on IPv4 loopback only, and on Windows a
 # connect to `localhost` tries ::1 first and waits ~2 s before falling back to IPv4.
 ADMIN_DATABASE_URL = "postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/postgres"
-TEST_DATABASE_NAME = "quantis_test"
+# Dropped and created by every run: two runs at the same time need a suffix each.
+TEST_DATABASE_NAME = "quantis_test" + os.environ.get("TEST_DATABASE_SUFFIX", "")
 TEST_DATABASE_URL = f"postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/{TEST_DATABASE_NAME}"
 TEST_JWT_SECRET = secrets.token_urlsafe(48)
 
