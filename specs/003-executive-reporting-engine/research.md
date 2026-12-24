@@ -69,7 +69,7 @@
        - `Benford's Law Conformity Summary` table (`Column`, `Eligible`, `Sample Size`, `Chi-Square`, `p-value`, `Critical Value`, `Status`).
        - `Executive Risk Synthesis` section displaying the cached `ExecutiveReport` (or deterministic synthesis summary, financial exposure, and top remediation actions).
     2. **Tab 2 — `Highlighted Audited Data`**:
-       - Writes the sanitized headers in row 1 (`#1E293B` dark slate fill, bold white text) and all data rows starting at row 2 (`excel_row = data_row_index + 1`).
+       - Writes the sanitized headers in row 1 (`#1E293B` dark slate fill, bold white text) and all retained non-blank data rows starting at row 2. For `row_index_basis = 'PHYSICAL'` jobs, findings are matched against each retained data row's source physical row number so highlights land on the exact exported row even when blank rows in the source file are omitted from Sheet 2; for legacy `row_index_basis = 'DATA_ROW'` jobs, findings map via `excel_row = data_row_index + 1`.
        - **Strict Formula Injection Neutralization (`FR-003`, `SC-004`)**: Every header or cell flagged as `FORMULA_INJECTION` or starting with an unescaped executable formula prefix (`=`, `+`, `-`, `@` per Feature 002's sanitizer rules, including dangerous `.xlsx` formulas like `=HYPERLINK(...)` or `=WEBSERVICE(...)`) is neutralized with a leading single quote (`'`) and explicitly assigned `cell.data_type = "s"` (string) so Excel never evaluates it as a formula.
        - **Conditional Severity Styling & Precedence (`CRITICAL > HIGH > MEDIUM > LOW`)**:
          - `CRITICAL`: Fill `#FEE2E2` (light crimson), border `#DC2626` (red).
