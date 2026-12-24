@@ -280,10 +280,12 @@ def refused_figures(
     def collect(texts: Any, *, allowed: list[float], exempt: Any) -> None:
         for item in texts:
             checked["texts"] += 1
-            checked["figures"] += len(prose_figures(item))
+            checked["figures"] += len(prose_figures(item, "en"))
             refused.extend(
                 {"figure": figure.literal, "text": item[:300]}
-                for figure in unverified_figures([item], allowed=allowed, exempt=exempt)
+                for figure in unverified_figures(
+                    [item], allowed=allowed, exempt=exempt, language="en"
+                )
             )
 
     original = svc._validate_batch_prose_numerals

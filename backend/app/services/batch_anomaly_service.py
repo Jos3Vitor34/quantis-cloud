@@ -972,7 +972,7 @@ def _validate_batch_prose_numerals(
     tokens pass as exact values; any other figure must be one of `allowed` at the precision it is
     written with, a magnitude suffix (`$171.8K`) included.
     """
-    for figure in unverified_figures(texts, allowed=allowed, exempt=exempt):
+    for figure in unverified_figures(texts, allowed=allowed, exempt=exempt, language="en"):
         raise AdvisorUnavailableError(
             f"LLM batch prose contains unverified quantitative figure: {figure.literal!r}"
         )

@@ -61,6 +61,7 @@ from app.services.prose_guard import source_numerals, unverified_figures
 from app.services.statistical_engine import (
     BENFORD_EXPECTED_RATIOS,
     PORTUGUESE_MONETARY_TOKENS,
+    DecimalMark,
     _header_tokens,
     _is_monetary_header,
     _parse_number,
@@ -169,15 +170,15 @@ def _engine_value(finding: ReportFinding) -> float | None:
     return None
 
 
-def _english_value(finding: ReportFinding) -> float | None:
+def _observed_number(finding: ReportFinding, mark: DecimalMark = ".") -> float | None:
     # Observed text is formula-neutralized, so a leading `'` may precede the number.
-    return _parse_number(finding.observed_value.removeprefix("'"))
+    return _parse_number(finding.observed_value.removeprefix("'"), mark)
 
 
 def _finding_amount(finding: ReportFinding) -> float:
     value = _engine_value(finding)
     if value is None:
-        value = _english_value(finding)
+        value = _observed_number(finding)
     return abs(value) if value is not None else 0.0
 
 
@@ -426,13 +427,16 @@ def _severity_counts(summary: AuditMetadataSummary) -> dict[str, int]:
 
 
 def _prompt_observed_value(finding: ReportFinding) -> str:
-    """The cell as the prompt shows it. An outlier whose text reads as another number in English
-    (`1.245,80`, or `1.500` for 1500) is shown as the number the engine read."""
+    """The cell as the prompt shows it. An outlier whose text is no English number (`1.245,80`),
+    or could be another one with a decimal comma (`1.500`), is shown as the number the engine read.
+    """
     text = finding.observed_value
     if finding.anomaly_type == "FORMULA_INJECTION":
         return f"[formula payload withheld: {len(text)} characters]"
     value = _engine_value(finding)
-    if value is not None and _english_value(finding) != value:
+    if value is not None and (
+        _observed_number(finding) != value or _observed_number(finding, ",") not in (None, value)
+    ):
         return str(value)
     if len(text) > PROMPT_OBSERVED_VALUE_LIMIT:
         return text[:PROMPT_OBSERVED_VALUE_LIMIT] + "…"
@@ -594,7 +598,7 @@ def _validate_prose_numerals(
     names = [context.filename, summary.sheet_name or "", *summary.sanitized_headers]
     name_figures = {value for name in names for value in source_numerals(name)}
     allowed = _ground_truth_values(context, exposure)
-    for figure in unverified_figures(texts, allowed=allowed, exempt=name_figures):
+    for figure in unverified_figures(texts, allowed=allowed, exempt=name_figures, language="en"):
         raise AdvisorUnavailableError(
             f"LLM prose contains unverified quantitative figure: {figure.literal!r}"
         )

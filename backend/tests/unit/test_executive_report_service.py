@@ -2015,6 +2015,9 @@ def brazilian_outlier_context(observed: str, value: float) -> ReportContext:
         ("-R$ 1.245,80", -1245.8, "-1245.8"),
         ("1.500", 1500.0, "1500.0"),  # an English number too, but another one
         ("12,5%", 0.125, "0.125"),
+        # Read right in English, but the model's copy of it could be either number.
+        ("3.450", 3.45, "3.45"),
+        ("1,245", 1245.0, "1245.0"),
         ("1,245.80", 1245.8, "1,245.80"),
         ("(1,245.80)", -1245.8, "(1,245.80)"),
         ("187500", 187500.0, "187500"),
