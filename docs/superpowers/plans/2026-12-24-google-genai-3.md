@@ -8,22 +8,23 @@ Design: `docs/superpowers/specs/2026-12-24-google-genai-3-design.md`. Branch:
 `dev`; one HTTP request per permit; no change to prompts, model settings or the API; `specs/` and
 `GEMINI.md` belong to `agy`.
 
-## 1. [ ] Both advisors on the real SDK: `tests/unit/test_vertex_sdk.py` (new)
+## 1. [x] Both advisors on the real SDK: `tests/unit/test_vertex_sdk.py` (new)
 
 Written against 1.75, where it passes: it pins today's behaviour before anything moves.
 
 - Set-up: `google.auth.default` replaced with a fake token, `GOOGLE_VERTEX_BASE_URL` pointing at a
   server on `127.0.0.1`, and the service's own `build_vertex_client`. No `client_factory`. Both
   advisor classes, as in `test_vertex_permit.py`; `sleep` and `jitter` do nothing.
-- [ ] `test_a_timeout_of_the_sdk_is_retried`: a listening socket that never answers,
+- [x] `test_a_timeout_of_the_sdk_is_retried`: a listening socket that never answers,
   `VERTEX_TIMEOUT_SECONDS=0.2`, `VERTEX_MAX_RETRIES=3`. The permit is asked 3 times and
   `AdvisorUnavailableError` is raised. Count permits, not connections: on a slow runner the timeout
   may come while connecting.
-- [ ] `test_the_sdk_sends_one_request_per_permit`: an HTTP server that answers 503. 3 permits and 3
-  requests received.
-- [ ] Mutation check: with `return False` in the place of the timeout line of `_is_transient`, the
-  first test fails with `1 == 3`. Undo it.
-- [ ] `pytest tests/unit/test_vertex_sdk.py -v`: 4 passed. Commit
+- [x] `test_the_sdk_sends_one_request_per_permit`: an HTTP server that answers 429 or 503 (429 asked for
+  by the review of `agy`). 3 permits and 3 requests received.
+- [x] Mutation check: with `return False` in the place of the timeout line of `_is_transient`, the
+  first test fails with `1 == 3`; with `HttpRetryOptions(attempts=2)` in the client, the second fails
+  with `6 == 3`. Undo both.
+- [x] `pytest tests/unit/test_vertex_sdk.py -v`: 6 passed. Commit
   `test(ai): run both advisors on the real google-genai client`.
 
 ## 2. [ ] The upgrade
