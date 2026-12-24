@@ -295,6 +295,7 @@ export function AuthModal({
   registeredEmail,
   onRegistered,
 }: AuthModalProps) {
+  const { sessionEnd } = useAuth();
   const { t } = useI18n();
   const titleId = useId();
 
@@ -382,10 +383,19 @@ export function AuthModal({
 
         {mode === "signin" ? (
           <>
-            {registeredEmail !== null && (
+            {registeredEmail !== null ? (
               <p role="status" className="mt-4 text-ui font-medium text-clear">
                 {t.login.accountCreated}
               </p>
+            ) : (
+              sessionEnd !== null && (
+                <p
+                  role="alert"
+                  className="mt-4 rounded-md border border-rule bg-sunken px-3 py-2 text-ui"
+                >
+                  {t.login.sessionEnd[sessionEnd]}
+                </p>
+              )
             )}
             <SignInForm
               key={registeredEmail ?? ""}

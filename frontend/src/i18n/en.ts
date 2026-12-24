@@ -94,6 +94,14 @@ export const en = {
     authModalTabsLabel: "Authentication options",
     signInHeading: "Sign in to your account",
     accountCreated: "Account created. Sign in to continue.",
+    /** Why the server ended the session (`SessionEnd`). */
+    sessionEnd: {
+      revoked:
+        "Your session was ended. This usually happens when the password is changed, or every device is signed out, from another device. If that wasn’t you, sign in and change your password.",
+      ended: "Your session has ended. Sign in again.",
+      password_unconfirmed:
+        "Your session ended after a password change that could not be confirmed. Sign in with the new password; if it doesn’t work, use the old one.",
+    },
     email: "Email",
     password: "Password",
     signIn: "Sign in",

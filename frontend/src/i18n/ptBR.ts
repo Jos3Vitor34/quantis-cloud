@@ -83,6 +83,13 @@ export const ptBR: Messages = {
     authModalTabsLabel: "Opções de autenticação",
     signInHeading: "Entre na sua conta",
     accountCreated: "Conta criada. Entre para continuar.",
+    sessionEnd: {
+      revoked:
+        "Sua sessão foi encerrada. Isso costuma acontecer quando a senha é alterada, ou todos os dispositivos são desconectados, a partir de outro dispositivo. Se não foi você, entre e altere a sua senha.",
+      ended: "Sua sessão terminou. Entre novamente.",
+      password_unconfirmed:
+        "Sua sessão terminou depois de uma troca de senha que não pôde ser confirmada. Entre com a nova senha; se ela não funcionar, use a antiga.",
+    },
     email: "E-mail",
     password: "Senha",
     signIn: "Entrar",

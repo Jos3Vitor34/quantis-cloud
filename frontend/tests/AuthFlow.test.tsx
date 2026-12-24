@@ -794,7 +794,8 @@ async function report(action: Promise<void>, done: string): Promise<string> {
 
 /** Stands in for any screen that makes authenticated calls. */
 function Probe() {
-  const { session, signIn, signOut, signOutAll, changePassword, authorizedRequest } = useAuth();
+  const { session, sessionEnd, signIn, signOut, signOutAll, changePassword, authorizedRequest } =
+    useAuth();
   const [outcome, setOutcome] = useState("nothing loaded");
 
   async function loadProfile(): Promise<string> {
@@ -810,6 +811,7 @@ function Probe() {
     <div>
       <p>{session === null ? "signed out" : `signed in as ${session.user.email}`}</p>
       <p>{outcome}</p>
+      {sessionEnd !== null && <p>{`reason: ${sessionEnd}`}</p>}
       <button
         type="button"
         onClick={() => {
@@ -1414,6 +1416,26 @@ describe("changing the password", () => {
     expect(await screen.findByText(`loaded ${EMAIL}`)).toBeVisible();
     expect(screen.getByText(`signed in as ${EMAIL}`)).toBeVisible();
     expect(callsTo(fetchMock, REFRESH_URL)).toHaveLength(0);
+  });
+
+  it("blames the change, not another device, when its lost answer had revoked the session", async () => {
+    const change = heldResponse();
+    routeFetch(fetchMock, {
+      [LOGIN_URL]: () => jsonResponse(standardSession()),
+      [CHANGE_PASSWORD_URL]: change.answer,
+      [ME_URL]: profileAfterTheChange,
+    });
+    await renderSignedInProbe();
+    await userEvent.click(screen.getByRole("button", CHANGE));
+    await userEvent.click(screen.getByRole("button", LOAD));
+    await waitFor(() => {
+      expect(callsTo(fetchMock, ME_URL)).toHaveLength(1);
+    });
+
+    change.send(new Response("Bad gateway", { status: 502 }));
+
+    expect(await screen.findByText("reason: password_unconfirmed")).toBeVisible();
+    expect(screen.getByText("signed out")).toBeVisible();
   });
 
   it("waits for a renewal in flight, whose late answer would replace the new tokens", async () => {
