@@ -96,4 +96,5 @@ gates of `CLAUDE.md` before every commit.
 - [x] See each blocking check fail for real; record the results in the design, section 6.
 - [x] Three passes locally (side by side); all §5 backend gates.
 - [x] `README.md`, `README.pt-BR.md`, `CLAUDE.md`.
-- [ ] With the user's go-ahead: push, open the pull request and see three passes in CI.
+- [x] With the user's go-ahead: push, open the pull request and see three passes in CI.
+  - PR #43 on 2026-12-22, then `main` after PRs #63, #67 and #68 on 2026-12-24.

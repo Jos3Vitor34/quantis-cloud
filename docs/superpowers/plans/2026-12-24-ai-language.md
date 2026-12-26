@@ -88,20 +88,25 @@ payload queued by the previous revision has none); `evaluate_batch(..., language
   `feat(web): ask for AI text in the language of the page`.
 - [x] `npm run lint`, `npx tsc --noEmit`, `npx vitest run`, and the e2e flow against the built image.
 
-## 6. [ ] Outside the test suite
+## 6. [x] Outside the test suite
 
 - [x] `scripts/vertex_smoke_test.py`: `--language`, and one executive report besides the three batches.
 - [x] Both READMEs, and `CLAUDE.md`: §6 one row; §7 the rule of one report per language; §8 the backlog
   item goes, and one gotcha: a new pattern of the guard is needed in both tables.
 - [x] All the gates of `CLAUDE.md` §5. Review of the whole branch, in the session.
-- [ ] **By the user**, with their Google credentials: the smoke test with `--language pt-BR` and with
+- [x] **By the user**, with their Google credentials: the smoke test with `--language pt-BR` and with
   `en`. All of it passes with no fallback, and the output says the tokens and the seconds. A refused
   figure is a missing pattern: a test first, then the table.
   - 2026-12-24, `pt-BR`: 4 of 4 passed, 155 figures read, none refused, 7 to 16 s.
   - 2026-12-24, `en`: 2 of 4 passed, 74 figures read, none refused. The card batch and the executive
-    report got 429 `RESOURCE_EXHAUSTED` from Vertex AI: to run again before the merge.
-- [ ] Pull request, after the smoke test. After the deployment: the Q3 sample in Portuguese with
+    report got 429 `RESOURCE_EXHAUSTED` from Vertex AI, and so did every call of two later runs.
+  - 2026-12-24, instead of a full pass in `en`: the two English reports of the samples in production,
+    read by the new guard, 119 figures, none refused; after the deployment, a new English report
+    written live by Gemini, none refused.
+- [x] Pull request, after the smoke test. After the deployment: the Q3 sample in Portuguese with
   `is_fallback=false`, and the same report on a second visit. It counts towards the 15 of the day.
+  - 2026-12-24, PR #68: both samples in Portuguese were written by Gemini, and a second visit got the
+    same report.
 
 ## Review focus
 

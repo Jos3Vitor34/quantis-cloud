@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-24 (through PR #67, plus Brazilian ledgers and AI text in two languages). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-26 (through PR #68). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -54,13 +54,13 @@ Frontend (from `frontend/`): `npm run lint` · `npx tsc --noEmit` · `npx vitest
 
 Local stack: `docker compose up -d postgres`; then from `backend/` with `ENV=local`, `DATABASE_URL=postgresql+asyncpg://quantis:quantis@127.0.0.1:5432/quantis` and a random `JWT_SECRET_KEY`: `alembic upgrade head` and `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`; `npm run dev` on `:5173`. Open the app at `http://localhost:5173` (the only default `CORS_ORIGINS`). Install the hook once per clone: `uvx pre-commit install`. Scenarios: each feature's `quickstart.md`.
 
-E2E (`frontend/e2e/demo.spec.ts`): health warm-up on load → demo sign-in → Q3 sample audit (14 findings, 9 Benford bars) → wire batch meter (92.55) → no horizontal scroll at 390 px (batches and both sample audits) → Portuguese switch + reload → sign out. `e2e/fixtures.ts` fails on any console error, page error or CSP violation. Locally: Postgres + migrated DB, uvicorn on `127.0.0.1:8000`, the nginx image built with `VITE_API_BASE_URL=http://127.0.0.1:8000` run as `docker run -d -p 5173:8080 <image>`, then `npm run test:e2e`.
+E2E (`frontend/e2e/demo.spec.ts`): health warm-up on load → demo sign-in → Q3 sample audit (14 findings, 9 Benford bars) → wire batch meter (92.55) → no horizontal scroll at 390 px (batches and both sample audits) → Portuguese switch (the batch volume on one line at 390 and 1280 px) → sign out → reload keeps the language. `e2e/fixtures.ts` fails on any console error, page error or CSP violation. Locally: Postgres + migrated DB, uvicorn on `127.0.0.1:8000`, the nginx image built with `VITE_API_BASE_URL=http://127.0.0.1:8000` run as `docker run -d -p 5173:8080 <image>`, then `npm run test:e2e`.
 
 Load run (`backend/`, ~3 min, only Docker and Python): `docker build -t quantis-api .` then `python -m scripts.load_test --image quantis-api [--phases steady|heavy|saturation]`. Three k6 phases against one 1 GiB / 1 CPU API container; `load/limits.json` holds targets (warn) and ceilings (fail), `scripts/load_report.py` is the only judge. CI job `load`: always on `main`, on PRs only when `backend/`, `sample_data/` or `ci.yml` changed (`scripts/load_changes.py`).
 
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
-## 6. Current State (2026-12-24)
+## 6. Current State (2026-12-26)
 Features 001–008 and the user-directed work below are merged, signed off by `agy` and in production, and the repository is public. The log metrics and alerts of feature 007 (`specs/007-*/monitoring.md`) were created by hand and exist only in the GCP project.
 
 | Work | Design docs | Key modules |
@@ -184,7 +184,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Low**: storage `OSError` → `AppError`; in pt-BR the volume of a batch breaks inside the number at 1280 px (`BatchAnomalyPanel`).
+- **Low**: storage `OSError` → `AppError`.
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc).
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only; the 10-character date fallback for non-ISO timestamps; older `tasks.md` files that still name `gemini-2.5-flash`.
 - **Numeral guard limits accepted with feature 006**: `120m` after a standard horizon is minutes, but any other bare `25m` is checked as `25`; no pattern reads a figure right after `word-` (`FY2026-250,000`).
