@@ -66,14 +66,14 @@ an object nobody refers to; a failure is logged, never raised.
 - [x] **Green**: `types/auth.ts`, `KNOWN_ERROR_CODES`, `ptBR.ts`. Commit
   `feat(web): say that the file storage is unavailable`.
 
-## 6. [ ] What describes it
+## 6. [x] What describes it
 
 - [x] `CLAUDE.md`: §2 the counts, §6 one row, §7 the rule, §8 the backlog item goes and one gotcha. The
   READMEs, if they count the codes.
 - [x] All the gates of `CLAUDE.md` §5 and the e2e flow; the load run, because the storage is on its path.
 - [x] Review of the whole branch, in the session.
-- [ ] After the deployment: an upload, a queued batch and an export in production still work. A real
-  outage cannot be provoked there.
+- [x] After the deployment: an upload, a queued batch and an export in production still work. A real
+  outage cannot be provoked there. (PR #70, checked on 2026-12-26, with the export new and cached.)
 
 ## Review focus
 
