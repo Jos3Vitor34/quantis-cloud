@@ -1,7 +1,7 @@
 """Contract tests for feature 008 against the canonical `specs/openapi.yaml`.
 
 The feature 008 contract copy must be byte-identical to the canonical spec, which now holds 21
-operations and 19 error codes. The generated `/openapi.json` must match it as a whole: exactly
+operations and 20 error codes. The generated `/openapi.json` must match it as a whole: exactly
 the canonical operations, each structurally equal to the spec (operationId, tags, security,
 request body, parameters, response codes, content and headers), exactly the canonical component
 schemas (plus the app's named `ErrorCode` enum) and the same security schemes. Feature 008's own
@@ -81,11 +81,28 @@ def test_the_feature_008_contract_copy_is_byte_identical_to_the_canonical_spec()
     assert CONTRACT_COPY.read_bytes() == CANONICAL.read_bytes()
 
 
-def test_the_canonical_spec_declares_21_operations_and_19_error_codes() -> None:
+def test_the_canonical_spec_declares_21_operations_and_20_error_codes() -> None:
     codes = error_code_enum(SPEC)
 
     assert len(SPEC_OPERATIONS) == 21
-    assert len(codes) == len(set(codes)) == 19
+    assert len(codes) == len(set(codes)) == 20
+
+
+def test_only_the_operations_that_need_the_storage_document_its_503() -> None:
+    unavailable = {
+        operation["operationId"]: operation["responses"]["503"]
+        for operation in operations(SPEC).values()
+        if "503" in operation["responses"]
+    }
+
+    assert set(unavailable) == {
+        "createAuditJob",
+        "createTransactionBatchEvaluation",
+        "exportAuditWorkbook",
+    }
+    for response in unavailable.values():
+        assert "`STORAGE_UNAVAILABLE`" in response["description"]
+        assert "headers" not in response  # nobody knows when it will be back
 
 
 def test_backend_error_codes_are_the_canonical_ones_in_order() -> None:
