@@ -10,66 +10,68 @@ are separate commits.
 
 ## 0. [x] By `agy`: the amendments listed in the design, under "Specs"
 
-## 1. [ ] The providers keep their rule: `storage_service.py`
+## 1. [x] The providers keep their rule: `storage_service.py`
 
-Interfaces: `_ATTEMPT_TIMEOUT_SECONDS = 10`; `_RETRY = DEFAULT_RETRY.with_timeout(20)`, both passed to
-the four client calls and read when they run, so that a test can shorten them.
+Interfaces: `_SEND_TIMEOUT_SECONDS = 30`, `_ANSWER_TIMEOUT_SECONDS = 10` and
+`_RETRY = DEFAULT_RETRY.with_timeout(20)`, passed to the four client calls and read when they run, so
+that a test can shorten them; `_SIGNING_TIMEOUT_SECONDS = 30` around the signature. (The review found
+that one limit of 10 s cut slow uploads, and that signing ignored it.)
 
-- [ ] **Red**, `tests/unit/test_gcs_failures.py` (new): the real `google.cloud.storage.Client` against
+- [x] **Red**, `tests/unit/test_gcs_failures.py` (new): the real `google.cloud.storage.Client` against
   a local HTTP server, as `test_vertex_sdk.py` does for the model. For save (small, and over the 8 MB
   that make it resumable), read, delete and sign, with a server that answers 503, answers 403, never
   answers, or is not there: `OSError`, never `FileNotFoundError`. A 404 is `FileNotFoundError` for a
   read and a signature, nothing for a delete, and a plain `OSError` for a save (the bucket is gone).
-- [ ] **Red**: `_delete_files` tries the three keys when each one fails.
-- [ ] **Red**: the limits, 10 s and 20 s, reach the client.
-- [ ] **Green**. Commit `fix(storage): report every GCS failure as OSError, within 30 s`.
+- [x] **Red**: `_delete_files` tries the three keys when each one fails.
+- [x] **Red**: the limits reach the client, and a signature that never comes ends.
+- [x] **Green**. Commit `fix(storage): report every GCS failure as OSError, within 30 s`.
 
-## 2. [ ] The code and the contract
+## 2. [x] The code and the contract
 
-- [ ] The Red is already there: the contract tests fail since `9877cd2`. Update the counts they pin (20
+- [x] The Red is already there: the contract tests fail since `9877cd2`. Update the counts they pin (20
   canonical, 19 in 004 and 005) and let the replaced 004 export ignore the new 503.
-- [ ] **Red**: exactly `createAuditJob`, `createTransactionBatchEvaluation` and `exportAuditWorkbook`
+- [x] **Red**: exactly `createAuditJob`, `createTransactionBatchEvaluation` and `exportAuditWorkbook`
   document a 503, without headers.
-- [ ] **Green**: `ErrorCode.STORAGE_UNAVAILABLE`, the 503 in the `responses` of the three routes, and
+- [x] **Green**: `ErrorCode.STORAGE_UNAVAILABLE`, the 503 in the `responses` of the three routes, and
   `python -m scripts.sync_openapi_docs`. Commit `feat(api): document 503 STORAGE_UNAVAILABLE`.
 
-## 3. [ ] Uploads and queued batches: `audit_service.py`, `batch_anomaly_service.py`
+## 3. [x] Uploads and queued batches: `audit_service.py`, `batch_anomaly_service.py`
 
 Interfaces, in `storage_service.py`: `storage_unavailable(key: str) -> AppError`, called while handling
 the `OSError`: logs it with its traceback and returns the 503. `discard(storage, key) -> None`: deletes
 an object nobody refers to; a failure is logged, never raised.
 
-- [ ] **Red**, integration: a storage that fails on save gives 503 with the exact body and the
+- [x] **Red**, integration: a storage that fails on save gives 503 with the exact body and the
   `Access-Control-Allow-Origin` header, no row in the database, and one ERROR line with the traceback.
   The same batch with `sync=true` is a 201.
-- [ ] **Red**, unit: the commit fails and so does the deletion: the commit's error comes out, the other
+- [x] **Red**, unit: the commit fails and so does the deletion: the commit's error comes out, the other
   is in the log. For both services.
-- [ ] **Green**. Commit `feat(api): answer 503 when an upload or a batch cannot be stored`.
+- [x] **Green**. Commit `feat(api): answer 503 when an upload or a batch cannot be stored`.
 
-## 4. [ ] The export: `excel_exporter.py`
+## 4. [x] The export: `excel_exporter.py`
 
-- [ ] **Red**, integration, one test per line:
+- [x] **Red**, integration, one test per line:
   - a cached workbook that cannot be signed is delivered as bytes, equal to the cached ones;
   - neither signed nor read: 503;
   - a source that cannot be read: 503, `export_storage_key` stays NULL, and the next export, with the
     storage back, has its data sheet;
   - a sample does not read the storage for its source.
-- [ ] **Green**: `_stored_export` and `_source_bytes`. Commit
+- [x] **Green**: `_stored_export` and `_source_bytes`. Commit
   `feat(export): answer 503 when the storage cannot be read`.
 
-## 5. [ ] The page
+## 5. [x] The page
 
-- [ ] **Red**: the lists of codes in `types.test.ts`, `authApi.test.ts` and `describeErrorPtBR.test.ts`;
+- [x] **Red**: the lists of codes in `types.test.ts`, `authApi.test.ts` and `describeErrorPtBR.test.ts`;
   the text of a failed upload on the page, in both languages.
-- [ ] **Green**: `types/auth.ts`, `KNOWN_ERROR_CODES`, `ptBR.ts`. Commit
+- [x] **Green**: `types/auth.ts`, `KNOWN_ERROR_CODES`, `ptBR.ts`. Commit
   `feat(web): say that the file storage is unavailable`.
 
 ## 6. [ ] What describes it
 
-- [ ] `CLAUDE.md`: §2 the counts, §6 one row, §7 the rule, §8 the backlog item goes and one gotcha. The
+- [x] `CLAUDE.md`: §2 the counts, §6 one row, §7 the rule, §8 the backlog item goes and one gotcha. The
   READMEs, if they count the codes.
-- [ ] All the gates of `CLAUDE.md` §5 and the e2e flow; the load run, because the storage is on its path.
-- [ ] Review of the whole branch, in the session.
+- [x] All the gates of `CLAUDE.md` §5 and the e2e flow; the load run, because the storage is on its path.
+- [x] Review of the whole branch, in the session.
 - [ ] After the deployment: an upload, a queued batch and an export in production still work. A real
   outage cannot be provoked there.
 

@@ -35,7 +35,10 @@ object and `OSError` for every other failure, in all four operations: `GoogleAPI
 `DataCorruption`. This alone repairs the sweep.
 
 **2. A shorter wait.** 10 s for each answer and no new attempt after 20 s, so an operation gives up
-within about 30 s. The 10 s are of silence, not of transfer: a slow 25 MB upload is not cut.
+within about 30 s. Connecting and sending the body have 30 s of their own. The first version gave them
+the same 10 s, taking them for silence, but the client counts the whole body: measured over TLS, a slow
+25 MB upload was cut. Downloads are not affected. The signature has 30 s in all, because the client
+calls IAM with 120 s that we cannot change.
 
 **3. The request answers 503.** Where a request cannot go on without the storage, the service logs the
 failure with its traceback and raises `AppError(STORAGE_UNAVAILABLE, status_code=503)`, which is
@@ -117,6 +120,12 @@ answer 503 for an `OSError` that has nothing to do with storage.
 - A failed upload or batch still counts towards the hourly limit of the address.
 - A worker that cannot read its file marks the job FAILED, as today; it is not retried.
 - An unreachable database still ends in the plain 500. That is approach 2, a separate piece of work.
+- An upload of 25 MB slower than about 0.8 MB/s is cut. Between Cloud Run and a bucket of the same
+  region that means a fault. The client's default would cut it at half that speed.
+- An export can wait for two operations in a row, for example a signature and then the bytes: about
+  60 s, still half of what the page waits.
+- A refused upload over 8 MB leaves the address of its upload session in the log, as before. Only the
+  project's own accounts read the logs.
 - In an outage the sweep waits up to 30 s for each file. It deletes only those of stranded work, a few.
 
 ## Verification
