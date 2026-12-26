@@ -55,7 +55,8 @@ temporarily unavailable. Please try again in a moment." No `Retry-After`: nobody
 - **An unreadable source is never treated as a missing one.** A missing source gives a workbook without
   its data sheet, which would then be cached: a passing failure would spoil the export for good.
 - **Samples do not read the storage for their source**: it is never there, so it is rebuilt directly.
-  The demo keeps exporting its two samples during an outage.
+  A sample whose workbook is not cached yet can be exported during an outage. Once it is cached, the
+  first two lines of the export apply to it as to any other job.
 - **Reading a cached workbook when it cannot be signed** is what `ENV=local` always does, so its memory
   is what the load run already measures.
 
