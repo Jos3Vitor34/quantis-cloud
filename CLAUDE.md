@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-26 (through PR #70). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-26 (through PR #72). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -60,6 +60,8 @@ Load run (`backend/`, ~3 min, only Docker and Python): `docker build -t quantis-
 
 Browser checks: the Playwright MCP needs Chrome, which is not installed. Use `playwright-core` (from the MCP's npx cache) with `channel: "msedge"`. Check accessibility-tree roles/names, tab order, `ErrorResponse` rendering, and no horizontal scroll at 390 px.
 
+README screenshots (`docs/screenshots/`): 1440×900, dark theme picked in the header, one per language. Wait for the page's animations to finish (`document.getAnimations()`, each `.finished`), or the flagged row of the landing page comes out faded.
+
 ## 6. Current State (2026-12-26)
 Features 001–008 and the user-directed work below are merged, signed off by `agy` and in production, and the repository is public. The log metrics and alerts of feature 007 (`specs/007-*/monitoring.md`) were created by hand and exist only in the GCP project.
 
@@ -105,7 +107,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - **Scheduler**: `quantis-maintenance-sweep` (`0 * * * *`, OIDC as `quantis-api-runner@quantis-cloud-jvf.iam.gserviceaccount.com`) calls `POST /api/v1/internal/maintenance/sweep`.
 - **IAM**: `quantis-api-runner` holds two roles on itself only: `iam.serviceAccountUser` (without it Cloud Tasks answers 403 and every upload ends FAILED "could not be queued") and `iam.serviceAccountTokenCreator` (V4 signed URLs). `quantis-deployer` reads only the migration secret. `github-provider` accepts only this repository's `refs/heads/main`. `quantis-backend-sa` is unused and disabled.
 - **Upload bucket**: public access prevention, 30-day lifecycle (Constitution VI) and 7 days of soft delete, by the user's decision.
-- **GitHub**: private vulnerability reporting, secret scanning with push protection, and approval for workflow runs from outside contributors' forks.
+- **GitHub**: private vulnerability reporting, secret scanning with push protection, and approval for workflow runs from outside contributors' forks. The social preview is uploaded by hand (Settings → Social preview) from `docs/share-image/github-social-preview.png`: after rendering it again, upload it again.
 - **Candidate tags are public URLs** built from the commit SHA. `cd.yml` removes them after a failed deployment too; if one fails, check that `gcloud run services describe` shows no `tag`. An old one served outdated code on the production database for five weeks.
 
 ## 7. Domain Digest (verify against `specs/` before coding)
@@ -186,6 +188,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - Dependabot skips SQLAlchemy ≥ 2.1, openpyxl ≥ 3.2, google-genai ≥ 4, Python images ≥ 3.13, Node image majors, and the majors of TypeScript, React, jest-dom and `@types/node` (it follows the Node runtime: 22 in CI, 24 in the build image).
 - The frontend CSP is rendered from `VITE_API_BASE_URL`'s origin at Docker build time.
 - `README.md` and `README.pt-BR.md` keep the same structure; change both.
+- The owner's profile READMEs (repository `Jos3Vitor34/Jos3Vitor34`, `main`) show `02-spreadsheet-audit-{en,pt}.png` and `03-benford-analysis-{en,pt}.png` from `docs/screenshots/` on `main` and quote the test counts: renaming those files breaks the profile page, and no test here notices.
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
