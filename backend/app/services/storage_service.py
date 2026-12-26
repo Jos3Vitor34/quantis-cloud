@@ -156,10 +156,14 @@ _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.
 _DOWNLOAD_FILENAME = re.compile(r'[^"\\\x00-\x1f\x7f]+')
 # One HTTP transport for credential refreshes, reusing its connections.
 _AUTH_REQUEST = Request()
-# How long GCS may stay silent, and when to stop trying again. The client's own 120 s is as long
-# as the page waits, so the visitor would never read our answer. A slow transfer is not silence.
-_ATTEMPT_TIMEOUT_SECONDS = 10
+# The client's own 120 s is as long as the page waits, so the visitor would never read our answer.
+# One attempt has 30 s to connect and send the whole body, and GCS may then stay silent for 10 s;
+# no new attempt starts after 20 s. So an outage is reported in about 30 s.
+_SEND_TIMEOUT_SECONDS = 30
+_ANSWER_TIMEOUT_SECONDS = 10
 _RETRY = DEFAULT_RETRY.with_timeout(20)
+# The client calls IAM signBlob with limits of its own, so the signature as a whole gets one.
+_SIGNING_TIMEOUT_SECONDS = 30
 # `GoogleAPIError` is the parent of what the API answers and of `RetryError`, the end of an outage.
 _GCS_ERRORS = (GoogleAPIError, GoogleAuthError, InvalidResponse, DataCorruption)
 
@@ -173,7 +177,7 @@ def _failures_as_os_error(action: str, key: str) -> Iterator[None]:
 
 
 def _limits() -> dict[str, Any]:
-    return {"timeout": _ATTEMPT_TIMEOUT_SECONDS, "retry": _RETRY}
+    return {"timeout": (_SEND_TIMEOUT_SECONDS, _ANSWER_TIMEOUT_SECONDS), "retry": _RETRY}
 
 
 def _check_download_filename(filename: str) -> str:
@@ -224,12 +228,11 @@ class GCSStorageProvider:
     async def signed_download_url(
         self, key: str, *, download_filename: str, expires_seconds: int = 60
     ) -> tuple[str, datetime] | None:
-        return await asyncio.to_thread(
-            self._sign,
-            _check_key(key),
-            _check_download_filename(download_filename),
-            expires_seconds,
-        )
+        _check_key(key)
+        _check_download_filename(download_filename)
+        # Its `TimeoutError` is an `OSError`, as this class promises; the thread ends by itself.
+        async with asyncio.timeout(_SIGNING_TIMEOUT_SECONDS):
+            return await asyncio.to_thread(self._sign, key, download_filename, expires_seconds)
 
     def _save(self, key: str, data: bytes) -> None:
         with _failures_as_os_error("store", key):
