@@ -25,6 +25,8 @@ class ErrorCode(StrEnum):
     # Feature 004 (transaction batch anomaly evaluation).
     BATCH_EVALUATION_NOT_FOUND = "BATCH_EVALUATION_NOT_FOUND"
     BATCH_EVALUATION_RATE_LIMITED = "BATCH_EVALUATION_RATE_LIMITED"
+    # Any route that cannot go on without the file storage.
+    STORAGE_UNAVAILABLE = "STORAGE_UNAVAILABLE"
     VALIDATION_ERROR = "VALIDATION_ERROR"
 
 

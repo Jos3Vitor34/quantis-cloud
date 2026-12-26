@@ -63,6 +63,11 @@ UNAUTHORIZED_RESPONSE: dict[int | str, dict[str, Any]] = {
             "Batch evaluation rate limit exceeded (maximum 10 submissions per hour per client IP), "
             "or another large batch in progress."
         ),
+        503: {
+            "model": ErrorResponse,
+            "description": "File storage is temporarily unavailable; no batch was created "
+            "(`STORAGE_UNAVAILABLE`, `sync=false` only).",
+        },
     },
 )
 async def create_transaction_batch_evaluation(

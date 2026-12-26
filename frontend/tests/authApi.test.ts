@@ -125,6 +125,7 @@ describe("authApi", () => {
       "AUDIT_EXPORT_RATE_LIMITED",
       "BATCH_EVALUATION_NOT_FOUND",
       "BATCH_EVALUATION_RATE_LIMITED",
+      "STORAGE_UNAVAILABLE",
     ] as const)("keeps the audit error code %s from the shared ErrorResponse", async (code) => {
       fetchMock.mockResolvedValue(
         json({ detail: "Audit request rejected.", error_code: code }, { status: 422 }),

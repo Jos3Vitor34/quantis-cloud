@@ -471,6 +471,8 @@ export const ptBR: Messages = {
       BATCH_EVALUATION_NOT_FOUND: "Esta avaliação de lote não foi encontrada.",
       BATCH_EVALUATION_RATE_LIMITED:
         "Você enviou muitos lotes de transações. Tente novamente mais tarde.",
+      STORAGE_UNAVAILABLE:
+        "O armazenamento de arquivos está temporariamente indisponível. Tente novamente em instantes.",
       VALIDATION_ERROR: VALIDATION,
     } satisfies Record<ErrorCode, string>,
     // The server's English detail stays visible, so the visitor can still see what failed.

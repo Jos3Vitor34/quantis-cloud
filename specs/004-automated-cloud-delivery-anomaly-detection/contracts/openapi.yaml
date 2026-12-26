@@ -381,6 +381,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: File storage is temporarily unavailable; no audit job was created (`STORAGE_UNAVAILABLE`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
     get:
       tags:
@@ -813,6 +819,12 @@ paths:
               schema:
                 type: integer
                 example: 3600
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: File storage is temporarily unavailable; no batch was created (`STORAGE_UNAVAILABLE`, `sync=false` only).
           content:
             application/json:
               schema:
@@ -2173,5 +2185,6 @@ components:
             - AUDIT_EXPORT_RATE_LIMITED
             - BATCH_EVALUATION_NOT_FOUND
             - BATCH_EVALUATION_RATE_LIMITED
+            - STORAGE_UNAVAILABLE
             - VALIDATION_ERROR
           example: AUTH_INVALID_CREDENTIALS

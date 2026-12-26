@@ -69,7 +69,12 @@ from app.services.file_validator import (
     sanitize_headers,
 )
 from app.services.statistical_engine import SpreadsheetAuditError, _load_csv, _load_xlsx
-from app.services.storage_service import StorageProvider, export_key, upload_key
+from app.services.storage_service import (
+    StorageProvider,
+    export_key,
+    storage_unavailable,
+    upload_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -568,30 +573,46 @@ async def _signed(storage: StorageProvider, key: str, filename: str) -> SignedWo
 
 
 async def _stored_export(storage: StorageProvider, key: str, filename: str) -> ExportResult | None:
-    """The cached workbook: signed when storage signs (its bytes are never read), else read.
+    """The cached workbook: signed when storage signs (its bytes are not read then), else read.
 
-    None when the object is gone (an evicted tmpfs file or a bucket lifecycle deletion).
+    None when the object is gone (an evicted tmpfs file or a bucket lifecycle deletion). Raises
+    503 `STORAGE_UNAVAILABLE` when it can be neither signed nor read.
     """
     try:
         signed = await _signed(storage, key, filename)
-        return signed or ExportedWorkbook(await storage.read(key), filename)
     except FileNotFoundError:
         return None
+    except OSError:
+        logger.warning("Could not sign %s; delivering its bytes", key, exc_info=True)
+        signed = None
+    if signed is not None:
+        return signed
+    try:
+        return ExportedWorkbook(await storage.read(key), filename)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise storage_unavailable(exc) from exc
 
 
 async def _source_bytes(
     job_id: uuid.UUID, file_format: AuditFileFormat, is_sample: bool, storage: StorageProvider
 ) -> bytes | None:
-    """The audited upload; a seeded sample is rebuilt in memory when its file is not stored."""
-    try:
-        return await storage.read(upload_key(job_id, file_format))
-    except FileNotFoundError:
-        pass
+    """The audited upload, or None when it is gone; a seeded sample is rebuilt in memory.
+
+    Raises 503 `STORAGE_UNAVAILABLE` when it cannot be read: taken for a missing one, it would
+    leave a workbook without its data sheet in the cache.
+    """
     sample = next((s for s in demo_seed.SAMPLE_AUDITS if s.job_id == job_id), None)
     if is_sample and sample is not None:
         return await asyncio.to_thread(sample.build)
-    logger.warning("The source spreadsheet of job %s is no longer stored", job_id)
-    return None
+    try:
+        return await storage.read(upload_key(job_id, file_format))
+    except FileNotFoundError:
+        logger.warning("The source spreadsheet of job %s is no longer stored", job_id)
+        return None
+    except OSError as exc:
+        raise storage_unavailable(exc) from exc
 
 
 def _utcnow() -> datetime:
@@ -604,7 +625,7 @@ async def export_audit_workbook_for_user(
     """The cached workbook, or a new one built and cached under `export_key(job_id)`.
 
     When the storage signs download URLs (GCS), the result is a signed URL to the stored workbook
-    instead of its bytes; a cached workbook is then never read back into memory.
+    instead of its bytes; a cached workbook is then read back only when it cannot be signed.
 
     The session's connection is released before the build waits for the audit worker slot, and
     the source is read inside the slot, so at most `AUDIT_WORKER_CONCURRENCY` spreadsheets are
