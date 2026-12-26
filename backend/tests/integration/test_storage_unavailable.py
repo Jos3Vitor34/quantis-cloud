@@ -211,11 +211,13 @@ async def test_a_cached_workbook_that_cannot_be_read_either_is_unavailable(
     headers = await signed_in(client)
     job_id = await audited(client, headers)
     await export(client, headers, job_id)
+    storage.reads.clear()
     storage.down = {"sign", "read"}
 
     assert_unavailable(await export(client, headers, job_id), caplog)
 
-    # It is not gone, so it is not built again: the next export finds it.
+    # It is not gone, so it is not built again: that would only wait for the same storage twice.
+    assert storage.reads == [f"{job_id}.export.xlsx"]
     assert await cached_key(db_session, job_id) == f"{job_id}.export.xlsx"
     storage.down = set()
     assert (await export(client, headers, job_id)).json()["download_url"] == SIGNED_URL

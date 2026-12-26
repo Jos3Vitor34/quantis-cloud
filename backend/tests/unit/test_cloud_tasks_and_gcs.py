@@ -24,6 +24,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from google.api_core.exceptions import AlreadyExists, NotFound, ServiceUnavailable
 from google.auth import exceptions as google_auth_exceptions
 from google.auth.credentials import Signing
+from google.cloud.storage.exceptions import DataCorruption, InvalidResponse
 from google.oauth2 import id_token
 
 from app.core.config import Settings, get_settings
@@ -733,6 +734,21 @@ async def test_every_gcs_call_gives_up_long_before_the_page_does() -> None:
         operation: (limits["timeout"], limits["retry"].timeout)
         for operation, limits in bucket.limits.items()
     } == dict.fromkeys(("upload", "download", "exists", "delete"), ((30, 10), 20))
+
+
+@pytest.mark.parametrize("error", [InvalidResponse(None, "no header"), DataCorruption(None)])
+async def test_an_answer_that_the_client_rejects_is_an_os_error(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    # Neither is a `GoogleAPIError`: a malformed answer, and a checksum that does not match.
+    def rejected(self: FakeBlob, **limits: Any) -> bytes:
+        raise error
+
+    monkeypatch.setattr(FakeBlob, "download_as_bytes", rejected)
+    provider, _ = gcs()
+
+    with pytest.raises(OSError, match="GCS"):
+        await provider.read(export_key(JOB_ID))
 
 
 async def test_a_signature_that_never_comes_is_an_os_error(
