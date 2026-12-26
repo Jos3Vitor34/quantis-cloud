@@ -12,17 +12,20 @@ import os
 import re
 import tempfile
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import google.auth
-from google.api_core.exceptions import GoogleAPICallError, NotFound
+from google.api_core.exceptions import GoogleAPIError, NotFound
 from google.auth.credentials import Signing
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
 from google.cloud.storage import Client
+from google.cloud.storage.exceptions import DataCorruption, InvalidResponse
+from google.cloud.storage.retry import DEFAULT_RETRY
 
 from app.core.config import Settings
 from app.models.audit_job import AuditFileFormat
@@ -58,6 +61,11 @@ def _check_key(key: str) -> str:
 
 @runtime_checkable
 class StorageProvider(Protocol):
+    """Every operation raises `OSError` when the storage fails, whatever the storage is.
+
+    A missing object is `FileNotFoundError`, which callers handle apart from an outage.
+    """
+
     async def save(self, key: str, data: bytes) -> None: ...
 
     async def read(self, key: str) -> bytes: ...
@@ -122,6 +130,24 @@ _XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.
 _DOWNLOAD_FILENAME = re.compile(r'[^"\\\x00-\x1f\x7f]+')
 # One HTTP transport for credential refreshes, reusing its connections.
 _AUTH_REQUEST = Request()
+# How long GCS may stay silent, and when to stop trying again. The client's own 120 s is as long
+# as the page waits, so the visitor would never read our answer. A slow transfer is not silence.
+_ATTEMPT_TIMEOUT_SECONDS = 10
+_RETRY = DEFAULT_RETRY.with_timeout(20)
+# `GoogleAPIError` is the parent of what the API answers and of `RetryError`, the end of an outage.
+_GCS_ERRORS = (GoogleAPIError, GoogleAuthError, InvalidResponse, DataCorruption)
+
+
+@contextlib.contextmanager
+def _failures_as_os_error(action: str, key: str) -> Iterator[None]:
+    try:
+        yield
+    except _GCS_ERRORS as exc:
+        raise OSError(f"Could not {action} {key} in GCS: {exc}") from exc
+
+
+def _limits() -> dict[str, Any]:
+    return {"timeout": _ATTEMPT_TIMEOUT_SECONDS, "retry": _RETRY}
 
 
 def _check_download_filename(filename: str) -> str:
@@ -180,35 +206,31 @@ class GCSStorageProvider:
         )
 
     def _save(self, key: str, data: bytes) -> None:
-        try:
-            self._blob(key).upload_from_string(data, content_type=_media_type(key))
-        except GoogleAPICallError as exc:
-            # Callers handle storage failures as OSError, as with local files.
-            raise OSError(f"Could not store {key} in GCS: {exc}") from exc
+        with _failures_as_os_error("store", key):
+            self._blob(key).upload_from_string(data, content_type=_media_type(key), **_limits())
 
     def _read(self, key: str) -> bytes:
-        try:
-            data: bytes = self._blob(key).download_as_bytes()
-        except NotFound as exc:
-            raise FileNotFoundError(key) from exc
+        with _failures_as_os_error("read", key):
+            try:
+                data: bytes = self._blob(key).download_as_bytes(**_limits())
+            except NotFound as exc:
+                raise FileNotFoundError(key) from exc
         return data
 
     def _delete(self, key: str) -> None:
-        with contextlib.suppress(NotFound):
-            self._blob(key).delete()
+        with _failures_as_os_error("delete", key), contextlib.suppress(NotFound):
+            self._blob(key).delete(**_limits())
 
     def _sign(self, key: str, download_filename: str, expires_seconds: int) -> tuple[str, datetime]:
-        try:
+        with _failures_as_os_error("sign the download URL of", key):
             return self._sign_blob(key, download_filename, expires_seconds)
-        except (GoogleAPICallError, GoogleAuthError) as exc:
-            raise OSError(f"Could not sign the download URL for {key}: {exc}") from exc
 
     def _sign_blob(
         self, key: str, download_filename: str, expires_seconds: int
     ) -> tuple[str, datetime]:
         blob = self._blob(key)
         # Checks existence without downloading: the workbook never passes through the API.
-        if not blob.exists():
+        if not blob.exists(**_limits()):
             raise FileNotFoundError(key)
         lifetime = timedelta(seconds=expires_seconds)
         expires_at = datetime.now(UTC) + lifetime
