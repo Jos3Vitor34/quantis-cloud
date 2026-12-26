@@ -78,25 +78,27 @@ class FakeBlob:
         self.bucket = bucket
         self.name = name
 
-    def upload_from_string(self, data: bytes, content_type: str | None = None) -> None:
-        self.bucket.threads.add(threading.get_ident())
+    def upload_from_string(
+        self, data: bytes, content_type: str | None = None, **limits: Any
+    ) -> None:
+        self.bucket.called("upload", limits)
         self.bucket.objects[self.name] = data
         self.bucket.content_types[self.name] = content_type
 
-    def download_as_bytes(self) -> bytes:
-        self.bucket.threads.add(threading.get_ident())
+    def download_as_bytes(self, **limits: Any) -> bytes:
+        self.bucket.called("download", limits)
         if self.name not in self.bucket.objects:
             raise NotFound(f"No such object: {self.bucket.name}/{self.name}")  # type: ignore[no-untyped-call]
         return self.bucket.objects[self.name]
 
-    def delete(self) -> None:
-        self.bucket.threads.add(threading.get_ident())
+    def delete(self, **limits: Any) -> None:
+        self.bucket.called("delete", limits)
         if self.name not in self.bucket.objects:
             raise NotFound(f"No such object: {self.bucket.name}/{self.name}")  # type: ignore[no-untyped-call]
         del self.bucket.objects[self.name]
 
-    def exists(self) -> bool:
-        self.bucket.threads.add(threading.get_ident())
+    def exists(self, **limits: Any) -> bool:
+        self.bucket.called("exists", limits)
         return self.name in self.bucket.objects
 
     def generate_signed_url(self, **kwargs: Any) -> str:
@@ -112,6 +114,11 @@ class FakeBucket:
         self.content_types: dict[str, str | None] = {}
         self.signed: list[dict[str, Any]] = []
         self.threads: set[int] = set()
+        self.limits: dict[str, dict[str, Any]] = {}
+
+    def called(self, operation: str, limits: dict[str, Any]) -> None:
+        self.threads.add(threading.get_ident())
+        self.limits[operation] = limits
 
     def blob(self, name: str) -> FakeBlob:
         return FakeBlob(self, name)
@@ -711,10 +718,26 @@ async def test_without_the_oidc_configuration_every_token_is_rejected(
 # --- Phase 5 review: GCS errors surface as OSError, signing identity, filename check -------------
 
 
+async def test_every_gcs_call_gives_up_long_before_the_page_does() -> None:
+    provider, bucket = gcs()
+    key = export_key(JOB_ID)
+
+    await provider.save(key, b"PK")
+    await provider.read(key)
+    await provider.signed_download_url(key, download_filename="a.xlsx")
+    await provider.delete(key)
+
+    # By default the client insists for 120 s, which is as long as the page waits.
+    assert {
+        operation: (limits["timeout"], limits["retry"].timeout)
+        for operation, limits in bucket.limits.items()
+    } == dict.fromkeys(("upload", "download", "exists", "delete"), (10, 20))
+
+
 async def test_a_gcs_api_error_on_save_is_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, _ = gcs()
 
-    def unavailable(self: FakeBlob, data: bytes, content_type: str | None = None) -> None:
+    def unavailable(self: FakeBlob, data: bytes, **kwargs: Any) -> None:
         raise ServiceUnavailable("GCS is unavailable")  # type: ignore[no-untyped-call]
 
     monkeypatch.setattr(FakeBlob, "upload_from_string", unavailable)
