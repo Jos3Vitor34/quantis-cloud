@@ -1,6 +1,6 @@
 # GEMINI.md — Quantis Cloud Architect Context & Operational Guide
 
-> Last synced: 2026-12-24 (PRs #1–#67 merged on `main` and live in production, plus branch `feat/brazilian-numbers-and-ai-language` for Brazilian ledgers & EN/pt-BR AI prose awaiting final `en` smoke-test re-run and PR merge; repository is public; Constitution `v2.0.1`; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` and each feature's `specs/00N-*/` folder.
+> Last synced: 2026-12-26 (PRs #1–#68 merged on `main` and live in production; repository is public; Constitution `v2.0.1`; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` and each feature's `specs/00N-*/` folder.
 
 ## 1. Role & Boundaries (Constitution v2.0.1, Principle IV)
 - **Architect & Spec Owner (`agy` — Antigravity Gemini)**: Operates with **GitHub Spec Kit** (`.specify/`, `.agents/skills/`) and **Global Agent Skills** (`~/.gemini/antigravity-cli/skills/`). Exclusively owns `specs/` (`domain.md`, `openapi.yaml`, `spec.md`, `plan.md`, `research.md`, `data-model.md`, `tasks.md`), GCP IAM/FinOps policies, Vertex AI prompt architecture, and phase/PR security & contract sign-off reviews. **Never writes application code in `backend/` or `frontend/`.**
@@ -39,8 +39,8 @@ Proactively invoke centralized **Global Skills** (`~/.gemini/antigravity-cli/ski
 | `code-review` | PR/`git diff` review categorized as `[BLOCKER]`, `[WARNING]`, `[NIT]` |
 | `speckit-*` & `spec-verifier` (`.agents/skills/`) | Feature lifecycle (`specify`, `clarify`, `plan`, `tasks`, `analyze`, `converge`, `checklist`) and executor sign-off |
 
-## 5. Current Project & Production State (2026-12-24)
-All core features (`001`–`008`), UI/i18n redesign, operational/security/cost hardening, standard-account retention, portfolio/OpenAPI docs, session UX follow-ups, structured-ref / Excel-error audit fixes, export stall tuning, physical row indexing, and `google-genai` 3 upgrade (PRs #1–#67, including Dependabot bumps #64–#67) are merged & live. Brazilian ledgers and EN/pt-BR AI prose are implemented and verified on `feat/brazilian-numbers-and-ai-language` (pending final `en` live smoke re-run and PR merge).
+## 5. Current Project & Production State (2026-12-26)
+All core features (`001`–`008`), UI/i18n redesign, operational/security/cost hardening, standard-account retention, portfolio/OpenAPI docs, session UX follow-ups, structured-ref / Excel-error audit fixes, export stall tuning, physical row indexing, `google-genai` 3 upgrade, Brazilian ledgers, and EN/pt-BR AI prose (PRs #1–#68, including Dependabot bumps #64–#67) are merged & live in production.
 
 | Scope | Status | Summary |
 | :--- | :--- | :--- |
@@ -55,19 +55,19 @@ All core features (`001`–`008`), UI/i18n redesign, operational/security/cost h
 | Export Stalls & Demo Seed Lock (PR #61) | Complete & Signed Off | `sys.setswitchinterval(0.0005)` in API lifespan cut concurrent status-poll p95 during 100k-row exports from 784–4,484 ms to 20–63 ms (<1% export overhead) with a 1 s p95 k6 ceiling in CI/CD; `_building_samples` lock prevents concurrent cold-DB sample rebuilds in `demo_seed.py` and `batch_anomaly_service.py` |
 | Physical `Anomaly.row_index` (PR #62) | Complete & Signed Off | `Anomaly.row_index` is now the 1-based physical sheet row (header = 1, first data row = 2); expand-only migration `0007` adds internal `audit_jobs.row_index_basis` (`DATA_ROW`/`PHYSICAL`); `SAMPLE_SEED_VERSION` -> `2`; `FlaggedTransactionAnomaly.row_index` unchanged |
 | `google-genai` 3.12 & Deps (PRs #63–#67) | Merged & Live | Upgraded to `google-genai>=3.12,<4` + `httpx2>=2.0,<3` (`httpx` dev-only, Dependabot skips `>=4`); `_is_transient` retries `httpx2.TimeoutException`; `test_vertex_sdk.py` exercises both advisors on the real SDK; Dependabot bumps merged (#64–#67) |
-| Brazilian Ledgers (branch) | Implemented (Pre-PR) | Per-column decimal-mark detection (`_decimal_marks`, file-level tiebreak, `R$` & signed comma literals exempt from formula injection), accent-stripped Portuguese headers (`aliquota` non-monetary, `account` in `PARTY_TOKENS`), BRL inference, prompt numeric normalization (`feat/brazilian-numbers-and-ai-language`) |
-| Bilingual AI Prose EN/pt-BR (branch) | Implemented (Pre-PR) | `language` (`en` \| `pt-BR`) on `GET /audits/{id}/executive-report` & `POST /batches`; expand-only migration `0008` (`executive_report_pt_br`, `transaction_batch_evaluations.language`); per-language numeral guard (`prose_guard.py`) rejecting cross-format figures; English-only exports & deterministic fallbacks; UI `lang` attrs; live `pt-BR` smoke 4/4 passed (0 refusals, 7–16 s; `en` smoke 2/4 + two Vertex 429s to re-run before merge) |
+| Brazilian Ledgers (PR #68) | Merged & Live | Per-column decimal-mark detection (`_decimal_marks`, file-level tiebreak, `R$` & signed comma literals exempt from formula injection), accent-stripped Portuguese headers (`aliquota` non-monetary, `account` in `PARTY_TOKENS`), BRL inference, prompt numeric normalization (verified live in prod: 12 findings, R$ 284,250.00 exposure) |
+| Bilingual AI Prose EN/pt-BR (PR #68) | Merged & Live | `language` (`en` \| `pt-BR`) on `GET /audits/{id}/executive-report` & `POST /batches`; expand-only migration `0008` (`executive_report_pt_br`, `transaction_batch_evaluations.language`); per-language numeral guard (`prose_guard.py`) rejecting cross-format figures; English-only exports & deterministic fallbacks; UI `lang` attrs; verified live in prod (both `pt-BR` samples cached + live `en` Gemini report, 0 refusals) |
 
 **Production Snapshot (`quantis-cloud-jvf` / `us-central1`)**:
 - **Public repo & IAM (2026-12-22)**: GitHub secret scanning + push protection, private vulnerability reporting, workflow approval for outside forks; WIF `github-provider` scoped to `refs/heads/main`; `quantis-deployer` reads only migration secret; `quantis-api-runner` holds `serviceAccountTokenCreator` only on itself; unused `quantis-backend-sa` disabled.
 - **Services**: API `https://quantis-api-23zbepah7a-uc.a.run.app` (`gemini-4-hydrogen` @ `global`, `VERTEX_AI_ENABLED=true`, `VERTEX_DAILY_ATTEMPT_LIMIT=15`, `google-genai` `3.12`, 35 s timeout, 8,192 tokens); Web `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`, 15 s timeout, `Permissions-Policy`).
 - **Storage & Scheduler**: GCS upload bucket enforces public access prevention, 30-day lifecycle, 7-day soft delete; Cloud Scheduler `quantis-maintenance-sweep` (`0 * * * *`, OIDC) targets `POST /api/v1/internal/maintenance/sweep` (retention sweep verified live).
 
-## 6. Triaged Architect Decisions & Backlog (2026-12-24)
+## 6. Triaged Architect Decisions & Backlog (2026-12-26)
 - **Open Architect Items (`agy`)**:
   - **2-digit Benford's Law (roadmap)**: Only surviving rule from the 2026-12-23 audit-rule review (vendor max-vs-second-largest, round ledger amounts, and invoice-number gaps were measured and dropped).
 - **Low Priority / Accepted Trade-offs**:
-  - **Low**: storage `OSError` -> `AppError`; pt-BR batch volume wraps mid-number at 1280 px (`BatchAnomalyPanel`).
+  - **Low**: storage `OSError` -> `AppError`.
   - **Accepted**: keep Neon direct host at `max-instances=2` (move runtime to `-pooler` + `statement_cache_size=0` only past ~4 instances); keep in-memory tokens (reload signs out); accept demo cold start > 3 s under `min-instances=0` (softened by page-load `/health` warm-up); skip `LOCAL_UPLOAD_DIR` ownership checks (dev-only); keep non-ISO 10-char date fallback and `006` numeral-guard edge limits (`120m` horizon vs bare `25m`, `word-` prefix).
 
 ## 7. Operational Guidelines

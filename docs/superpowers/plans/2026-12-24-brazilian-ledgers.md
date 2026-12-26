@@ -88,12 +88,13 @@ when all of them are party columns; keys the caller names are never dropped. `_C
   `_ground_truth_values` now reads for every finding, the withheld payloads included. Commit
   `fix(ai): refuse figures written in the other number format`.
 
-## 4. [ ] What describes it
+## 4. [x] What describes it
 
 - [x] `README.md` and `README.pt-BR.md`: out of the roadmap, into what an audit reads. `CLAUDE.md`: §6
   one row; §8 the backlog item goes; one gotcha: read a cell with the mark of its column.
 - [x] All the backend gates of `CLAUDE.md` §5, then the load run: 0 ceilings passed.
-- [ ] After the deployment: upload the Brazilian ledger as a demo visitor, 12 findings.
+- [x] After the deployment: upload the Brazilian ledger as a demo visitor, 12 findings.
+  - 2026-12-24, PR #68: 12 findings, exposure of R$ 284,250.00.
 
 ## Review focus
 
