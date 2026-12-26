@@ -343,6 +343,27 @@ describe("spreadsheet upload in the workspace", () => {
     );
   });
 
+  it("does not blame the visitor's connection when the file storage is down", async () => {
+    routeFetch(fetchMock, {
+      [DEMO_URL]: () => jsonResponse(session(true)),
+      [AUDITS_URL]: () =>
+        errorResponse(
+          503,
+          "File storage is temporarily unavailable. Please try again in a moment.",
+          "STORAGE_UNAVAILABLE",
+        ),
+    });
+    await openDemoWorkspace();
+    await openUploadDrawer();
+
+    await userEvent.upload(fileInput(), csvFile());
+    await startAudit();
+
+    expect(await uploadForm().findByRole("alert")).toHaveTextContent(
+      "File storage is temporarily unavailable. Please try again in a moment.",
+    );
+  });
+
   it("accepts a file dropped on the drop zone", async () => {
     routeFetch(fetchMock, {
       [DEMO_URL]: () => jsonResponse(session(true)),
