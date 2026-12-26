@@ -599,11 +599,19 @@ function BatchDetail({
                   />
                 </dd>
               </dl>
-              <dl className="grid grid-cols-2 gap-x-8 sm:max-w-md">
+              {/* The volume takes the width it needs; the count moves below when both do not fit. */}
+              <dl className="flex flex-wrap gap-x-8 gap-y-4">
                 <div>
                   <dt className="text-label text-ink-3">{t.batch.volume}</dt>
-                  <dd className="mt-1 font-display text-h2 tabular-nums lining-nums [overflow-wrap:anywhere]">
-                    {format.currency(evaluation.total_monetary_volume, evaluation.currency)}
+                  <dd className="mt-1">
+                    <KeyFigure
+                      size="h2"
+                      ruled={false}
+                      value={format.currency(
+                        evaluation.total_monetary_volume,
+                        evaluation.currency,
+                      )}
+                    />
                   </dd>
                 </div>
                 <div>
