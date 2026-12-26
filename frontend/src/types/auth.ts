@@ -66,6 +66,7 @@ export type ErrorCode =
   | "AUDIT_EXPORT_RATE_LIMITED"
   | "BATCH_EVALUATION_NOT_FOUND"
   | "BATCH_EVALUATION_RATE_LIMITED"
+  | "STORAGE_UNAVAILABLE"
   | "VALIDATION_ERROR";
 
 export interface ErrorResponse {
