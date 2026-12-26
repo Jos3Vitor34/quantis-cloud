@@ -86,7 +86,7 @@ async def test_the_database_error_is_the_one_that_comes_out(
     (left_behind,) = files_in(tmp_path)
     (record,) = caplog.records
     assert left_behind.name in record.getMessage()
-    assert record.exc_info is not None and isinstance(record.exc_info[1], OSError)
+    assert record.exc_info and isinstance(record.exc_info[1], OSError)
 
 
 @every_file

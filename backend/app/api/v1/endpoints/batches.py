@@ -8,11 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_batch_task_dispatcher, get_current_user, get_upload_storage
-from app.api.v1.responses import (
-    body_too_large_response,
-    rate_limited_response,
-    storage_unavailable_response,
-)
+from app.api.v1.responses import body_too_large_response, rate_limited_response
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.rate_limit import enforce_batch_evaluation_rate_limit
@@ -67,7 +63,11 @@ UNAUTHORIZED_RESPONSE: dict[int | str, dict[str, Any]] = {
             "Batch evaluation rate limit exceeded (maximum 10 submissions per hour per client IP), "
             "or another large batch in progress."
         ),
-        **storage_unavailable_response("; no batch was created"),
+        503: {
+            "model": ErrorResponse,
+            "description": "File storage is temporarily unavailable; no batch was created "
+            "(`STORAGE_UNAVAILABLE`, `sync=false` only).",
+        },
     },
 )
 async def create_transaction_batch_evaluation(

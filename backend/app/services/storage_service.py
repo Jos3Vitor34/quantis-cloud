@@ -8,6 +8,7 @@ URLs. Object keys are always server-generated from the job or batch id (`upload_
 
 import asyncio
 import contextlib
+import logging
 import os
 import re
 import tempfile
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import google.auth
+from fastapi import status
 from google.api_core.exceptions import GoogleAPIError, NotFound
 from google.auth.credentials import Signing
 from google.auth.exceptions import GoogleAuthError
@@ -28,8 +30,14 @@ from google.cloud.storage.exceptions import DataCorruption, InvalidResponse
 from google.cloud.storage.retry import DEFAULT_RETRY
 
 from app.core.config import Settings
+from app.core.exceptions import AppError, ErrorCode
 from app.models.audit_job import AuditFileFormat
 
+logger = logging.getLogger(__name__)
+
+STORAGE_UNAVAILABLE_DETAIL = (
+    "File storage is temporarily unavailable. Please try again in a moment."
+)
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _KEY_PATTERN = re.compile(rf"{_UUID}\.(csv|xlsx|export\.xlsx|batch\.json)")
 
@@ -51,6 +59,24 @@ def batch_key(batch_id: uuid.UUID) -> str:
 def is_storage_key(name: str) -> bool:
     """Whether `name` is a key this app stores (an upload, an export or a batch payload)."""
     return _KEY_PATTERN.fullmatch(name) is not None
+
+
+def storage_unavailable(exc: OSError) -> AppError:
+    """The 503 for a request that cannot go on without the storage; the reason is only logged."""
+    logger.error("The file storage failed: %s", exc, exc_info=exc)
+    return AppError(
+        ErrorCode.STORAGE_UNAVAILABLE,
+        STORAGE_UNAVAILABLE_DETAIL,
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+
+
+async def discard(storage: "StorageProvider", key: str) -> None:
+    """Delete a file whose row was not saved, without hiding the error that is on its way."""
+    try:
+        await storage.delete(key)
+    except OSError:
+        logger.warning("Could not delete %s, which no row refers to", key, exc_info=True)
 
 
 def _check_key(key: str) -> str:

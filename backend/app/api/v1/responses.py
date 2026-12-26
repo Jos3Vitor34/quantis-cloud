@@ -23,17 +23,6 @@ def body_too_large_response(limit: str) -> dict[int | str, dict[str, Any]]:
     }
 
 
-def storage_unavailable_response(consequence: str = "") -> dict[int | str, dict[str, Any]]:
-    """The 503 of `storage_service.storage_unavailable`; no `Retry-After`, as nobody knows it."""
-    return {
-        503: {
-            "model": ErrorResponse,
-            "description": f"File storage is temporarily unavailable{consequence} "
-            "(`STORAGE_UNAVAILABLE`).",
-        }
-    }
-
-
 def rate_limited_response(description: str) -> dict[str, Any]:
     """A 429 `ErrorResponse` entry for a route's `responses=` mapping."""
     return {"model": ErrorResponse, "description": description, "headers": RETRY_AFTER_HEADER}

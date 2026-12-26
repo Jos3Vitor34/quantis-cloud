@@ -138,7 +138,7 @@ def assert_unavailable(response: httpx.Response, caplog: pytest.LogCaptureFixtur
     assert response.headers["access-control-allow-origin"] == ORIGIN
     assert "retry-after" not in response.headers
     (record,) = [record for record in caplog.records if record.levelno >= logging.ERROR]
-    assert record.exc_info is not None and isinstance(record.exc_info[1], OSError)
+    assert record.exc_info and isinstance(record.exc_info[1], OSError)
 
 
 async def test_an_upload_that_cannot_be_stored_creates_no_job(
