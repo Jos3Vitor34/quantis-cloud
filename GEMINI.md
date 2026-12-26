@@ -1,6 +1,6 @@
 # GEMINI.md — Quantis Cloud Architect Context & Operational Guide
 
-> Last synced: 2026-12-26 (PRs #1–#68 merged on `main` and live in production; repository is public; Constitution `v2.0.1`; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` and each feature's `specs/00N-*/` folder.
+> Last synced: 2026-12-26 (PRs #1–#69 merged on `main` and live in production; `fix/storage-unavailable` signed off locally pending PR/deploy; repository is public; Constitution `v2.0.1`; see §5). If this file disagrees with the codebase, `specs/` and production code win — then update this file. Phase-by-phase history lives in `git log` and each feature's `specs/00N-*/` folder.
 
 ## 1. Role & Boundaries (Constitution v2.0.1, Principle IV)
 - **Architect & Spec Owner (`agy` — Antigravity Gemini)**: Operates with **GitHub Spec Kit** (`.specify/`, `.agents/skills/`) and **Global Agent Skills** (`~/.gemini/antigravity-cli/skills/`). Exclusively owns `specs/` (`domain.md`, `openapi.yaml`, `spec.md`, `plan.md`, `research.md`, `data-model.md`, `tasks.md`), GCP IAM/FinOps policies, Vertex AI prompt architecture, and phase/PR security & contract sign-off reviews. **Never writes application code in `backend/` or `frontend/`.**
@@ -12,9 +12,9 @@
 | :--- | :--- |
 | Constitution | `.specify/memory/constitution.md` (`v2.0.1`, Principle V *Bounded Ingestion*, Pandas removed) |
 | Domain invariants | `specs/domain.md` (`User`, `RefreshToken`, `AuditJob`, `Anomaly`, `TransactionBatchEvaluation`, `FlaggedTransactionAnomaly`, `VertexDailyUsage`) |
-| Canonical API contract | `specs/openapi.yaml` (OpenAPI 3.1 — 21 operations, 19 `ErrorCode` values; single source of all operation/param/field prose) |
+| Canonical API contract | `specs/openapi.yaml` (OpenAPI 3.1 — 21 operations, 20 `ErrorCode` values; single source of all operation/param/field prose) |
 | Feature specs & plans | `specs/001-*` through `specs/008-*` (`spec.md`, `plan.md`, `research.md`, `data-model.md`, `quickstart.md`, `tasks.md`, `contracts/openapi.yaml`) |
-| Polish / design docs | `docs/superpowers/{specs,plans}/` (polish, pt-BR, warm-up, Night Ledger, resource/load/abuse/retention limits, README/OpenAPI, session notices/follow-ups, structured refs & Excel errors, export stalls, physical row index, `google-genai` 3, Brazilian ledgers, EN/pt-BR AI language) |
+| Polish / design docs | `docs/superpowers/{specs,plans}/` (polish, pt-BR, warm-up, Night Ledger, resource/load/abuse/retention limits, README/OpenAPI, session notices/follow-ups, structured refs & Excel errors, export stalls, physical row index, `google-genai` 3, Brazilian ledgers, EN/pt-BR AI language, storage unavailable) |
 | Builder protocol | `CLAUDE.md` (runtime gotchas, test harness, local stack commands) |
 
 ## 3. Core Architecture & Constitutional Guardrails
@@ -40,7 +40,7 @@ Proactively invoke centralized **Global Skills** (`~/.gemini/antigravity-cli/ski
 | `speckit-*` & `spec-verifier` (`.agents/skills/`) | Feature lifecycle (`specify`, `clarify`, `plan`, `tasks`, `analyze`, `converge`, `checklist`) and executor sign-off |
 
 ## 5. Current Project & Production State (2026-12-26)
-All core features (`001`–`008`), UI/i18n redesign, operational/security/cost hardening, standard-account retention, portfolio/OpenAPI docs, session UX follow-ups, structured-ref / Excel-error audit fixes, export stall tuning, physical row indexing, `google-genai` 3 upgrade, Brazilian ledgers, and EN/pt-BR AI prose (PRs #1–#68, including Dependabot bumps #64–#67) are merged & live in production.
+All core features (`001`–`008`), UI/i18n redesign, operational/security/cost hardening, standard-account retention, portfolio/OpenAPI docs, session UX follow-ups, structured-ref / Excel-error audit fixes, export stall tuning, physical row indexing, `google-genai` 3 upgrade, Brazilian ledgers, and EN/pt-BR AI prose (PRs #1–#69, including Dependabot bumps #64–#67 and batch-volume wrap #69) are merged & live in production; `fix/storage-unavailable` is complete & signed off locally pending PR/deploy.
 
 | Scope | Status | Summary |
 | :--- | :--- | :--- |
@@ -57,6 +57,7 @@ All core features (`001`–`008`), UI/i18n redesign, operational/security/cost h
 | `google-genai` 3.12 & Deps (PRs #63–#67) | Merged & Live | Upgraded to `google-genai>=3.12,<4` + `httpx2>=2.0,<3` (`httpx` dev-only, Dependabot skips `>=4`); `_is_transient` retries `httpx2.TimeoutException`; `test_vertex_sdk.py` exercises both advisors on the real SDK; Dependabot bumps merged (#64–#67) |
 | Brazilian Ledgers (PR #68) | Merged & Live | Per-column decimal-mark detection (`_decimal_marks`, file-level tiebreak, `R$` & signed comma literals exempt from formula injection), accent-stripped Portuguese headers (`aliquota` non-monetary, `account` in `PARTY_TOKENS`), BRL inference, prompt numeric normalization (verified live in prod: 12 findings, R$ 284,250.00 exposure) |
 | Bilingual AI Prose EN/pt-BR (PR #68) | Merged & Live | `language` (`en` \| `pt-BR`) on `GET /audits/{id}/executive-report` & `POST /batches`; expand-only migration `0008` (`executive_report_pt_br`, `transaction_batch_evaluations.language`); per-language numeral guard (`prose_guard.py`) rejecting cross-format figures; English-only exports & deterministic fallbacks; UI `lang` attrs; verified live in prod (both `pt-BR` samples cached + live `en` Gemini report, 0 refusals) |
+| Storage Failure Resilience (`fix/storage-unavailable`) | Signed Off (Pending PR/Deploy) | `503 STORAGE_UNAVAILABLE` (`ErrorCode` #20) on `POST /audits`, `POST /batches` (`sync=false`), and unreadable `GET /audits/{id}/export`; `GCSStorageProvider` normalizes `GoogleAPIError`/`GoogleAuthError`/`InvalidResponse`/`DataCorruption` to `OSError` with `(30 s, 10 s)` timeout, 20 s retry deadline, and 30 s signing timeout; export signing failures stream bytes directly, samples bypass storage, orphan clean-up & sweep deletes log without hiding errors or halting the sweep; EN/pt-BR UI copy (3,569 backend / 660 frontend tests) |
 
 **Production Snapshot (`quantis-cloud-jvf` / `us-central1`)**:
 - **Public repo & IAM (2026-12-22)**: GitHub secret scanning + push protection, private vulnerability reporting, workflow approval for outside forks; WIF `github-provider` scoped to `refs/heads/main`; `quantis-deployer` reads only migration secret; `quantis-api-runner` holds `serviceAccountTokenCreator` only on itself; unused `quantis-backend-sa` disabled.
@@ -66,9 +67,8 @@ All core features (`001`–`008`), UI/i18n redesign, operational/security/cost h
 ## 6. Triaged Architect Decisions & Backlog (2026-12-26)
 - **Open Architect Items (`agy`)**:
   - **2-digit Benford's Law (roadmap)**: Only surviving rule from the 2026-12-23 audit-rule review (vendor max-vs-second-largest, round ledger amounts, and invoice-number gaps were measured and dropped).
-- **Low Priority / Accepted Trade-offs**:
-  - **Low**: storage `OSError` -> `AppError`.
-  - **Accepted**: keep Neon direct host at `max-instances=2` (move runtime to `-pooler` + `statement_cache_size=0` only past ~4 instances); keep in-memory tokens (reload signs out); accept demo cold start > 3 s under `min-instances=0` (softened by page-load `/health` warm-up); skip `LOCAL_UPLOAD_DIR` ownership checks (dev-only); keep non-ISO 10-char date fallback and `006` numeral-guard edge limits (`120m` horizon vs bare `25m`, `word-` prefix).
+- **Accepted Trade-offs**:
+  - Keep Neon direct host at `max-instances=2` (move runtime to `-pooler` + `statement_cache_size=0` only past ~4 instances); keep unexpected DB-outage plain 500 outside `ErrorResponse` (separate work if ever needed); keep in-memory tokens (reload signs out); accept demo cold start > 3 s under `min-instances=0` (softened by page-load `/health` warm-up); skip `LOCAL_UPLOAD_DIR` ownership checks (dev-only); keep non-ISO 10-char date fallback and `006` numeral-guard edge limits (`120m` horizon vs bare `25m`, `word-` prefix).
 
 ## 7. Operational Guidelines
 1. **Docs & contract prose**: Query Context7 MCP (`resolve-library-id` -> `query-docs`) before authoring specs or reviewing FastAPI/Pydantic/SQLAlchemy/React/GCP patterns. After editing `specs/openapi.yaml` descriptions, sync feature contract copies and remind the builder to run `python -m scripts.sync_openapi_docs`.
