@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./fixtures";
 
@@ -56,6 +56,12 @@ test("a recruiter tours the demo workspace without a browser error", async ({ pa
   await expect(page.locator("html")).toHaveAttribute("lang", "pt-BR");
   await expect(batch).toContainText(/92,55\s*de 100/);
   expect(await horizontalOverflow(page), "horizontal scroll at 390px in Portuguese").toBeLessThanOrEqual(0);
+  // "US$" makes the amounts wider, and the panel is at its narrowest beside the page outline.
+  const volume = batch.getByText(/^US\$\s348\.088,33$/);
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await lineCount(volume), `lines of the volume screened at ${String(width)}px`).toBe(1);
+  }
 
   await page.getByRole("button", { name: "Encerrar demonstração" }).click();
   const portugueseHeadline = page.getByRole("heading", {
@@ -72,4 +78,11 @@ async function horizontalOverflow(page: Page): Promise<number> {
   return page.evaluate(
     () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
   );
+}
+
+async function lineCount(text: Locator): Promise<number> {
+  return text.evaluate((element) => {
+    const { height } = element.getBoundingClientRect();
+    return Math.round(height / Number.parseFloat(getComputedStyle(element).lineHeight));
+  });
 }

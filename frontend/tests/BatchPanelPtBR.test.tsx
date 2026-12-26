@@ -105,6 +105,23 @@ describe("transaction batches in Portuguese", () => {
       ),
     ).toBeInTheDocument();
   });
+
+  it("breaks the volume screened only after a thousands separator", async () => {
+    const evaluation = batchEvaluation({ total_monetary_volume: 12283900 });
+    routeWorkspace(fetchMock, {
+      [`GET ${TEST_API("/batches")}`]: () =>
+        jsonResponse({ items: [summaryOf(evaluation)], total: 1 }),
+      [`GET ${TEST_API(`/batches/${WIRE_SAMPLE_ID}`)}`]: () => jsonResponse(evaluation),
+    });
+    await openDemoWorkspaceInPortuguese();
+    await userEvent.click(screen.getByRole("tab", { name: "Lotes de transações" }));
+
+    const volume = (await screen.findByText("Volume analisado")).nextElementSibling;
+    expect(volume).toHaveTextContent(/^US\$ 12\.283\.900,00$/);
+    const breaks = [...(volume?.querySelectorAll("wbr") ?? [])];
+    expect(breaks.map((wbr) => wbr.previousSibling?.textContent)).toEqual(["US$\u00a012.", "283."]);
+    expect(volume?.outerHTML).not.toContain("overflow-wrap:anywhere");
+  });
 });
 
 describe("the language of a batch's text", () => {
