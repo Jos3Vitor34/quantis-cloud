@@ -13,6 +13,7 @@ from fastapi import UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.exceptions import AppError, ErrorCode
 from app.models import User
 from app.services.audit_service import create_audit_job, worker_slot
 from app.services.storage_service import LocalStorageProvider
@@ -79,7 +80,7 @@ class FailingStorage:
 async def test_no_job_is_added_when_the_upload_cannot_be_stored() -> None:
     session = FailingCommitSession()
 
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(AppError) as excinfo:
         await create_audit_job(
             cast(AsyncSession, session),
             user=standard_user(),
@@ -88,6 +89,7 @@ async def test_no_job_is_added_when_the_upload_cannot_be_stored() -> None:
             settings=get_settings(),
         )
 
+    assert excinfo.value.error_code is ErrorCode.STORAGE_UNAVAILABLE
     assert session.added == []
 
 
