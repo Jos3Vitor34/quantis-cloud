@@ -70,6 +70,7 @@ describe("auth types mirror specs/openapi.yaml", () => {
       | "AUDIT_EXPORT_RATE_LIMITED"
       | "BATCH_EVALUATION_NOT_FOUND"
       | "BATCH_EVALUATION_RATE_LIMITED"
+      | "STORAGE_UNAVAILABLE"
       | "VALIDATION_ERROR"
     >();
     expectTypeOf<ErrorResponse>().toEqualTypeOf<{ detail: string; error_code: ErrorCode }>();

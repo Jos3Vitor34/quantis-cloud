@@ -355,6 +355,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: File storage is temporarily unavailable; no audit job was created (`STORAGE_UNAVAILABLE`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
     get:
       tags:
@@ -1135,5 +1141,6 @@ components:
             - AUDIT_FILE_INVALID
             - AUDIT_JOB_NOT_FOUND
             - AUDIT_RATE_LIMITED
+            - STORAGE_UNAVAILABLE
             - VALIDATION_ERROR
           example: AUTH_INVALID_CREDENTIALS

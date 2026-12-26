@@ -35,7 +35,13 @@ from app.schemas.audit import (
 )
 from app.services import demo_seed, statistical_engine
 from app.services.file_validator import max_upload_bytes, validate_uploaded_spreadsheet
-from app.services.storage_service import StorageProvider, get_storage_provider, upload_key
+from app.services.storage_service import (
+    StorageProvider,
+    discard,
+    get_storage_provider,
+    storage_unavailable,
+    upload_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +112,7 @@ async def create_audit_job(
 
     `key_columns` (the raw comma-separated form field) is saved on the job, so the background
     worker needs only the job id. Raises 413 `AUDIT_FILE_TOO_LARGE` or 422 `AUDIT_FILE_INVALID`
-    before anything is stored.
+    before anything is stored, and 503 `STORAGE_UNAVAILABLE` when it cannot be stored.
     """
     validated = await validate_uploaded_spreadsheet(
         upload,
@@ -126,12 +132,15 @@ async def create_audit_job(
     # The file is written first so a committed job always has its upload; if the insert
     # fails, the orphaned file is removed again.
     key = upload_key(job.id, validated.file_format)
-    await storage.save(key, validated.content)
+    try:
+        await storage.save(key, validated.content)
+    except OSError as exc:
+        raise storage_unavailable(exc) from exc
     try:
         session.add(job)
         await session.commit()
     except BaseException:
-        await storage.delete(key)
+        await discard(storage, key)
         raise
     return job
 

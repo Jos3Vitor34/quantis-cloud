@@ -1,6 +1,6 @@
 # CLAUDE.md — Quantis Cloud Execution Protocol
 
-> Last synced: 2026-12-26 (through PR #68). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
+> Last synced: 2026-12-26 (through PR #69). If this file disagrees with the code, the code and `specs/` win; then fix this file. History lives in git, in the pull requests and in the design docs listed in §6, not here.
 
 ## 1. Role & Hierarchy
 - **Builder** (Claude Code): Senior Implementation Engineer under the **Superpowers framework** (rigorous TDD, atomic commits, subagents only when asked).
@@ -14,13 +14,13 @@
 | :--- | :--- |
 | Governance | `.specify/memory/constitution.md` (v2.0.1) |
 | Domain invariants | `specs/domain.md` |
-| API contract (canonical) | `specs/openapi.yaml` — 21 operations, 19 error codes |
+| API contract (canonical) | `specs/openapi.yaml` — 21 operations, 20 error codes |
 | Feature design docs | `specs/00N-*/{spec,plan,research,data-model,quickstart}.md`, `tasks.md`, `contracts/openapi.yaml` |
 | Architect view | `GEMINI.md` (parts may lag; code + specs win) |
 
 Per-feature contract copies and the tests that police them:
 - 008 copy = canonical, byte-identical (`test_session_security_openapi.py`, also whole-API parity + live logout-all/change-password checks).
-- 005 copy = canonical before 008: 19 operations, 18 error codes (`test_operational_hardening_openapi.py`, also live sweep/signed-export checks).
+- 005 copy = canonical before 008: 19 operations, 19 error codes (`test_operational_hardening_openapi.py`, also live sweep/signed-export checks).
 - 004 copy = canonical before 005 and 008 (`test_batch_anomaly_openapi.py`).
 - What 008 added is listed once, in `tests/contract/openapi_helpers.py` (`FEATURE_008_*`).
 - 003 copy = exact 001+002+003 subset, except the export that 005 superseded (`test_executive_reporting_openapi.py`).
@@ -96,6 +96,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | google-genai 3 | `2026-12-24-google-genai-3` | `executive_report_service._is_transient`, `tests/unit/test_vertex_sdk.py` |
 | Brazilian ledgers | `2026-12-24-brazilian-ledgers` | `statistical_engine._decimal_marks`, `PARTY_TOKENS`, `PORTUGUESE_MONETARY_TOKENS` |
 | AI text in the reader's language | `2026-12-24-ai-language` | `services/prose_guard`, `audit_service.REPORT_COLUMNS`, migration `0008`, `localizeRules.batchTextLang` |
+| A storage failure says so | `2026-12-26-storage-unavailable` | `storage_service.storage_unavailable`, `_failures_as_os_error`, `excel_exporter._stored_export` |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.
@@ -123,6 +124,8 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 **Row numbers**: a finding's `row_index`, its texts and its `details` say the row of the sheet as Excel numbers it, so the header and the blank rows count (a CSV record is one row). Row counts and ratios are about data rows only. Inside the engine rows are positions in `_Table.rows`: take the number from `table.row_numbers` when a finding is made. `audit_jobs.row_index_basis` (internal) says which numbering a job has: only `_complete` and `demo_seed.py` write `PHYSICAL`, and the defaults stay `DATA_ROW`, the numbering of jobs from before migration `0007`, which the export still reads. In batches `row_index` is the position in the submitted list.
 
 **The first terminal state wins** (`domain.md` §2.9 item 5): workers, the sweep and dispatch-failure handlers write only from the state they expect, and an upload is deleted only once its job is FAILED or gone.
+
+**The file storage may be down** (`domain.md` §2.3, §2.6): a request that cannot go on without it answers 503 `STORAGE_UNAVAILABLE` and saves nothing. An export answers with the workbook's bytes whenever it can get them, and a source that cannot be read is never treated as a missing one: the workbook without its data sheet would stay in the cache.
 
 **Retention**: the hourly sweep deletes demo users after 2 h, and finished standard-account work by age, per account, then in all (`STANDARD_DATA_RETENTION_DAYS`, `MAX_*_PER_USER`, `MAX_STANDARD_*_TOTAL`). The sign-up copy (`register.retention`) quotes the first two bounds; `test_config.py` compares them with the defaults, not with what production sets.
 
@@ -167,6 +170,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 - In an .xlsx formula, a `[` that `_FORMULA_SPANS` does not recognise is a link to another workbook, so CRITICAL. A new harmless form goes into that pattern, next to the lookalikes in `test_a_bracket_that_may_leave_the_workbook_is_dangerous`; never loosen the check itself.
 - The advisors retry the timeouts of the SDK's own HTTP client (`httpx2` since google-genai 3), and the SDK must not retry by itself: a permit pays for one request. `test_vertex_sdk.py` checks both on the real client; the other tests raise the errors by hand and would not notice.
 - `prose_guard` has one table of patterns per language: a new pattern goes into both, and a figure it cannot read must be refused (NaN), never skipped. After changing it or a prompt, run `scripts/vertex_smoke_test.py` in both languages.
+- A storage provider raises `FileNotFoundError` for a missing object and `OSError` for any other failure, and callers handle only those two. An outage ends in the GCS client's `RetryError`, which is not a `GoogleAPICallError`: check new calls in `test_gcs_failures.py`, on the real client, and give them `_limits()`, because the client's own 120 s is as long as the page waits.
 - Vertex SDK imports stay lazy; services never import `task_dispatcher` (dispatch belongs in endpoints).
 - Gemini 4 ignores `temperature`/`top_p`/`top_k`; determinism comes from reconciliation and the numeral guard.
 - pt-BR prose: the UI translates only rules-engine sentences, never the model's: all of a fallback, and those left in an AI text whose `language` is `pt-BR`. `localizeRules.ts` matches the backend's English wording. `test_rules_prose_fixture.py` pins that wording in `frontend/tests/fixtures/rulesEngineProse.json`; after changing any rules-engine sentence, regenerate it (`UPDATE_RULES_PROSE_FIXTURE=1`) and teach `localizeRules.ts` the new text until `localizeRulesFixture.test.ts` passes.
@@ -184,7 +188,6 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 
 ### Backlog (triaged by `agy`; source: `GEMINI.md` §6)
 None of these has a `tasks.md`: each needs a design and plan (user-directed) or tasks from `agy` before building.
-- **Low**: storage `OSError` → `AppError`.
 - **Needs a spec from `agy`**: Benford on the first two digits (three other audit rules were measured and dropped on 2026-12-23, numbers in the README design doc).
 - **Accepted / won't fix**: Neon direct host until ~4 instances (then a runtime secret on `-pooler` with `statement_cache_size=0`); in-memory tokens (a reload signs out, by design); demo cold start > 3 s; no `LOCAL_UPLOAD_DIR` ownership check (dev only); batch formula check on description/counterparty only; the 10-character date fallback for non-ISO timestamps; older `tasks.md` files that still name `gemini-2.5-flash`.
 - **Numeral guard limits accepted with feature 006**: `120m` after a standard horizon is minutes, but any other bare `25m` is checked as `25`; no pattern reads a figure right after `word-` (`FY2026-250,000`).

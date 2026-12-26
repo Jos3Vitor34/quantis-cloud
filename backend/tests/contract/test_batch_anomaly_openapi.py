@@ -446,7 +446,7 @@ def test_spec_declares_the_three_batch_operations() -> None:
     read = SPEC["paths"][BATCH_PATH]["get"]
 
     assert create["operationId"] == "createTransactionBatchEvaluation"
-    assert set(create["responses"]) == {"201", "202", "401", "413", "422", "429"}
+    assert set(create["responses"]) == {"201", "202", "401", "413", "422", "429", "503"}
     assert listing["operationId"] == "listTransactionBatchEvaluations"
     assert set(listing["responses"]) == {"200", "401"}
     assert read["operationId"] == "getTransactionBatchEvaluation"
@@ -660,8 +660,8 @@ def test_the_feature_004_export_still_documents_the_307_that_feature_005_superse
 
     assert "307" in old
     assert "307" not in new
-    # The export's 429 came later still, after the repository went public.
-    assert set(old) - {"307"} == set(new) - {"429"}
+    # The export's 429 and 503 came later still, after the repository went public.
+    assert set(old) - {"307"} == set(new) - {"429", "503"}
     assert set(new["200"]["content"]) == set(old["200"]["content"]) | {"application/json"}
 
 

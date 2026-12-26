@@ -87,6 +87,31 @@ describe("workspace in Portuguese", () => {
     );
   });
 
+  it("says in Portuguese that the file storage is down", async () => {
+    routeWorkspace(fetchMock, {
+      [`POST ${TEST_API("/audits")}`]: () =>
+        jsonResponse(
+          {
+            detail: "File storage is temporarily unavailable. Please try again in a moment.",
+            error_code: "STORAGE_UNAVAILABLE",
+          },
+          { status: 503 },
+        ),
+    });
+    await openDemoWorkspaceInPortuguese();
+
+    await userEvent.click(screen.getByRole("button", { name: "+ Nova auditoria" }));
+    const form = screen.getByRole("form", { name: "Auditar uma planilha" });
+    const input = form.querySelector<HTMLInputElement>('input[type="file"]');
+    if (input === null) throw new Error("no file input");
+    await userEvent.upload(input, new File(["id\n1\n"], "ledger.csv", { type: "text/csv" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Iniciar auditoria" }));
+
+    expect(await within(form).findByRole("alert")).toHaveTextContent(
+      "O armazenamento de arquivos está temporariamente indisponível. Tente novamente em instantes.",
+    );
+  });
+
   it("words a list failure in Portuguese and re-words it on a switch", async () => {
     routeWorkspace(fetchMock, {
       [`GET ${TEST_API("/audits")}`]: () => Promise.reject(new TypeError("offline")),

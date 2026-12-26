@@ -24,6 +24,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from google.api_core.exceptions import AlreadyExists, NotFound, ServiceUnavailable
 from google.auth import exceptions as google_auth_exceptions
 from google.auth.credentials import Signing
+from google.cloud.storage.exceptions import DataCorruption, InvalidResponse
 from google.oauth2 import id_token
 
 from app.core.config import Settings, get_settings
@@ -78,25 +79,27 @@ class FakeBlob:
         self.bucket = bucket
         self.name = name
 
-    def upload_from_string(self, data: bytes, content_type: str | None = None) -> None:
-        self.bucket.threads.add(threading.get_ident())
+    def upload_from_string(
+        self, data: bytes, content_type: str | None = None, **limits: Any
+    ) -> None:
+        self.bucket.called("upload", limits)
         self.bucket.objects[self.name] = data
         self.bucket.content_types[self.name] = content_type
 
-    def download_as_bytes(self) -> bytes:
-        self.bucket.threads.add(threading.get_ident())
+    def download_as_bytes(self, **limits: Any) -> bytes:
+        self.bucket.called("download", limits)
         if self.name not in self.bucket.objects:
             raise NotFound(f"No such object: {self.bucket.name}/{self.name}")  # type: ignore[no-untyped-call]
         return self.bucket.objects[self.name]
 
-    def delete(self) -> None:
-        self.bucket.threads.add(threading.get_ident())
+    def delete(self, **limits: Any) -> None:
+        self.bucket.called("delete", limits)
         if self.name not in self.bucket.objects:
             raise NotFound(f"No such object: {self.bucket.name}/{self.name}")  # type: ignore[no-untyped-call]
         del self.bucket.objects[self.name]
 
-    def exists(self) -> bool:
-        self.bucket.threads.add(threading.get_ident())
+    def exists(self, **limits: Any) -> bool:
+        self.bucket.called("exists", limits)
         return self.name in self.bucket.objects
 
     def generate_signed_url(self, **kwargs: Any) -> str:
@@ -112,6 +115,11 @@ class FakeBucket:
         self.content_types: dict[str, str | None] = {}
         self.signed: list[dict[str, Any]] = []
         self.threads: set[int] = set()
+        self.limits: dict[str, dict[str, Any]] = {}
+
+    def called(self, operation: str, limits: dict[str, Any]) -> None:
+        self.threads.add(threading.get_ident())
+        self.limits[operation] = limits
 
     def blob(self, name: str) -> FakeBlob:
         return FakeBlob(self, name)
@@ -711,10 +719,64 @@ async def test_without_the_oidc_configuration_every_token_is_rejected(
 # --- Phase 5 review: GCS errors surface as OSError, signing identity, filename check -------------
 
 
+async def test_every_gcs_call_gives_up_long_before_the_page_does() -> None:
+    provider, bucket = gcs()
+    key = export_key(JOB_ID)
+
+    await provider.save(key, b"PK")
+    await provider.read(key)
+    await provider.signed_download_url(key, download_filename="a.xlsx")
+    await provider.delete(key)
+
+    # By default the client insists for 120 s, which is as long as the page waits. The first of
+    # the two limits covers sending the whole body: at 10 s it cut a slow upload of 25 MB.
+    assert {
+        operation: (limits["timeout"], limits["retry"].timeout)
+        for operation, limits in bucket.limits.items()
+    } == dict.fromkeys(("upload", "download", "exists", "delete"), ((30, 10), 20))
+
+
+@pytest.mark.parametrize("error", [InvalidResponse(None, "no header"), DataCorruption(None)])
+async def test_an_answer_that_the_client_rejects_is_an_os_error(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    # Neither is a `GoogleAPIError`: a malformed answer, and a checksum that does not match.
+    def rejected(self: FakeBlob, **limits: Any) -> bytes:
+        raise error
+
+    monkeypatch.setattr(FakeBlob, "download_as_bytes", rejected)
+    provider, _ = gcs()
+
+    with pytest.raises(OSError, match="GCS"):
+        await provider.read(export_key(JOB_ID))
+
+
+async def test_a_signature_that_never_comes_is_an_os_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The client's call to IAM signBlob takes no limits from us, and has 120 s of its own.
+    provider, _ = gcs()
+    key = export_key(JOB_ID)
+    await provider.save(key, b"PK")
+    given_up = threading.Event()
+
+    def silent(self: FakeBlob, **kwargs: Any) -> str:
+        given_up.wait(5)
+        return "https://storage.googleapis.com/too-late"
+
+    monkeypatch.setattr(FakeBlob, "generate_signed_url", silent)
+    monkeypatch.setattr(storage_service, "_SIGNING_TIMEOUT_SECONDS", 0.05)
+    try:
+        with pytest.raises(OSError):
+            await provider.signed_download_url(key, download_filename="a.xlsx")
+    finally:
+        given_up.set()
+
+
 async def test_a_gcs_api_error_on_save_is_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
     provider, _ = gcs()
 
-    def unavailable(self: FakeBlob, data: bytes, content_type: str | None = None) -> None:
+    def unavailable(self: FakeBlob, data: bytes, **kwargs: Any) -> None:
         raise ServiceUnavailable("GCS is unavailable")  # type: ignore[no-untyped-call]
 
     monkeypatch.setattr(FakeBlob, "upload_from_string", unavailable)

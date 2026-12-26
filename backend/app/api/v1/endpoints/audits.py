@@ -74,6 +74,11 @@ MAX_REPORT_PAGE_SIZE = 1000
         429: rate_limited_response(
             "Upload rate limit exceeded, or too many large uploads in progress."
         ),
+        503: {
+            "model": ErrorResponse,
+            "description": "File storage is temporarily unavailable; no audit job was created "
+            "(`STORAGE_UNAVAILABLE`).",
+        },
     },
 )
 async def create_audit_job(
@@ -263,6 +268,10 @@ async def get_executive_report(
         429: rate_limited_response(
             "Export rate limit exceeded (maximum 10 workbook downloads per hour per client IP)."
         ),
+        503: {
+            "model": ErrorResponse,
+            "description": "File storage is temporarily unavailable (`STORAGE_UNAVAILABLE`).",
+        },
     },
 )
 async def export_audit_workbook(

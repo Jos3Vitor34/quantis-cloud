@@ -84,7 +84,13 @@ from app.services.executive_report_service import (
 )
 from app.services.file_validator import is_formula_injection, neutralize_formula_value
 from app.services.prose_guard import source_numerals, unverified_figures
-from app.services.storage_service import StorageProvider, batch_key, get_storage_provider
+from app.services.storage_service import (
+    StorageProvider,
+    batch_key,
+    discard,
+    get_storage_provider,
+    storage_unavailable,
+)
 from app.services.vertex_usage_service import vertex_permit
 
 logger = logging.getLogger(__name__)
@@ -1459,7 +1465,8 @@ async def create_batch_evaluation(
 
     `sync=false`: store the transactions as `{batch_id}.batch.json`, then a QUEUED batch; the
     caller dispatches it. The payload is written first, so a committed QUEUED batch always has
-    one; if the insert fails, it is removed again.
+    one; if the insert fails, it is removed again. Raises 503 `STORAGE_UNAVAILABLE` when the
+    payload cannot be stored.
     """
     batch_id = uuid.uuid4()
     batch = TransactionBatchEvaluation(
@@ -1507,14 +1514,17 @@ async def create_batch_evaluation(
         return batch
     key = batch_key(batch_id)
     payload = QueuedBatchPayload(transactions=request.transactions, language=request.language)
-    await storage.save(key, payload.model_dump_json().encode("utf-8"))
+    try:
+        await storage.save(key, payload.model_dump_json().encode("utf-8"))
+    except OSError as exc:
+        raise storage_unavailable(exc) from exc
     batch.status = "QUEUED"
     batch.storage_key = key
     try:
         session.add(batch)
         await session.commit()
     except BaseException:
-        await storage.delete(key)
+        await discard(storage, key)
         raise
     return batch
 

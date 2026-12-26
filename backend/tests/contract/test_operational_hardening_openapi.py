@@ -1,6 +1,6 @@
 """Contract tests for feature 005 (T019) against the canonical `specs/openapi.yaml`.
 
-The feature 005 contract copy is the canonical spec before feature 008: 19 operations and 18 error
+The feature 005 contract copy is the canonical spec before feature 008: 19 operations and 19 error
 codes. Feature 005's own surface is also checked live: `POST /api/v1/internal/maintenance/sweep`
 (`runMaintenanceSweep`, OIDC-guarded) and the JSON signed-URL `200` of
 `GET /api/v1/audits/{job_id}/export`, which supersedes feature 003's `307` redirect.
@@ -70,11 +70,11 @@ def assert_conforms(
 # --- The canonical spec and the feature 005 copy -------------------------------------------------
 
 
-def test_the_feature_005_contract_declares_19_operations_and_18_error_codes() -> None:
+def test_the_feature_005_contract_declares_19_operations_and_19_error_codes() -> None:
     codes = error_code_enum(CONTRACT_005)
 
     assert len(operations(CONTRACT_005)) == 19
-    assert len(codes) == len(set(codes)) == 18
+    assert len(codes) == len(set(codes)) == 19
 
 
 def test_the_feature_005_contract_is_the_canonical_spec_before_feature_008() -> None:
