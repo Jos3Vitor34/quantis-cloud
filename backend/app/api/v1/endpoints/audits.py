@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_audit_task_dispatcher, get_current_user, get_upload_storage
-from app.api.v1.responses import rate_limited_response
+from app.api.v1.responses import rate_limited_response, storage_unavailable_response
 from app.core.config import get_settings
 from app.core.database import get_db_session
 from app.core.rate_limit import check_audit_export_rate_limit, enforce_audit_upload_rate_limit
@@ -74,6 +74,7 @@ MAX_REPORT_PAGE_SIZE = 1000
         429: rate_limited_response(
             "Upload rate limit exceeded, or too many large uploads in progress."
         ),
+        **storage_unavailable_response("; no audit job was created"),
     },
 )
 async def create_audit_job(
@@ -263,6 +264,7 @@ async def get_executive_report(
         429: rate_limited_response(
             "Export rate limit exceeded (maximum 10 workbook downloads per hour per client IP)."
         ),
+        **storage_unavailable_response(),
     },
 )
 async def export_audit_workbook(
