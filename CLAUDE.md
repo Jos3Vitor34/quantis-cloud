@@ -97,6 +97,7 @@ The rest was user-directed; its docs are in `docs/superpowers/{specs,plans}/`:
 | Brazilian ledgers | `2026-12-24-brazilian-ledgers` | `statistical_engine._decimal_marks`, `PARTY_TOKENS`, `PORTUGUESE_MONETARY_TOKENS` |
 | AI text in the reader's language | `2026-12-24-ai-language` | `services/prose_guard`, `audit_service.REPORT_COLUMNS`, migration `0008`, `localizeRules.batchTextLang` |
 | A storage failure says so | `2026-12-26-storage-unavailable` | `storage_service.storage_unavailable`, `_failures_as_os_error`, `excel_exporter._stored_export` |
+| Share image | `2026-12-26-share-image` | `docs/share-image/share-image.html` (the source of `og-image.png`; render it again when the look changes) |
 
 **Production** (GCP project `quantis-cloud-jvf`, `us-central1`). API `https://quantis-api-23zbepah7a-uc.a.run.app` (repository variable `API_BASE_URL`); site `https://quantis-web-1025217367368.us-central1.run.app` (`SITE_URL`).
 - **Vertex AI**: on (`VERTEX_AI_ENABLED=true`), `gemini-4-hydrogen` at `GCP_LOCATION=global`, 35 s timeout, 8,192 output tokens. `VERTEX_DAILY_ATTEMPT_LIMIT=15` on the service, by the user's decision (the code default is 30; 0 stops the model). Gemini 4 gets `ThinkingConfig(thinking_level=LOW)`; Flash models `thinking_budget=0`.

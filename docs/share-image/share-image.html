@@ -1,0 +1,175 @@
+<!doctype html>
+<!--
+  Source of the link-preview images. Colours and faces are those of frontend/src/index.css.
+  To render them again, from frontend/ after `npm ci`:
+
+  npx playwright screenshot --viewport-size=1200,630 ../docs/share-image/share-image.html public/og-image.png
+  npx playwright screenshot --viewport-size=1280,640 ../docs/share-image/share-image.html ../docs/share-image/github-social-preview.png
+
+  Without Playwright's own Chromium, add `--channel msedge` or `--channel chrome`.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Quantis Cloud share image</title>
+    <style>
+      @font-face {
+        font-family: "Plus Jakarta Sans Variable";
+        src: url("../../frontend/node_modules/@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2")
+          format("woff2");
+        font-weight: 200 800;
+      }
+      @font-face {
+        font-family: "DM Sans Variable";
+        src: url("../../frontend/node_modules/@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2")
+          format("woff2");
+        font-weight: 100 1000;
+      }
+      :root {
+        --ledger: #111815;
+        --surface: #18201c;
+        --rule: #2a3530;
+        --ink: #e6ece7;
+        --ink-2: #a9b5ae;
+        --ink-3: #87948d;
+        --flag: #f3d98b;
+        --on-flag: #14202b;
+        --alarm: #f6d6d1;
+        --error: #9b1c1c;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        width: 100vw;
+        height: 100vh;
+        overflow: hidden;
+        background: var(--ledger);
+        color: var(--ink);
+        font-family: "DM Sans Variable";
+        -webkit-font-smoothing: antialiased;
+      }
+      header {
+        flex: 1;
+        padding: 48px 72px 0;
+      }
+      .wordmark {
+        font: 600 30px/36px "Plus Jakarta Sans Variable";
+        letter-spacing: -0.01em;
+        color: var(--ink-2);
+      }
+      h1 {
+        margin-top: 24px;
+        font: 600 84px/88px "Plus Jakarta Sans Variable";
+        letter-spacing: -0.02em;
+        word-spacing: 0.04em;
+      }
+      .promise {
+        margin-top: 20px;
+        font-size: 31px;
+        line-height: 40px;
+        color: var(--ink-2);
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        background: var(--surface);
+        font-size: 34px;
+        line-height: 40px;
+        font-variant-numeric: lining-nums tabular-nums;
+      }
+      td {
+        padding: 11px 0;
+        border-top: 1px solid var(--rule);
+      }
+      td:first-child {
+        width: 200px;
+        padding-left: 72px;
+        color: var(--ink-3);
+      }
+      td:last-child {
+        padding-right: 72px;
+        text-align: right;
+      }
+      .flagged td {
+        padding: 14px 0 0;
+        border: 0;
+        background: var(--flag);
+        color: var(--on-flag);
+        font-weight: 600;
+      }
+      .flagged td:first-child {
+        padding-left: 72px;
+      }
+      .flagged td:last-child {
+        padding-right: 72px;
+      }
+      .finding td {
+        padding: 6px 0 24px;
+        font-size: 28px;
+        font-weight: 500;
+      }
+      .finding td:last-child {
+        text-align: left;
+      }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        margin-right: 16px;
+        padding: 2px 12px;
+        border-radius: 4px;
+        background: var(--alarm);
+        color: var(--error);
+        font-weight: 600;
+        vertical-align: bottom;
+      }
+      .rank {
+        display: inline-flex;
+        gap: 3px;
+      }
+      .rank i {
+        width: 5px;
+        height: 20px;
+        background: currentColor;
+      }
+      .rank i:last-child {
+        opacity: 0.35;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <p class="wordmark">Quantis Cloud</p>
+      <h1>Find the entry that<br />doesn’t add up.</h1>
+      <p class="promise">Financial audits where every number is computed, never generated.</p>
+    </header>
+    <table>
+      <tr>
+        <td>4411</td>
+        <td>Northwind Supplies</td>
+        <td>12,480.00</td>
+      </tr>
+      <tr>
+        <td>4412</td>
+        <td>Harbor Freight Co.</td>
+        <td>3,206.50</td>
+      </tr>
+      <tr class="flagged">
+        <td>4413</td>
+        <td>Northwind Supplies</td>
+        <td>12,480.00</td>
+      </tr>
+      <tr class="flagged finding">
+        <td></td>
+        <td colspan="2">
+          <span class="chip"><span class="rank"><i></i><i></i><i></i><i></i></span>High</span>Possible
+          duplicate of entry 4411
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>
