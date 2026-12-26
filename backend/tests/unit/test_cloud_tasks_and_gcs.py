@@ -727,11 +727,34 @@ async def test_every_gcs_call_gives_up_long_before_the_page_does() -> None:
     await provider.signed_download_url(key, download_filename="a.xlsx")
     await provider.delete(key)
 
-    # By default the client insists for 120 s, which is as long as the page waits.
+    # By default the client insists for 120 s, which is as long as the page waits. The first of
+    # the two limits covers sending the whole body: at 10 s it cut a slow upload of 25 MB.
     assert {
         operation: (limits["timeout"], limits["retry"].timeout)
         for operation, limits in bucket.limits.items()
-    } == dict.fromkeys(("upload", "download", "exists", "delete"), (10, 20))
+    } == dict.fromkeys(("upload", "download", "exists", "delete"), ((30, 10), 20))
+
+
+async def test_a_signature_that_never_comes_is_an_os_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The client's call to IAM signBlob takes no limits from us, and has 120 s of its own.
+    provider, _ = gcs()
+    key = export_key(JOB_ID)
+    await provider.save(key, b"PK")
+    given_up = threading.Event()
+
+    def silent(self: FakeBlob, **kwargs: Any) -> str:
+        given_up.wait(5)
+        return "https://storage.googleapis.com/too-late"
+
+    monkeypatch.setattr(FakeBlob, "generate_signed_url", silent)
+    monkeypatch.setattr(storage_service, "_SIGNING_TIMEOUT_SECONDS", 0.05)
+    try:
+        with pytest.raises(OSError):
+            await provider.signed_download_url(key, download_filename="a.xlsx")
+    finally:
+        given_up.set()
 
 
 async def test_a_gcs_api_error_on_save_is_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:

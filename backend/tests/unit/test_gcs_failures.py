@@ -92,7 +92,8 @@ def provider_on(port: int) -> GCSStorageProvider:
 @pytest.fixture
 def impatient(monkeypatch: pytest.MonkeyPatch) -> None:
     """The same calls with limits that a test can wait for."""
-    monkeypatch.setattr(storage_service, "_ATTEMPT_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(storage_service, "_SEND_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(storage_service, "_ANSWER_TIMEOUT_SECONDS", 0.2)
     monkeypatch.setattr(storage_service, "_RETRY", DEFAULT_RETRY.with_timeout(0.3))
 
 
